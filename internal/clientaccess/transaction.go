@@ -15,6 +15,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// SameAvailability 比较入口是否实际服务。恢复到已停止即可还原原先启动失败的入口。
+func (l Listener) SameAvailability(other Listener) bool {
+	return l.State == other.State || l.State == "stopped" && other.State == "failed"
+}
+
 func sameIntent(l Listener, t *transaction) bool {
 	return l.Initialized && l.Settings == t.Intent.Desired && l.Revision == t.ExpectedRevision
 }
@@ -394,13 +399,21 @@ func (m *Manager) undoListener(ctx context.Context, s *state, t *transaction) er
 	if err != nil {
 		return err
 	}
-	if l.Settings == t.Original.Settings && l.Initialized == t.Original.Initialized && l.State == t.Original.State &&
-		(l.Revision == t.Original.Revision || l.Revision == t.ExpectedRevision+1) {
+	originalIntent := l.Settings == t.Original.Settings && l.Initialized == t.Original.Initialized
+	originalRevision := l.Revision == t.Original.Revision
+	restoring := originalIntent && t.ListenerRestoring && l.Revision == t.ExpectedRevision+1
+	if originalIntent && (originalRevision || restoring) && l.SameAvailability(t.Original) {
 		t.ListenerAttempt = false
 		return m.save(s)
 	}
-	if !sameIntent(l, t) {
+	if !sameIntent(l, t) && !restoring {
 		return errors.New("入口版本或设置已被他人更改，保留当前监听并等待核对")
+	}
+	if !t.ListenerRestoring {
+		t.ListenerRestoring = true
+		if err := m.save(s); err != nil {
+			return err
+		}
 	}
 	if err := m.endpoint.Restore(ctx, t.Original, l.Revision); err != nil {
 		return err

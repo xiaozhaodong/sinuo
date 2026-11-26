@@ -126,19 +126,20 @@ type intent struct {
 }
 type transaction struct {
 	Pending
-	Intent           intent
-	Original         Listener
-	ExpectedRevision int64
-	ListenerAttempt  bool
-	HistoryAttempt   bool
-	ConfigStores     []codexhistory.Store // 仅改配置时也按实际库检查占用。
-	History          *codexhistory.LinkedPreview
-	Fingerprint      string
-	Files            []ConfigFileRecord
-	BaselineKey      string
-	VerifiedScope    codexhistory.Discovery
-	Verified         bool
-	Next             *ConfigBaseline
+	Intent            intent
+	Original          Listener
+	ExpectedRevision  int64
+	ListenerAttempt   bool
+	ListenerRestoring bool
+	HistoryAttempt    bool
+	ConfigStores      []codexhistory.Store // 仅改配置时也按实际库检查占用。
+	History           *codexhistory.LinkedPreview
+	Fingerprint       string
+	Files             []ConfigFileRecord
+	BaselineKey       string
+	VerifiedScope     codexhistory.Discovery
+	Verified          bool
+	Next              *ConfigBaseline
 }
 type state struct {
 	Linked    *bool

@@ -376,3 +376,44 @@ func TestCodexSubscriptionProxyRotateReturnsNewURLWithListenFailure(t *testing.T
 		t.Fatalf("监听失败时，轮换结果须同时交付新地址和错误：%v", err)
 	}
 }
+
+func TestCodexSubscriptionProxyRetryRestoringOccupiedListener(t *testing.T) {
+	app := newSubscriptionProxyTestApp(t)
+	rt := proxy.NewCodexSubscriptionProxyRuntime(nil, app.logger)
+	app.subscriptionProxyRuntime = rt
+	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
+	e := accessEndpoint{app}
+	port := freeAppLoopbackPort(t)
+	initial, err := e.Change(t.Context(), clientaccess.Settings(subscriptionProxyInput(true, port)), 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := initial.Settings
+	off.Enabled = false
+	stopped, err := e.Change(t.Context(), off, initial.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := net.Listen("tcp", initial.ListenAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = taken.Close() })
+	if err = e.Restore(t.Context(), initial, stopped.Revision); err == nil {
+		t.Fatal("端口被占用时应保留待恢复状态")
+	}
+	retry, err := e.Snapshot(t.Context())
+	if err != nil || retry.Settings != initial.Settings || retry.Revision != stopped.Revision+1 {
+		t.Fatalf("补偿意图未保存 %v", err)
+	}
+	if err = taken.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Restore(t.Context(), initial, retry.Revision); err != nil {
+		t.Fatal(err)
+	}
+	final, err := e.Snapshot(t.Context())
+	if err != nil || final.State != "running" || final.Revision != retry.Revision {
+		t.Fatal("重试只应重新监听", final, err)
+	}
+}

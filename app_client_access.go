@@ -87,19 +87,49 @@ func (e accessEndpoint) Change(ctx context.Context, w clientaccess.Settings, rev
 	return e.Snapshot(ctx)
 }
 func (e accessEndpoint) Restore(ctx context.Context, original clientaccess.Listener, rev int64) error {
-	if original.Initialized {
-		l, err := e.Change(ctx, original.Settings, rev, "")
-		if err != nil {
-			return err
-		}
-		if l.Settings != original.Settings || l.State != original.State {
-			return errors.New("入口尚未恢复到操作前的监听状态")
-		}
-		return nil
-	}
 	s, rt := e.a.subscriptionProxyDeps()
 	if s == nil || rt == nil {
 		return errors.New("恢复入口所需服务不可用")
+	}
+	if original.Initialized {
+		live, err := e.Snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		if live.Revision != rev {
+			return service.ErrCodexSubscriptionProxyRevisionConflict
+		}
+		state, err := s.Load(ctx)
+		if err != nil {
+			return err
+		}
+		if state.Config.Revision != rev {
+			return service.ErrCodexSubscriptionProxyRevisionConflict
+		}
+		cfg := state.Config
+		if live.Settings != original.Settings {
+			saved, err := s.Save(ctx, service.CodexSubscriptionProxyConfigInput(original.Settings), rev)
+			if err != nil {
+				return err
+			}
+			cfg = saved.Config
+		}
+		op, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if original.State == "running" {
+			err = e.a.applyCodexSubscriptionProxySnapshot(op, cfg)
+		} else {
+			err = rt.Stop(op)
+		}
+		e.a.emitCodexSubscriptionProxyStatus()
+		if err != nil {
+			return err
+		}
+		restored, err := e.Snapshot(ctx)
+		if err == nil && (restored.Settings != original.Settings || !restored.SameAvailability(original)) {
+			err = errors.New("入口尚未恢复到操作前的监听状态")
+		}
+		return err
 	}
 	// 保留首次初始化的意图直到停止已核验，失败后仍可按同一版本重试。
 	current, err := s.Load(ctx)
