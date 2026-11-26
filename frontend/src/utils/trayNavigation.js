@@ -8,6 +8,8 @@ export const resolveTrayNavigation = (target) => {
     case 'endpoints': return { tab: 'endpoints', claudeTab: 'endpoints' };
     case 'account-pool': return { tab: 'account-pool', codexTab: 'accounts' };
     case 'codex-access': return { tab: 'account-pool', codexTab: 'client-access' };
+    case 'codex-access-enable': return { tab: 'account-pool', codexTab: 'client-access', codexAccessOperation: 'enable' };
+    case 'codex-access-disable': return { tab: 'account-pool', codexTab: 'client-access', codexAccessOperation: 'disable' };
     case 'claude-model-routing': return { tab: 'endpoints', claudeTab: 'routing' };
     case 'codex-model-routing': return { tab: 'account-pool', codexTab: 'routing' };
     default: return null;

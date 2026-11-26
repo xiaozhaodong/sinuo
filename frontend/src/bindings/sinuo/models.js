@@ -310,6 +310,7 @@ import * as tracking$0 from "./internal/tracking/models.js";
  * @property {CodexSubscriptionProxyConfigInfo} config
  * @property {string} [access_secret]
  * @property {string} [access_url]
+ * @property {string} [runtime_error]
  */
 
 /**

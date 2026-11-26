@@ -25,7 +25,6 @@ import {
   normalizeCodexSubscriptionProxyStatus,
   rotateCodexSubscriptionProxyAccess,
   saveCodexSubscriptionProxyConfig,
-  setCodexSubscriptionProxyEnabled,
   subscribeToEvent
 } from '@utils/wailsApi.js';
 import {
@@ -45,6 +44,7 @@ import {
 import { subscriptionProxyConfigInput } from './subscriptionProxyOperations.js';
 import CodexAccessInfoSection from './CodexAccessInfoSection.jsx';
 import CodexPrivacySection from './CodexPrivacySection.jsx';
+import { useCodexClientAccess } from './CodexClientAccess.jsx';
 
 const TONE_CLASSES = {
   neutral: 'tone-slate',
@@ -67,6 +67,9 @@ const formFromConfig = (config) => ({
   listenPort: String(config?.listenPort ?? DEFAULT_FORM.listenPort)
 });
 
+const sameForm = (form, config) => form.mode === config.mode
+  && form.listenHost === config.listenHost && Number(form.listenPort) === config.listenPort;
+
 // 判断一次性接入地址是否还对应当前监听地址；只用于比对，不用于拼 URL。
 const listenAddressKey = (config) => `${config?.listenHost ?? ''}:${config?.listenPort ?? ''}`;
 
@@ -87,6 +90,9 @@ const StatusFact = ({ label, value, mono = false }) => (
 );
 
 const CodexSubscriptionProxyCard = () => {
+  const clientAccess = useCodexClientAccess();
+  const accessStatus = clientAccess?.status;
+  const openAccess = clientAccess?.open;
   const [config, setConfig] = useState(null);
   const [status, setStatus] = useState(null);
   const { confirm, confirmDialog } = useConfirm();
@@ -148,6 +154,22 @@ const CodexSubscriptionProxyCard = () => {
     load();
   }, [load]);
 
+  // 从托盘和请求页执行的联动也会更新启用状态。保留尚未保存的表单编辑。
+  const accessRevision = accessStatus?.listener?.revision;
+  useEffect(() => {
+    if (!config || !(accessRevision > config.revision) || busy) return undefined;
+    let active = true;
+    getCodexSubscriptionProxyConfig().then(next => {
+      if (!active) return;
+      setConfig(next);
+      setForm(previous => sameForm(previous, config) ? formFromConfig(next) : previous);
+      void refreshRuntime();
+    }).catch(err => {
+      if (active) setLoadError(resolveErrorMessage(err, 'Codex 客户端接入配置刷新失败'));
+    });
+    return () => { active = false; };
+  }, [accessRevision, busy, config, refreshRuntime]);
+
   // 运行态摘要事件：只在本卡片没有自己的操作在飞时套用，
   // 避免和「保存后独立读回运行态」的结果互相覆盖。
   const busyRef = useRef(false);
@@ -186,7 +208,9 @@ const CodexSubscriptionProxyCard = () => {
       });
     }
     const nextStatus = await refreshRuntime();
-    setNotice(buildSubscriptionProxyNotice({ intent, config: result.config, status: nextStatus, ...flags }));
+    setNotice(result.runtimeError
+      ? { type: 'error', text: `新接入地址已生成，请保存。监听未能应用当前设置。${result.runtimeError}` }
+      : buildSubscriptionProxyNotice({ intent, config: result.config, status: nextStatus, ...flags }));
   }, [refreshRuntime]);
 
   // 普通保存不回传明文，但监听地址可能已变：用内存中的密钥按新地址重建，
@@ -220,17 +244,20 @@ const CodexSubscriptionProxyCard = () => {
     }
   }, [applySaveResult]);
 
-  const formDirty = config !== null && (
-    form.mode !== config.mode
-    || form.listenHost !== config.listenHost
-    || Number(form.listenPort) !== config.listenPort
-  );
+  const formDirty = config !== null && !sameForm(form, config);
 
   const handleToggleEnabled = useCallback(() => {
-    if (!config || busy) return;
+    if (!config || busy || !openAccess) return;
     const nextEnabled = !config.enabled;
-    if (nextEnabled && !config.initialized) {
-      setNotice({ type: 'error', text: '请先保存一次配置完成初始化（会生成一次性接入密钥），再启用。' });
+    if (!config.initialized) {
+      const validationError = validateSubscriptionProxyForm(form);
+      if (validationError) {
+        setNotice({ type: 'error', text: validationError });
+        return;
+      }
+      openAccess({ operation: 'enable', revision: config.revision, settings: subscriptionProxyConfigInput({
+        ...config, ...form, listenPort: Number(form.listenPort), enabled: true
+      }) });
       return;
     }
     // 启停只切换启用意图，不代提交表单；有未保存改动时先保存，避免编辑被静默丢弃。
@@ -238,12 +265,8 @@ const CodexSubscriptionProxyCard = () => {
       setNotice({ type: 'error', text: '有未保存的模式或监听地址改动，请先保存配置再启停。' });
       return;
     }
-    const current = config;
-    runAction(
-      () => setCodexSubscriptionProxyEnabled(nextEnabled, current.revision),
-      nextEnabled ? 'enable' : 'disable'
-    );
-  }, [config, busy, formDirty, runAction]);
+    openAccess({ operation: nextEnabled ? 'enable' : 'disable', revision: config.revision });
+  }, [config, busy, form, formDirty, openAccess]);
 
   const handleSave = useCallback(() => {
     if (!config || busy) return;
@@ -352,6 +375,23 @@ const CodexSubscriptionProxyCard = () => {
         </div>
       )}
 
+      <FormSection title="客户端接入">
+        <FormRow label={accessStatus?.managed ? '已接入' : '配置本机 Codex'}
+          description={accessStatus?.currentProvider ? `当前 provider · ${accessStatus.currentProvider}` : '选择主端口或订阅入口'}>
+          <Button variant="secondary" size="sm" disabled={busy || !openAccess} onClick={() => openAccess()}>
+            {accessStatus?.pending ? '查看待办' : accessStatus?.managed ? '管理接入…' : '首次接入…'}
+          </Button>
+        </FormRow>
+        <FormRow label="启停入口时同步切换 Codex 客户端"
+          description="联动可以切换客户端 provider，并对齐选定库中的会话。">
+          <Switch checked={accessStatus?.linked !== false} label="启停入口时同步切换 Codex 客户端"
+            disabled={!accessStatus || busy || clientAccess.savingPreference} onChange={() => clientAccess.setLinked(!accessStatus.linked)} />
+        </FormRow>
+        {clientAccess?.error && <FormRow label={<span role="alert" className="text-danger">{clientAccess.error}</span>}>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={clientAccess.refresh}>重试</Button>
+        </FormRow>}
+      </FormSection>
+
       <FormSection
         title="Codex 入口"
         description="配置客户端接入、运行状态与凭据；日常模式切换也可在请求追踪页完成"
@@ -374,13 +414,13 @@ const CodexSubscriptionProxyCard = () => {
         <FormRow
           label="启用独立入口"
           description={config?.initialized
-            ? '保存的是启用意图；实际是否监听以运行态为准。'
-            : '尚未初始化：先保存一次配置生成接入密钥，再启用。'}
+            ? '启停前核对入口和 Codex 客户端的实际状态。'
+            : '首次启用时会初始化入口并生成一次性接入密钥。'}
         >
           <Switch
             checked={config?.enabled === true}
-            label="启用 Codex 客户端接入"
-            disabled={busy || !config?.initialized}
+            label="启用 Codex 独立入口"
+            disabled={busy || !openAccess}
             onChange={handleToggleEnabled}
           />
         </FormRow>

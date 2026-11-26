@@ -14,6 +14,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as clientaccess$0 from "./internal/clientaccess/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as codexhistory$0 from "./internal/codexhistory/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -147,6 +150,15 @@ export function ClearPrivacyRestoreDictionary() {
  */
 export function ClearUpstreamAccountCooldown(id) {
     return $Call.ByID(589960691, id);
+}
+
+/**
+ * CodexClientAccess 接受操作及后端预览标识，实际补丁和历史清单由后端重新核验。
+ * @param {clientaccess$0.Input} $in
+ * @returns {$CancellablePromise<clientaccess$0.Result>}
+ */
+export function CodexClientAccess($in) {
+    return $Call.ByID(3012883505, $in);
 }
 
 /**
@@ -1110,7 +1122,7 @@ export function SetClaudeRoutingOverride(input) {
 }
 
 /**
- * SetCodexSubscriptionProxyEnabled 只切换启用意图；未初始化时返回明确错误。
+ * SetCodexSubscriptionProxyEnabled 为旧调用方核对当前意图，实际启停统一进入联动预览。
  * @param {boolean} enabled
  * @param {number} expectedRevision
  * @returns {$CancellablePromise<$models.CodexSubscriptionProxySaveResultInfo>}

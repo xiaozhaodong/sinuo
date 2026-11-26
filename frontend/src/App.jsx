@@ -14,6 +14,7 @@ import ShortcutsDialog from '@components/layout/ShortcutsDialog.jsx';
 import { pageTitleOf } from '@components/layout/navigation.js';
 import StartupScreen from '@components/layout/StartupScreen.jsx';
 import ToastHost from '@components/notifications/ToastHost.jsx';
+import { CodexClientAccessNotice, CodexClientAccessProvider } from '@components/codex-access/CodexClientAccess.jsx';
 import { LoadingSpinner } from '@components/ui';
 import useSSE from '@hooks/useSSE.js';
 import useGlobalToasts from '@hooks/useGlobalToasts.js';
@@ -140,6 +141,7 @@ const AppShell = ({
 
         {/* 应用窗口内全局 Toast；不会调用 macOS 通知中心。 */}
         <ToastHost toasts={toasts} pendingCount={pendingCount} onDismiss={onDismissToast} />
+        <CodexClientAccessNotice />
 
         {/* 主内容区：铺满窗口，不加统一内边距——列表页贴边（表格 + 检查器），
             滚动型页面自己加 p-5。内层固定为窗口剩余高度（h-full 而不是 min-h-full）：
@@ -162,6 +164,7 @@ const AppShell = ({
 const AppRoutes = () => {
   const [activeTab, setActiveTab] = useState('overview');
   const [activeCodexTab, setActiveCodexTab] = useState('accounts');
+  const [codexTrayIntent, setCodexTrayIntent] = useState(null);
   const [activeClaudeTab, setActiveClaudeTab] = useState('endpoints');
   const [settingsFocusSection, setSettingsFocusSection] = useState(null);
   const appUpdate = useAppUpdate();
@@ -279,6 +282,7 @@ const AppRoutes = () => {
         setActiveTab(route.tab);
         if (route.claudeTab) setActiveClaudeTab(route.claudeTab);
         if (route.codexTab) setActiveCodexTab(route.codexTab);
+        if (route.codexAccessOperation) setCodexTrayIntent({ operation: route.codexAccessOperation });
         if (route.settingsSection) setSettingsFocusSection(route.settingsSection);
         if (route.requestsFilters) {
           setPendingRequestsFilters(route.requestsFilters);
@@ -365,27 +369,29 @@ const AppRoutes = () => {
   return (
     <ToastProvider showToast={showToast}>
       <TimezoneProvider>
-        <ToolbarProvider>
-          <AppShell
-            activeTab={activeTab}
-            onTabChange={switchTab}
-            connectionStatus={connectionStatus}
-            proxyStatus={proxyStatus}
-            appUpdate={appUpdate}
-            onOpenUpdateSettings={navigateToAppUpdate}
-            onOpenServerSettings={navigateToServerSettings}
-            onOpenClaudeAccess={navigateToClaudeAccess}
-            onOpenCodexAccess={navigateToCodexAccess}
-            windowFocused={windowFocused}
-            toasts={toasts}
-            pendingCount={pendingCount}
-            onDismissToast={dismissToast}
-          >
-            <Suspense fallback={<LoadingSpinner text="加载页面..." />}>
-              {renderPage()}
-            </Suspense>
-          </AppShell>
-        </ToolbarProvider>
+        <CodexClientAccessProvider trayIntent={codexTrayIntent}>
+          <ToolbarProvider>
+            <AppShell
+              activeTab={activeTab}
+              onTabChange={switchTab}
+              connectionStatus={connectionStatus}
+              proxyStatus={proxyStatus}
+              appUpdate={appUpdate}
+              onOpenUpdateSettings={navigateToAppUpdate}
+              onOpenServerSettings={navigateToServerSettings}
+              onOpenClaudeAccess={navigateToClaudeAccess}
+              onOpenCodexAccess={navigateToCodexAccess}
+              windowFocused={windowFocused}
+              toasts={toasts}
+              pendingCount={pendingCount}
+              onDismissToast={dismissToast}
+            >
+              <Suspense fallback={<LoadingSpinner text="加载页面..." />}>
+                {renderPage()}
+              </Suspense>
+            </AppShell>
+          </ToolbarProvider>
+        </CodexClientAccessProvider>
       </TimezoneProvider>
     </ToastProvider>
   );

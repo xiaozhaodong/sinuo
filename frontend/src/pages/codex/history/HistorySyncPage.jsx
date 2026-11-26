@@ -1,78 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { FormBlock, FormRow, FormSection } from '@components/desktop/FormSection.jsx';
 import { initWails, getWailsMethod } from '@utils/wailsApi.js';
+import { useCodexClientAccess } from '@components/codex-access/CodexClientAccess.jsx';
+import HistoryReport from '@components/codex-access/HistoryReport.jsx';
 
 const button = 'rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-fg hover:bg-pane disabled:opacity-50';
 const primary = 'rounded-md bg-accent px-3 py-1.5 text-xs text-white disabled:opacity-50';
-const titles = {
-  complete: '同步完成', partial: '部分完成', blocked: '已迁移 0',
-  backfill: '本轮已跳过', failed: '同步失败', interrupted: '批次中断',
-  conflict: '存在恢复冲突', rolledBack: '已撤回本批改动', verified: '已核验完成'
-};
-
 async function callHistory(input) {
   if (!await initWails()) throw new Error('请在 Sinuo 桌面窗口使用同步会话');
   return getWailsMethod('CodexHistory')(input);
 }
 
-function StoreResults({ report }) {
-  const preview = report.state === 'preview';
-  const settled = ['complete', 'partial', 'blocked', 'verified'].includes(report.state);
-  return (report.stores || []).map(store => (
-    <FormBlock key={store.identity}>
-      <p className="break-all text-xs font-medium text-fg">{store.path}</p>
-      {store.message && <p className="mt-1 text-xs">{store.message}</p>}
-      {report.state !== 'backfill' && <>
-        <p className="mt-1 text-xs text-fg-muted">
-          {store.total} 行 · 活动 {store.active} · 归档 {store.archived}
-          {store.backfilling && ' · 正在回填，统计为暂值'}
-        </p>
-        <p className="mt-2 text-xs text-fg-body">
-          {settled ? '剩余待同步' : '待同步'} {store.pending} 行
-          {preview && ` · 预计更新 ${store.expected} 行 · 分页排除 ${store.excluded} 行`}
-          {settled && ` · 实际更新 ${store.updated} 行 · 分页排除 ${store.excluded} 行`}
-        </p>
-        <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-fg-muted">
-          {Object.entries(store.providers || {}).sort(([a], [b]) => a.localeCompare(b)).map(([provider, count]) => (
-            <span key={provider}>{provider} {count}{preview && `（预计迁移 ${store.changesByProvider?.[provider] || 0}）`}</span>
-          ))}
-        </div>
-      </>}
-    </FormBlock>
-  ));
-}
-
-function Exclusions({ report }) {
-  if (!report.excludedIds) return null;
-  return <FormSection title="分页首行无空间，未迁移" description={`${report.excludedIds} 个唯一 ID`}>
-    <FormBlock>
-      {[[report.activeExclusions, '活动'], [report.archivedExclusions, '归档']].map(([counts, label]) =>
-        <p key={label} className="text-xs text-fg-muted">{label} · {counts.ids} 个 ID · {counts.rows} 行 · {counts.files} 个文件</p>
-      )}
-      <ul className="mt-3 max-h-72 space-y-2 overflow-auto">
-        {(report.excluded || []).map(row => <li key={row.path + row.id} className="break-all text-xs">
-          <code>{row.id}</code> · {row.archived ? '归档' : '活动'} · {row.provider} · 分页首行无空间，未迁移
-          <p className="text-fg-muted">{row.path}</p>
-        </li>)}
-      </ul>
-    </FormBlock>
-  </FormSection>;
-}
-
-function LogResults({ report }) {
-  const logs = report.logs;
-  return <FormSection title="会话日志">
-    <FormRow label={report.state === 'preview' ? '预计更新' : '实际更新'}
-      description={Object.entries(logs.byProvider || {}).map(([provider, count]) => `${provider || '未指定 provider'} · ${count}`).join(' / ')}>
-      {logs.update} 个文件
-    </FormRow>
-    <FormRow label="首行已对齐">{logs.aligned} 个文件</FormRow>
-    {!!logs.blocked && <FormRow label="分页首行无空间">{logs.blocked} 个文件</FormRow>}
-    {Object.entries(logs.skipped || {}).map(([reason, count]) => <FormRow key={reason} label={reason}>{count} 项</FormRow>)}
-  </FormSection>;
-}
-
 export default function HistorySyncPage({ invoke = callHistory }) {
+  const clientAccess = useCodexClientAccess();
   const [profile, setProfile] = useState('');
   const [report, setReport] = useState(null);
   const [pending, setPending] = useState([]);
@@ -128,13 +68,12 @@ export default function HistorySyncPage({ invoke = callHistory }) {
   };
   const state = report?.state;
   const d = report?.discovery;
-  const hasAccounting = ['status', 'preview', 'complete', 'partial', 'blocked', 'verified', 'backfill'].includes(state);
-  const showLogs = ['preview', 'complete', 'partial', 'blocked', 'verified'].includes(state);
   const toggle = (store) => setSelected(old => old.includes(store.identity) ? old.filter(id => id !== store.identity) :
     [...old.filter(id => (d.stores.find(s => s.identity === id)?.target || d.target) === (store.target || d.target)), store.identity]);
 
   return <div className="mx-auto max-w-[760px] pb-8 text-[13px] text-fg-body" aria-busy={Boolean(busy)}>
-    <FormSection title="同步会话" description="按当前配置对齐已有线程的 provider">
+    <FormSection title="同步会话" description="按当前配置对齐已有线程的 provider" actions={clientAccess &&
+      <button className={button} onClick={() => clientAccess.open({ profile: profile.trim() })}>客户端接入…</button>}>
       <FormRow label={<label htmlFor="history-profile">Codex profile</label>} description="留空时采用主配置选定的 profile">
         <input id="history-profile" className="w-32 rounded border border-line bg-surface px-2 py-1 text-xs"
           value={profile} disabled={Boolean(busy)} onChange={e => { setProfile(e.target.value); setReport(null); setConfirmed(false); }} />
@@ -168,15 +107,10 @@ export default function HistorySyncPage({ invoke = callHistory }) {
       </FormBlock>)}
       {!(d.stores || []).length && <FormBlock>未找到当前使用的 Codex 状态库。</FormBlock>}
     </FormSection>}
-    {titles[state] && <h2 role="status" className="mb-1 mt-5 font-semibold text-fg">{titles[state]}</h2>}
-    {report?.message && <p className="mt-2 whitespace-pre-line break-words">{report.message}</p>}
+    <HistoryReport report={report} showHeading showMessage />
     {(error || report?.message || '').includes('codex app-server daemon stop') &&
       <a className="text-xs text-accent underline" href="https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-daemon/README.md#commands"
         target="_blank" rel="noreferrer">Codex 官方守护进程停止说明</a>}
-    {hasAccounting && report.stores?.length > 0 && <FormSection title="SQLite 库行" description={state === 'backfill' ? '' : `共 ${report.unique} 个唯一线程 ID`}>
-      <StoreResults report={report} />
-    </FormSection>}
-    {showLogs && <><LogResults report={report} /><Exclusions report={report} /></>}
     {state === 'status' && <p className="mt-4 text-xs text-fg-muted">同步期间请勿打开 Codex</p>}
     {state === 'status' && <button className={primary + ' mt-2'} onClick={preview} disabled={!selected.length || Boolean(busy) || pending.length > 0}>预览同步</button>}
     {busy === 'preview' && <button className={button + ' ml-2'} onClick={cancel} disabled={cancelSent}>取消预览</button>}

@@ -6,6 +6,7 @@ import { useId, useRef, useState } from 'react';
 import { KeyRound, UserRound } from 'lucide-react';
 import { PopoverAlert, PopoverMenuItem, PopoverNote, PopoverSection, PopoverSeparator } from '@components/desktop/PopoverParts.jsx';
 import useCodexSubscriptionProxy from '@components/codex-access/useCodexSubscriptionProxy.js';
+import { useCodexClientAccess } from '@components/codex-access/CodexClientAccess.jsx';
 import { modeSwitchBlockReason } from '@components/codex-access/subscriptionProxyOperations.js';
 import {
   SUBSCRIPTION_PROXY_MODE_OPTIONS,
@@ -31,6 +32,7 @@ const CodexAccessSwitcher = ({
   modelRoutePatching = false, activeAccount = null, recentSelectedAccountId = null,
   onSwitch, onSwitchAuto, accountSwitching = false, onOpenModelRouting, onNavigateToCodexAccess
 }) => {
+  const clientAccess = useCodexClientAccess();
   const { config, status, loading, configError, statusError, busy, notice, refresh, switchMode, clearNotice } = useCodexSubscriptionProxy();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(null);
@@ -58,6 +60,11 @@ const CodexAccessSwitcher = ({
   const handleNavigateToCodexAccess = () => {
     setOpen(false);
     onNavigateToCodexAccess?.();
+  };
+  const handleAccessToggle = () => {
+    setOpen(false);
+    if (clientAccess) clientAccess.open({ operation: config?.enabled ? 'disable' : 'enable', revision: config?.revision, returnFocusRef: triggerRef });
+    else onNavigateToCodexAccess?.();
   };
 
   // 独立入口为订阅直通时，账号池 / 模型路由策略只作用于原有入口
@@ -122,10 +129,7 @@ const CodexAccessSwitcher = ({
   const stoppedSection = fallbackPanel && (
     <>
       <PopoverSection title="接入模式" aside={accessStatus} />
-      <div title="停用不会切换客户端接入地址；仍指向独立入口的客户端将无法连接。如需使用原有入口，请先修改客户端接入配置；重新启用独立入口请到 Codex 管理 → 客户端接入。">
-        <PopoverNote>下面的策略只作用于原有入口；仍指向独立入口的客户端会连不上</PopoverNote>
-      </div>
-      <PopoverMenuItem onClick={handleNavigateToCodexAccess}>启用独立入口…</PopoverMenuItem>
+      <PopoverNote>下面的策略作用于主端口。</PopoverNote>
       <PopoverSeparator />
     </>
   );
@@ -139,6 +143,9 @@ const CodexAccessSwitcher = ({
         {loading && !config && <PopoverNote>读取中…</PopoverNote>}
         {accessSection}
         {displayDetail && !fallbackPanel && <PopoverNote>{displayDetail} · 原有入口策略：{fallbackRouteLabel}</PopoverNote>}
+        {config && !configError && <PopoverMenuItem onClick={handleAccessToggle}>{config.enabled ? '停用独立入口…' : '启用独立入口…'}</PopoverMenuItem>}
+        <PopoverMenuItem onClick={handleNavigateToCodexAccess}>客户端接入设置…</PopoverMenuItem>
+        <PopoverSeparator />
         {poolPanel}
         <PopoverSeparator />
         <PopoverMenuItem onClick={handleOpenModelRouting}>模型路由…</PopoverMenuItem>

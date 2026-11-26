@@ -97,6 +97,8 @@
  * @property {number} active
  * @property {number} archived
  * @property {{ [_ in string]?: number } | null} providers
+ * @property {{ [_ in string]?: number } | null} activeByProvider
+ * @property {{ [_ in string]?: number } | null} archivedByProvider
  * @property {boolean} backfilling
  * @property {number} expected
  * @property {number} excluded

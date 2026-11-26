@@ -2623,7 +2623,8 @@ const normalizeCodexSubscriptionProxyConfig = (config = {}) => ({
 const normalizeCodexSubscriptionProxySaveResult = (result = {}) => ({
   config: normalizeCodexSubscriptionProxyConfig(result.config),
   accessSecret: result.access_secret || '',
-  accessUrl: result.access_url || ''
+  accessUrl: result.access_url || '',
+  ...(result.runtime_error ? { runtimeError: result.runtime_error } : {})
 });
 
 export const normalizeCodexSubscriptionProxyStatus = (status = {}) => ({
