@@ -99,6 +99,8 @@ type SubscriptionProxyHandlerOptions struct {
 	Monitoring   *middleware.MonitoringMiddleware
 	Logger       *slog.Logger
 	NewRequestID monitor.RequestIDGenerator
+	// ObserveUpstream 报告订阅上游响应，以及通过本地入口验证的客户端活动。
+	ObserveUpstream func(SubscriptionUpstreamObservation)
 	// Snapshot 返回当前运行态快照；返回 nil 表示入口未运行。
 	Snapshot func() *SubscriptionProxySnapshot
 	// UpstreamBaseURL / UpstreamWSBaseURL 仅供测试注入；为空时固定为 ChatGPT Codex 后端。
@@ -150,6 +152,7 @@ func NewCodexSubscriptionProxyHandler(opts SubscriptionProxyHandlerOptions) *Cod
 		h.activity = &monitor.RequestActivity{}
 	}
 	h.passthrough = newSubscriptionPassthrough(opts.Proxy, logger, baseURL)
+	h.passthrough.observe = opts.ObserveUpstream
 	h.pool = newSubscriptionPoolAdapter(opts.Proxy, logger)
 	wsBaseURL := strings.TrimSuffix(strings.TrimSpace(opts.UpstreamWSBaseURL), "/")
 	if wsBaseURL == "" {
@@ -273,6 +276,14 @@ func (h *CodexSubscriptionProxyHandler) serveRoute(w http.ResponseWriter, r *htt
 	rw := newSubscriptionResponseWriter(w)
 	h.activeRequests.Add(1)
 	defer h.activeRequests.Add(-1)
+
+	observeActivity := route.Kind == subscriptionRouteResponsesWS ||
+		snap.IsPoolMode() && (route.Kind == subscriptionRouteResponses || route.Kind == subscriptionRouteResponsesCompact)
+	if h.passthrough.observe != nil && observeActivity {
+		h.passthrough.observe(SubscriptionUpstreamObservation{
+			RequestID: requestID, Client: userAgent, Revision: snap.Revision, ClientActivityOnly: true,
+		})
+	}
 
 	h.logger.Debug(fmt.Sprintf("📝 [Codex 订阅代理] [%s] %s %s", requestID, r.Method, route.InternalPath),
 		"conn_id", requestID, "kind", string(route.Kind), "mode", snap.Mode, "client_ip", clientIP)

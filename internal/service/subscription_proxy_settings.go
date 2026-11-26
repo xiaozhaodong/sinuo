@@ -156,6 +156,21 @@ func (s *CodexSubscriptionProxySettingsService) Load(ctx context.Context) (Codex
 // Save 保存完整配置。expectedRevision 为 0 且尚无配置行时执行首次初始化并生成访问密钥；
 // 其他情况要求 expectedRevision 等于当前 revision，否则返回冲突。
 func (s *CodexSubscriptionProxySettingsService) Save(ctx context.Context, input CodexSubscriptionProxyConfigInput, expectedRevision int64) (CodexSubscriptionProxySaveResult, error) {
+	return s.save(ctx, input, expectedRevision, "")
+}
+
+// SavePrepared 仅用于已确认的首次联动预览，沿用预览中生成的一次性密钥。
+func (s *CodexSubscriptionProxySettingsService) SavePrepared(ctx context.Context, input CodexSubscriptionProxyConfigInput, expectedRevision int64, secret string) (CodexSubscriptionProxySaveResult, error) {
+	if secret != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(secret)
+		if err != nil || len(raw) != codexSubscriptionProxyAccessSecretBytes || expectedRevision != 0 {
+			return CodexSubscriptionProxySaveResult{}, ErrCodexSubscriptionProxyInvalidConfig
+		}
+	}
+	return s.save(ctx, input, expectedRevision, secret)
+}
+
+func (s *CodexSubscriptionProxySettingsService) save(ctx context.Context, input CodexSubscriptionProxyConfigInput, expectedRevision int64, secret string) (CodexSubscriptionProxySaveResult, error) {
 	normalized, err := NormalizeCodexSubscriptionProxyInput(input)
 	if err != nil {
 		return CodexSubscriptionProxySaveResult{}, err
@@ -169,7 +184,7 @@ func (s *CodexSubscriptionProxySettingsService) Save(ctx context.Context, input 
 		return CodexSubscriptionProxySaveResult{}, err
 	}
 	if record == nil {
-		return s.initialize(ctx, normalized, expectedRevision)
+		return s.initialize(ctx, normalized, expectedRevision, secret)
 	}
 	next := *current
 	next.Enabled = normalized.Enabled
@@ -228,13 +243,19 @@ func (s *CodexSubscriptionProxySettingsService) RotateAccess(ctx context.Context
 }
 
 // initialize 首次插入配置行；已存在（并发初始化）返回冲突。调用方必须持有 s.mu。
-func (s *CodexSubscriptionProxySettingsService) initialize(ctx context.Context, input CodexSubscriptionProxyConfigInput, expectedRevision int64) (CodexSubscriptionProxySaveResult, error) {
+func (s *CodexSubscriptionProxySettingsService) initialize(ctx context.Context, input CodexSubscriptionProxyConfigInput, expectedRevision int64, secret string) (CodexSubscriptionProxySaveResult, error) {
 	if expectedRevision != 0 {
 		return CodexSubscriptionProxySaveResult{}, fmt.Errorf("%w: 配置尚未初始化，expected_revision 应为 0", ErrCodexSubscriptionProxyRevisionConflict)
 	}
-	secret, hashHex, err := GenerateCodexSubscriptionProxyAccessSecret()
-	if err != nil {
-		return CodexSubscriptionProxySaveResult{}, err
+	var hashHex string
+	if secret == "" {
+		var err error
+		secret, hashHex, err = GenerateCodexSubscriptionProxyAccessSecret()
+		if err != nil {
+			return CodexSubscriptionProxySaveResult{}, err
+		}
+	} else {
+		hashHex = hex.EncodeToString(HashCodexSubscriptionProxyAccessSecret(secret))
 	}
 	cfg := CodexSubscriptionProxyConfig{
 		SchemaVersion:   CodexSubscriptionProxySchemaVersion,
@@ -408,4 +429,28 @@ func VerifyCodexSubscriptionProxyAccessSecret(storedHash []byte, presented strin
 // BuildCodexSubscriptionProxyAccessURL 拼接 Codex 接入地址（含明文密钥，仅用于一次性展示）。
 func BuildCodexSubscriptionProxyAccessURL(cfg CodexSubscriptionProxyConfig, secret string) string {
 	return "http://" + cfg.ListenAddr() + CodexSubscriptionProxyCapabilityPrefix + secret + CodexSubscriptionProxyCapabilitySuffix
+}
+
+// UndoInitialization 删除本次操作首次创建且仍未被修改的入口设置。
+func (s *CodexSubscriptionProxySettingsService) UndoInitialization(ctx context.Context, revision int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, cfg, err := s.loadRaw(ctx)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return nil
+	}
+	if cfg.Revision != revision || revision != 1 {
+		return ErrCodexSubscriptionProxyRevisionConflict
+	}
+	ok, err := s.store.CompareAndDeleteValue(ctx, CategoryCodexSubscriptionProxy, CodexSubscriptionProxyConfigKey, record.Value)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrCodexSubscriptionProxyRevisionConflict
+	}
+	return nil
 }

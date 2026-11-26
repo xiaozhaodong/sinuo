@@ -40,6 +40,7 @@ type CodexSubscriptionProxySaveResultInfo struct {
 	Config       CodexSubscriptionProxyConfigInfo `json:"config"`
 	AccessSecret string                           `json:"access_secret,omitempty"`
 	AccessURL    string                           `json:"access_url,omitempty"`
+	RuntimeError string                           `json:"runtime_error,omitempty"`
 }
 
 // CodexSubscriptionProxyStatusInfo 运行态摘要。
@@ -91,6 +92,15 @@ func (a *App) GetCodexSubscriptionProxyConfig() (CodexSubscriptionProxyConfigInf
 
 // SaveCodexSubscriptionProxyConfig 保存完整配置；expectedRevision 不匹配时拒绝覆盖。
 func (a *App) SaveCodexSubscriptionProxyConfig(input CodexSubscriptionProxyConfigInput, expectedRevision int64) (CodexSubscriptionProxySaveResultInfo, error) {
+	var result CodexSubscriptionProxySaveResultInfo
+	err := a.accessManager().EditListener(func() error {
+		var err error
+		result, err = a.saveSubscriptionSettings(input, expectedRevision)
+		return err
+	})
+	return result, err
+}
+func (a *App) saveSubscriptionSettings(input CodexSubscriptionProxyConfigInput, expectedRevision int64) (CodexSubscriptionProxySaveResultInfo, error) {
 	settings, err := a.subscriptionProxySettingsServiceOrError()
 	if err != nil {
 		return CodexSubscriptionProxySaveResultInfo{}, err
@@ -111,15 +121,21 @@ func (a *App) SaveCodexSubscriptionProxyConfig(input CodexSubscriptionProxyConfi
 
 	ctx, cancel := codexSubscriptionProxyAPIContext()
 	defer cancel()
+	state, err := settings.Load(ctx)
+	if err != nil {
+		return CodexSubscriptionProxySaveResultInfo{}, err
+	}
+	if state.Config.Enabled != normalized.Enabled {
+		return CodexSubscriptionProxySaveResultInfo{}, fmt.Errorf("启停入口请使用客户端接入的联动预览")
+	}
 	result, err := settings.Save(ctx, normalized, expectedRevision)
 	if err != nil {
 		return CodexSubscriptionProxySaveResultInfo{}, err
 	}
-	a.applyCodexSubscriptionProxyRuntime(ctx, result.Config)
-	return codexSubscriptionProxySaveResultInfo(result), nil
+	return a.subscriptionSaveResult(ctx, result)
 }
 
-// SetCodexSubscriptionProxyEnabled 只切换启用意图；未初始化时返回明确错误。
+// SetCodexSubscriptionProxyEnabled 为旧调用方核对当前意图，实际启停统一进入联动预览。
 func (a *App) SetCodexSubscriptionProxyEnabled(enabled bool, expectedRevision int64) (CodexSubscriptionProxySaveResultInfo, error) {
 	settings, err := a.subscriptionProxySettingsServiceOrError()
 	if err != nil {
@@ -127,16 +143,33 @@ func (a *App) SetCodexSubscriptionProxyEnabled(enabled bool, expectedRevision in
 	}
 	ctx, cancel := codexSubscriptionProxyAPIContext()
 	defer cancel()
-	result, err := settings.SetEnabled(ctx, enabled, expectedRevision)
+	state, err := settings.Load(ctx)
 	if err != nil {
 		return CodexSubscriptionProxySaveResultInfo{}, err
 	}
-	a.applyCodexSubscriptionProxyRuntime(ctx, result.Config)
-	return codexSubscriptionProxySaveResultInfo(result), nil
+	if !state.Initialized {
+		return CodexSubscriptionProxySaveResultInfo{}, service.ErrCodexSubscriptionProxyNotInitialized
+	}
+	if expectedRevision != state.Config.Revision {
+		return CodexSubscriptionProxySaveResultInfo{}, service.ErrCodexSubscriptionProxyRevisionConflict
+	}
+	if state.Config.Enabled != enabled {
+		return CodexSubscriptionProxySaveResultInfo{}, fmt.Errorf("启停入口请使用客户端接入的联动预览")
+	}
+	return CodexSubscriptionProxySaveResultInfo{Config: codexSubscriptionProxyConfigInfo(state)}, nil
 }
 
 // RotateCodexSubscriptionProxyAccess 轮换访问密钥；旧接入地址立即失效，新明文只返回一次。
 func (a *App) RotateCodexSubscriptionProxyAccess(expectedRevision int64) (CodexSubscriptionProxySaveResultInfo, error) {
+	var result CodexSubscriptionProxySaveResultInfo
+	err := a.accessManager().EditListener(func() error {
+		var err error
+		result, err = a.rotateSubscriptionAccess(expectedRevision)
+		return err
+	})
+	return result, err
+}
+func (a *App) rotateSubscriptionAccess(expectedRevision int64) (CodexSubscriptionProxySaveResultInfo, error) {
 	settings, err := a.subscriptionProxySettingsServiceOrError()
 	if err != nil {
 		return CodexSubscriptionProxySaveResultInfo{}, err
@@ -147,8 +180,18 @@ func (a *App) RotateCodexSubscriptionProxyAccess(expectedRevision int64) (CodexS
 	if err != nil {
 		return CodexSubscriptionProxySaveResultInfo{}, err
 	}
-	a.applyCodexSubscriptionProxyRuntime(ctx, result.Config)
-	return codexSubscriptionProxySaveResultInfo(result), nil
+	return a.subscriptionSaveResult(ctx, result)
+}
+
+// 设置已落盘时，初始化和轮换的一次性明文须与实际监听错误一并送达。
+func (a *App) subscriptionSaveResult(ctx context.Context, result service.CodexSubscriptionProxySaveResult) (CodexSubscriptionProxySaveResultInfo, error) {
+	info := codexSubscriptionProxySaveResultInfo(result)
+	err := a.applyCodexSubscriptionProxyRuntime(ctx, result.Config)
+	if err != nil && info.AccessSecret != "" {
+		info.RuntimeError = err.Error()
+		return info, nil
+	}
+	return info, err
 }
 
 // GetCodexSubscriptionProxyStatus 返回运行态与访问密钥配置状态。
@@ -197,11 +240,13 @@ func (a *App) validateSubscriptionProxyListenChange(input service.CodexSubscript
 }
 
 // applyCodexSubscriptionProxyRuntime 保存成功后同步运行态；失败只回传错误，不回滚已保存的意图。
-func (a *App) applyCodexSubscriptionProxyRuntime(ctx context.Context, cfg service.CodexSubscriptionProxyConfig) {
-	if err := a.applyCodexSubscriptionProxySnapshot(ctx, cfg); err != nil {
+func (a *App) applyCodexSubscriptionProxyRuntime(ctx context.Context, cfg service.CodexSubscriptionProxyConfig) error {
+	err := a.applyCodexSubscriptionProxySnapshot(ctx, cfg)
+	if err != nil {
 		a.logger.Error("❌ Codex 订阅代理应用配置失败", "error", err)
 	}
 	a.emitCodexSubscriptionProxyStatus()
+	return err
 }
 
 func codexSubscriptionProxyConfigInfo(state service.CodexSubscriptionProxyConfigState) CodexSubscriptionProxyConfigInfo {

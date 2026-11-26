@@ -14,7 +14,6 @@ type codexEntryFake struct {
 	afterWrite    func(*codexEntryFake) // 模拟运行态随写入变化
 	saved         *CodexSubscriptionProxyConfigInput
 	savedRevision int64
-	enabledCalls  []bool
 }
 
 func (f *codexEntryFake) GetCodexSubscriptionProxyConfig() (CodexSubscriptionProxyConfigInfo, error) {
@@ -28,15 +27,6 @@ func (f *codexEntryFake) GetCodexSubscriptionProxyStatus() (CodexSubscriptionPro
 func (f *codexEntryFake) SaveCodexSubscriptionProxyConfig(input CodexSubscriptionProxyConfigInput, revision int64) (CodexSubscriptionProxySaveResultInfo, error) {
 	f.saved, f.savedRevision = &input, revision
 	f.config.Mode, f.config.Revision = input.Mode, revision+1
-	if f.afterWrite != nil {
-		f.afterWrite(f)
-	}
-	return CodexSubscriptionProxySaveResultInfo{Config: f.config}, nil
-}
-
-func (f *codexEntryFake) SetCodexSubscriptionProxyEnabled(enabled bool, revision int64) (CodexSubscriptionProxySaveResultInfo, error) {
-	f.enabledCalls, f.savedRevision = append(f.enabledCalls, enabled), revision
-	f.config.Enabled, f.config.Revision = enabled, revision+1
 	if f.afterWrite != nil {
 		f.afterWrite(f)
 	}
@@ -131,31 +121,6 @@ func TestTrayCodexEntryMode_WarnsWhenRuntimeNotConfirmed(t *testing.T) {
 	var warning trayWarning
 	if !errors.As(err, &warning) || !strings.Contains(warning.message, "端口被占用") {
 		t.Fatalf("已保存但运行态未确认时应提醒: %v", err)
-	}
-}
-
-func TestTrayCodexEntryEnabled_DisableConfirmsEnableDoesNot(t *testing.T) {
-	f, ask := readyCodexEntry(), &confirmRecorder{}
-	f.afterWrite = runtimeFollows
-	disable := tray.Action{Kind: "codex_entry_disable", ID: 7}
-	if err := setTrayCodexEntryEnabled(f, disable, false, ask.confirm); err != nil || len(f.enabledCalls) != 0 ||
-		len(ask.asked) != 1 || !ask.asked[0].Destructive {
-		t.Fatalf("停用需确认且默认取消: err=%v calls=%v asked=%+v", err, f.enabledCalls, ask.asked)
-	}
-	ask.answer = true
-	if err := setTrayCodexEntryEnabled(f, disable, false, ask.confirm); err != nil || len(f.enabledCalls) != 1 || f.savedRevision != 7 {
-		t.Fatalf("确认后停用: err=%v calls=%v", err, f.enabledCalls)
-	}
-
-	ask = &confirmRecorder{}
-	f.afterWrite = func(f *codexEntryFake) {
-		runtimeFollows(f)
-		f.status.State, f.status.LastError = "failed", "端口被占用"
-	}
-	err := setTrayCodexEntryEnabled(f, tray.Action{Kind: "codex_entry_enable", ID: 8}, true, ask.confirm)
-	var warning trayWarning
-	if len(ask.asked) != 0 || len(f.enabledCalls) != 2 || !f.enabledCalls[1] || !errors.As(err, &warning) {
-		t.Fatalf("启用无需确认，启动失败要提醒: err=%v calls=%v", err, f.enabledCalls)
 	}
 }
 

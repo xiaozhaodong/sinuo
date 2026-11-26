@@ -1,0 +1,204 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"sinuo/internal/clientaccess"
+	"sinuo/internal/codexhistory"
+	"sinuo/internal/service"
+)
+
+func (a *App) historyManager() *codexhistory.Manager {
+	a.historyOnce.Do(func() { a.historySync = codexhistory.New() })
+	return a.historySync
+}
+func (a *App) accessManager() *clientaccess.Manager {
+	a.accessOnce.Do(func() {
+		ctx := a.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		a.accessManagerInstance = clientaccess.NewManager(ctx, codexhistory.PrivateRecordDir("client-access"), accessEndpoint{a}, a.historyManager(), func() {
+			if a.ctx != nil {
+				a.emit("codex:client-access-changed", nil)
+			}
+		})
+	})
+	return a.accessManagerInstance
+}
+
+// CodexClientAccess 接受操作及后端预览标识，实际补丁和历史清单由后端重新核验。
+func (a *App) CodexClientAccess(ctx context.Context, in clientaccess.Input) (clientaccess.Result, error) {
+	r, err := a.accessManager().Do(ctx, in)
+	if err == nil {
+		a.describeAccessResult(&r)
+	}
+	return r, err
+}
+
+type accessEndpoint struct{ a *App }
+
+func (e accessEndpoint) Snapshot(ctx context.Context) (clientaccess.Listener, error) {
+	svc, rt := e.a.subscriptionProxyDeps()
+	if svc == nil || rt == nil {
+		return clientaccess.Listener{}, errors.New("订阅入口尚未就绪")
+	}
+	s, err := svc.Load(ctx)
+	if err != nil {
+		return clientaccess.Listener{}, err
+	}
+	v := rt.Status()
+	c := s.Config
+	l := clientaccess.Listener{Settings: clientaccess.Settings{Enabled: c.Enabled, Mode: c.Mode, ListenHost: c.ListenHost, ListenPort: c.ListenPort, WSCompression: c.WSCompression}, Initialized: s.Initialized, Revision: c.Revision, State: v.State, ListenAddr: v.ListenAddr, ActiveRequests: v.ActiveRequests, ActiveWebSockets: v.ActiveWebSockets}
+	if v.State == "running" && (v.Revision != c.Revision || v.ListenAddr != c.ListenAddr() || !c.Enabled) {
+		l.State = "inconsistent"
+	}
+	return l, nil
+}
+func (e accessEndpoint) Change(ctx context.Context, w clientaccess.Settings, rev int64, secret string) (clientaccess.Listener, error) {
+	s, rt := e.a.subscriptionProxyDeps()
+	if s == nil || rt == nil {
+		return clientaccess.Listener{}, errors.New("订阅入口尚未就绪")
+	}
+	input := service.CodexSubscriptionProxyConfigInput(w)
+	if err := e.a.validateSubscriptionProxyListenChange(input); err != nil {
+		return clientaccess.Listener{}, err
+	}
+	saved, err := s.SavePrepared(ctx, input, rev, secret)
+	if err != nil {
+		return clientaccess.Listener{}, err
+	}
+	// 监听排空、启动失败均回到联动批次的补偿分支。
+	op, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err = e.a.applyCodexSubscriptionProxySnapshot(op, saved.Config)
+	e.a.emitCodexSubscriptionProxyStatus()
+	if err != nil {
+		return clientaccess.Listener{}, err
+	}
+	return e.Snapshot(ctx)
+}
+func (e accessEndpoint) Restore(ctx context.Context, original clientaccess.Listener, rev int64) error {
+	if original.Initialized {
+		l, err := e.Change(ctx, original.Settings, rev, "")
+		if err != nil {
+			return err
+		}
+		if l.Settings != original.Settings || l.State != original.State {
+			return errors.New("入口尚未恢复到操作前的监听状态")
+		}
+		return nil
+	}
+	s, rt := e.a.subscriptionProxyDeps()
+	if s == nil || rt == nil {
+		return errors.New("恢复入口所需服务不可用")
+	}
+	// 保留首次初始化的意图直到停止已核验，失败后仍可按同一版本重试。
+	current, err := s.Load(ctx)
+	if err == nil && (!current.Initialized || current.Config.Revision != rev || rev != 1) {
+		err = service.ErrCodexSubscriptionProxyRevisionConflict
+	}
+	if err != nil {
+		return err
+	}
+	op, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err = rt.Stop(op)
+	if err == nil {
+		err = s.UndoInitialization(ctx, rev)
+	}
+	e.a.emitCodexSubscriptionProxyStatus()
+	return err
+}
+func (e accessEndpoint) Options(ctx context.Context, w clientaccess.Settings, initial, supplied, mainToken string) (clientaccess.ConfigOptions, error) {
+	var out clientaccess.ConfigOptions
+	input, err := service.NormalizeCodexSubscriptionProxyInput(service.CodexSubscriptionProxyConfigInput(w))
+	if err != nil {
+		return out, err
+	}
+	s, rt := e.a.subscriptionProxyDeps()
+	if s == nil || rt == nil {
+		return out, errors.New("订阅入口尚未就绪")
+	}
+	state, err := s.Load(ctx)
+	if err != nil {
+		return out, err
+	}
+	cfg := state.Config
+	cfg.ListenHost = input.ListenHost
+	cfg.ListenPort = input.ListenPort
+	hash := cfg.AccessHashBytes()
+	if !state.Initialized && initial != "" {
+		hash = service.HashCodexSubscriptionProxyAccessSecret(initial)
+		supplied = initial
+	}
+	out.VerifySubscriptionURL = func(raw string) bool {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return false
+		}
+		secret, ok := strings.CutPrefix(u.Path, service.CodexSubscriptionProxyCapabilityPrefix)
+		if !ok {
+			return false
+		}
+		secret, ok = strings.CutSuffix(secret, service.CodexSubscriptionProxyCapabilitySuffix)
+		return ok && service.VerifyCodexSubscriptionProxyAccessSecret(hash, secret) && raw == service.BuildCodexSubscriptionProxyAccessURL(cfg, secret)
+	}
+	if supplied != "" {
+		if out.VerifySubscriptionURL(supplied) {
+			out.SubscriptionURL = supplied
+		} else if service.VerifyCodexSubscriptionProxyAccessSecret(hash, supplied) {
+			out.SubscriptionURL = service.BuildCodexSubscriptionProxyAccessURL(cfg, supplied)
+		} else {
+			return out, errors.New("提供的订阅入口密钥与当前校验值不符")
+		}
+	}
+	out.MainPort = e.a.GetPortInfo().ActualPort
+	e.a.mu.RLock()
+	if c := e.a.config; c != nil {
+		out.RequireMainAuth = c.Auth.Enabled
+		if c.Auth.Enabled {
+			out.MainBearerToken = c.Auth.Token
+		}
+	}
+	e.a.mu.RUnlock()
+	if mainToken != "" && out.RequireMainAuth && subtle.ConstantTimeCompare([]byte(mainToken), []byte(out.MainBearerToken)) != 1 {
+		return out, errors.New("提供的主端口令牌与入口鉴权不符")
+	}
+	return out, nil
+}
+func (e accessEndpoint) MainReady(ctx context.Context) error {
+	a := e.a
+	a.mu.RLock()
+	ready := a.proxyServer != nil && a.config != nil && a.config.AccountPool.Enabled
+	st := a.accountPoolStore
+	a.mu.RUnlock()
+	if !ready || st == nil {
+		return errors.New("主端口或 Codex 账号池未就绪")
+	}
+	d := net.Dialer{Timeout: time.Second}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(a.GetPortInfo().ActualPort))
+	conn, err := d.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return fmt.Errorf("主端口未在监听：%w", err)
+	}
+	conn.Close()
+	accounts, err := st.ListSchedulableAccounts(ctx, time.Now())
+	if err != nil {
+		return err
+	}
+	for _, acct := range accounts {
+		if strings.TrimSpace(acct.CredentialRaw) != "" {
+			return nil
+		}
+	}
+	return errors.New("主端口账号池没有可调度且已配置凭据的账号")
+}

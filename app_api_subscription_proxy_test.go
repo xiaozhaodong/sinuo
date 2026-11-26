@@ -7,16 +7,23 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"sinuo/internal/clientaccess"
+	"sinuo/internal/codexhistory"
 	"sinuo/internal/proxy"
 	"sinuo/internal/service"
 )
 
 func newSubscriptionProxyTestApp(t *testing.T) *App {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_SQLITE_HOME", t.TempDir())
 	app := newImageGenerationSettingsTestApp(t)
 	app.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	app.subscriptionProxySettingsService = service.NewCodexSubscriptionProxySettingsService(app.settingsStore)
@@ -59,7 +66,7 @@ func TestCodexSubscriptionProxyConfigFirstSaveReturnsSecretOnce(t *testing.T) {
 		t.Fatalf("默认值不符: %+v", before)
 	}
 
-	saved, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port), 0)
+	saved, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(false, port), 0)
 	if err != nil {
 		t.Fatalf("首次保存失败: %v", err)
 	}
@@ -81,7 +88,7 @@ func TestCodexSubscriptionProxyConfigFirstSaveReturnsSecretOnce(t *testing.T) {
 		t.Fatalf("保存结果不符: %+v", saved.Config)
 	}
 
-	again, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port), saved.Config.Revision)
+	again, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(false, port), saved.Config.Revision)
 	if err != nil {
 		t.Fatalf("二次保存失败: %v", err)
 	}
@@ -96,7 +103,7 @@ func TestCodexSubscriptionProxyConfigFirstSaveReturnsSecretOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取配置失败: %v", err)
 	}
-	if !loaded.AccessConfigured || loaded.Enabled != true {
+	if !loaded.AccessConfigured || loaded.Enabled {
 		t.Fatalf("读取结果不符: %+v", loaded)
 	}
 }
@@ -115,12 +122,12 @@ func TestCodexSubscriptionProxyConfigRejectsStaleRevision(t *testing.T) {
 		t.Fatalf("过期 revision 应返回冲突: %v", err)
 	}
 
-	updated, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port), saved.Config.Revision)
-	if err != nil {
-		t.Fatalf("正确 revision 应保存成功: %v", err)
+	if _, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port), saved.Config.Revision); err == nil || !strings.Contains(err.Error(), "联动预览") {
+		t.Fatalf("保存绕过启停预览: %v", err)
 	}
-	if !updated.Config.Enabled {
-		t.Fatal("启用意图未保存")
+	updated, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(false, port+1), saved.Config.Revision)
+	if err != nil || updated.Config.ListenPort != port+1 {
+		t.Fatal(updated.Config, err)
 	}
 }
 
@@ -128,12 +135,15 @@ func TestCodexSubscriptionProxySetEnabledAndRotateAccess(t *testing.T) {
 	app := newSubscriptionProxyTestApp(t)
 	port := freeAppLoopbackPort(t)
 
-	created, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port), 0)
+	created, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(false, port), 0)
 	if err != nil {
 		t.Fatalf("首次保存失败: %v", err)
 	}
 	oldSecret := created.AccessSecret
 
+	if _, err := app.SetCodexSubscriptionProxyEnabled(true, created.Config.Revision); err == nil || !strings.Contains(err.Error(), "联动预览") {
+		t.Fatalf("旧启停接口未提示预览: %v", err)
+	}
 	disabled, err := app.SetCodexSubscriptionProxyEnabled(false, created.Config.Revision)
 	if err != nil {
 		t.Fatalf("停用失败: %v", err)
@@ -174,11 +184,6 @@ func TestCodexSubscriptionProxySaveRejectsListenChangeWhileRunning(t *testing.T)
 	app := newSubscriptionProxyTestApp(t)
 	port := freeAppLoopbackPort(t)
 
-	created, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port), 0)
-	if err != nil {
-		t.Fatalf("首次保存失败: %v", err)
-	}
-
 	runtime := proxy.NewCodexSubscriptionProxyRuntime(nil, app.logger)
 	app.subscriptionProxyMu.Lock()
 	app.subscriptionProxyRuntime = runtime
@@ -189,6 +194,10 @@ func TestCodexSubscriptionProxySaveRejectsListenChangeWhileRunning(t *testing.T)
 		_ = runtime.Stop(stopCtx)
 	})
 
+	created, err := (accessEndpoint{app}).Change(t.Context(), clientaccess.Settings(subscriptionProxyInput(true, port)), 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	applyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	settings, _ := app.subscriptionProxyDeps()
@@ -209,7 +218,7 @@ func TestCodexSubscriptionProxySaveRejectsListenChangeWhileRunning(t *testing.T)
 		t.Fatalf("启动运行态失败: %v", err)
 	}
 
-	_, err = app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port+1), created.Config.Revision)
+	_, err = app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(true, port+1), created.Revision)
 	if !errors.Is(err, proxy.ErrSubscriptionProxyListenAddressLocked) {
 		t.Fatalf("运行中改端口应被拒绝: %v", err)
 	}
@@ -218,17 +227,17 @@ func TestCodexSubscriptionProxySaveRejectsListenChangeWhileRunning(t *testing.T)
 	if err != nil {
 		t.Fatalf("读取配置失败: %v", err)
 	}
-	if loaded.Revision != created.Config.Revision || loaded.ListenPort != port {
+	if loaded.Revision != created.Revision || loaded.ListenPort != port {
 		t.Fatalf("被拒绝的保存不应写入配置: %+v", loaded)
 	}
 
 	// 停用意图可以带着新端口保存，运行态随后停止。
-	stopped, err := app.SaveCodexSubscriptionProxyConfig(subscriptionProxyInput(false, port+1), created.Config.Revision)
+	stopped, err := (accessEndpoint{app}).Change(t.Context(), clientaccess.Settings(subscriptionProxyInput(false, port+1)), created.Revision, "")
 	if err != nil {
 		t.Fatalf("停用并改端口应被允许: %v", err)
 	}
-	if stopped.Config.ListenPort != port+1 || stopped.Config.Enabled {
-		t.Fatalf("配置不符: %+v", stopped.Config)
+	if stopped.ListenPort != port+1 || stopped.Enabled {
+		t.Fatalf("配置不符: %+v", stopped)
 	}
 }
 
@@ -270,5 +279,100 @@ func TestCodexSubscriptionProxyStatusWithoutRuntime(t *testing.T) {
 	}
 	if status.AccessConfigured {
 		t.Fatal("未初始化时不应显示已配置访问密钥")
+	}
+}
+
+// 验证 Wails 的同一入口同时使用真实的设置存储、回环监听与字段写入。
+func TestCodexClientAccessFirstSubscription(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "启用和解除", true: "端口占用补偿"}[busy], func(t *testing.T) {
+			app := newSubscriptionProxyTestApp(t)
+			home := os.Getenv("CODEX_HOME")
+			path := filepath.Join(home, "config.toml")
+			const initial = "# 保留注释\nmodel_provider = 'local'\n"
+			if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
+				t.Fatal(err)
+			}
+			app.historyOnce.Do(func() {
+				app.historySync = codexhistory.NewWithProcessChecks(home, filepath.Join(t.TempDir(), "history"),
+					func(context.Context, string, []codexhistory.Store) ([]codexhistory.StoreUse, error) { return nil, nil },
+					func(context.Context, []codexhistory.Store) error { return nil })
+			})
+			rt := proxy.NewCodexSubscriptionProxyRuntime(nil, app.logger)
+			app.subscriptionProxyRuntime = rt
+			t.Cleanup(func() { _ = rt.Stop(context.Background()) })
+			t.Cleanup(app.accessManager().Close)
+			port := freeAppLoopbackPort(t)
+			if busy {
+				listener, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+				port = listener.Addr().(*net.TCPAddr).Port
+			}
+			do := func(in clientaccess.Input) clientaccess.Result {
+				t.Helper()
+				r, err := app.CodexClientAccess(t.Context(), in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			desired := clientaccess.Settings(subscriptionProxyInput(true, port))
+			r := do(clientaccess.Input{Action: "preview", Operation: "enable", Settings: &desired})
+			if r.State != "preview" || len(r.Issues) > 0 || r.AccessURL != "" || r.Running != "" {
+				t.Fatalf("首次预览未就绪：%s %v %s", r.State, r.Issues, r.Running)
+			}
+			token := r.Token
+			r = do(clientaccess.Input{Action: "execute", Token: token})
+			actual, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if busy {
+				state, err := app.GetCodexSubscriptionProxyConfig()
+				if err != nil || state.Initialized || r.State != "failed" || string(actual) != initial || r.Pending != nil {
+					t.Fatalf("启动失败后未回到初始状态：%s %s %v", r.State, r.Message, err)
+				}
+				return
+			}
+			if r.State != "complete" || !r.Listener.Enabled || r.Listener.State != "running" || r.AccessURL == "" || !strings.Contains(string(actual), r.AccessURL) {
+				t.Fatalf("首次接入未通过：%s %s", r.State, r.Message)
+			}
+			if dup := do(clientaccess.Input{Action: "execute", Token: token}); dup.AccessURL != "" || dup.BatchID != r.BatchID {
+				t.Fatal("重复执行披露凭据或创建了第二笔批次")
+			}
+			journal, err := os.ReadFile(filepath.Join(codexhistory.PrivateRecordDir("client-access"), "access.json"))
+			if err != nil || strings.Contains(string(journal), r.AccessURL) {
+				t.Fatalf("私有记录不符合预期：%v", err)
+			}
+			d := do(clientaccess.Input{Action: "preview", Operation: "detach"})
+			d = do(clientaccess.Input{Action: "execute", Token: d.Token})
+			actual, err = os.ReadFile(path)
+			if err != nil || d.State != "complete" || d.CurrentProvider != "local" || !d.Listener.Enabled || !strings.HasPrefix(string(actual), initial) || strings.Contains(string(actual), "openai_base_url") || !strings.Contains(string(actual), "[model_providers.sinuo1]") {
+				t.Fatalf("解除接入结果异常：%s %s %v", d.State, d.Message, err)
+			}
+		})
+	}
+}
+
+func TestCodexSubscriptionProxyRotateReturnsNewURLWithListenFailure(t *testing.T) {
+	app := newSubscriptionProxyTestApp(t)
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	// 模拟持久设置已启用、启动时端口被占用。
+	port := taken.Addr().(*net.TCPAddr).Port
+	previous, err := app.subscriptionProxySettingsService.Save(t.Context(), service.CodexSubscriptionProxyConfigInput(subscriptionProxyInput(true, port)), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.subscriptionProxyRuntime = proxy.NewCodexSubscriptionProxyRuntime(nil, app.logger)
+	rotated, err := app.RotateCodexSubscriptionProxyAccess(previous.Config.Revision)
+	if err != nil || rotated.RuntimeError == "" || rotated.AccessSecret == "" || rotated.AccessSecret == previous.AccessSecret || !strings.Contains(rotated.AccessURL, rotated.AccessSecret) {
+		t.Fatalf("监听失败时，轮换结果须同时交付新地址和错误：%v", err)
 	}
 }

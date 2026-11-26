@@ -52,6 +52,7 @@ type SettingsStore interface {
 	// 单行原子写入（供专用配置服务使用，不经过默认值初始化/元数据同步/分类重置）
 	InsertIfAbsent(ctx context.Context, record *SettingRecord) (bool, error)
 	CompareAndSwapValue(ctx context.Context, category, key, expectedValue, newValue string) (bool, error)
+	CompareAndDeleteValue(ctx context.Context, category, key, expectedValue string) (bool, error)
 
 	// 初始化
 	InitDefaults(ctx context.Context, defaults []*SettingRecord) error
@@ -514,4 +515,16 @@ func (s *SQLiteSettingsStore) scanSettings(ctx context.Context, query string, ar
 	}
 
 	return records, nil
+}
+
+// CompareAndDeleteValue 仅撤销仍处于预期值的首次设置写入。
+func (s *SQLiteSettingsStore) CompareAndDeleteValue(ctx context.Context, category, key, expectedValue string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.db.ExecContext(ctx, "DELETE FROM settings WHERE category=? AND key=? AND value=?", category, key, expectedValue)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n == 1, err
 }

@@ -34,7 +34,15 @@ func (a *App) executeTrayAction(action tray.Action, confirm trayConfirmFunc) err
 	case "codex_entry":
 		return switchTrayCodexEntryMode(a, action, confirm)
 	case "codex_entry_enable", "codex_entry_disable":
-		return setTrayCodexEntryEnabled(a, action, action.Kind == "codex_entry_enable", confirm)
+		if a.tray == nil {
+			return fmt.Errorf("桌面窗口未就绪")
+		}
+		target := "codex-access-disable"
+		if action.Kind == "codex_entry_enable" {
+			target = "codex-access-enable"
+		}
+		a.tray.showWindow(target)
+		return nil
 	case "codex":
 		return a.executeTrayCodexAction(action)
 	case "endpoint_cooldown":

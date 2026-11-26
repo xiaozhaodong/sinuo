@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"sinuo/config"
+	"sinuo/internal/clientaccess"
 	"sinuo/internal/codexhistory"
 	"sinuo/internal/endpoint"
 	"sinuo/internal/events"
@@ -43,10 +44,13 @@ type App struct {
 	tray     *appTray
 
 	// startupMu 串行化首次异步启动与前端重试，避免迁移/组件初始化重入。
-	startupMu   sync.Mutex
-	startupDone chan struct{}
-	historyOnce sync.Once
-	historySync *codexhistory.Manager
+	startupMu             sync.Mutex
+	startupDone           chan struct{}
+	accessOnce            sync.Once
+	accessManagerInstance *clientaccess.Manager
+	accessSignals         accessSignals
+	historyOnce           sync.Once
+	historySync           *codexhistory.Manager
 
 	// 核心组件
 	config               *config.Config
@@ -353,6 +357,9 @@ func (a *App) shutdown(ctx context.Context) {
 	defer close(done)
 
 	a.logger.Info("🛑 正在关闭 Sinuo...")
+	if subscriptionRuntime != nil {
+		a.accessManager().Close()
+	}
 	if appUpdate != nil {
 		appUpdate.Stop()
 	}

@@ -16,8 +16,7 @@ type CodexHistoryAction struct {
 }
 
 func (a *App) CodexHistory(ctx context.Context, input CodexHistoryAction) (codexhistory.Report, error) {
-	a.historyOnce.Do(func() { a.historySync = codexhistory.New() })
-	h := a.historySync
+	h := a.historyManager()
 	switch input.Action {
 	case "status":
 		return h.Status(ctx, input.Profile)

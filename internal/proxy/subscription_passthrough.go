@@ -13,20 +13,24 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"sinuo/config"
+	"sinuo/internal/accountauth"
 	"sinuo/internal/privacy"
 	"sinuo/internal/proxy/handlers"
 	"sinuo/internal/reasoning"
+	"sinuo/internal/service"
 	"sinuo/internal/tracking"
 	"sinuo/internal/transport"
 
@@ -42,6 +46,7 @@ const (
 
 // subscriptionPassthrough 订阅直通转发器；出站 client 与 transport 惰性创建并复用。
 type subscriptionPassthrough struct {
+	observe func(SubscriptionUpstreamObservation)
 	proxy   *Handler
 	logger  *slog.Logger
 	baseURL string
@@ -49,6 +54,16 @@ type subscriptionPassthrough struct {
 	clientOnce sync.Once
 	client     *http.Client
 	clientErr  error
+}
+
+// SubscriptionUpstreamObservation 仅用于订阅入口诊断。身份和凭据不会以明文离开转发层。
+type SubscriptionUpstreamObservation struct {
+	AccountKey, CredentialKey   [32]byte
+	RequestID, Client, PlanType string
+	Status                      int
+	Revision                    int64
+	Accepted, AuthRejection     bool
+	ClientActivityOnly          bool
 }
 
 // newSubscriptionPassthrough 创建直通转发器；baseURL 固定为 ChatGPT Codex 后端。
@@ -174,6 +189,7 @@ func (p *subscriptionPassthrough) serve(w http.ResponseWriter, r *http.Request, 
 	defer resp.Body.Close()
 	track.SetUpstreamResponse(resp)
 	track.SetHTTPStatus(resp.StatusCode)
+	p.observeUpstream(r, route, resp, requestID)
 	if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		track.SetStreaming(true)
 	}
@@ -250,6 +266,40 @@ func (p *subscriptionPassthrough) serve(w http.ResponseWriter, r *http.Request, 
 	} else {
 		track.Complete(&resp.StatusCode, "")
 	}
+}
+
+func (p *subscriptionPassthrough) observeUpstream(r *http.Request, route *subscriptionRoute, resp *http.Response, requestID string) {
+	info := subscriptionRequestInfoFromContext(r.Context())
+	if p.observe == nil || info == nil || info.Mode != service.CodexSubscriptionProxyModeSubscription ||
+		(route.Kind != subscriptionRouteResponses && route.Kind != subscriptionRouteResponsesCompact) || resp.Request == nil {
+		return
+	}
+	sent := resp.Request
+	expected, err := url.Parse(p.baseURL + "/" + route.Operation)
+	if err != nil || sent.URL == nil || sent.Method != http.MethodPost ||
+		sent.URL.Scheme != expected.Scheme || !strings.EqualFold(sent.URL.Host, expected.Host) ||
+		sent.URL.EscapedPath() != expected.EscapedPath() {
+		return
+	}
+	signal := SubscriptionUpstreamObservation{RequestID: requestID, Revision: info.Revision, Client: sent.UserAgent(), Status: resp.StatusCode}
+	authorization, accountHeaders := sent.Header.Values("Authorization"), sent.Header.Values("ChatGPT-Account-ID")
+	if auth := strings.Fields(sent.Header.Get("Authorization")); len(authorization) == 1 && len(accountHeaders) <= 1 &&
+		len(auth) == 2 && strings.EqualFold(auth[0], "Bearer") {
+		// JWT 只用于归属；上层要求固定上游先接受这一凭据，才能用后续失败建议切换。
+		profile := accountauth.ExtractOpenAIAccountProfileFromIDToken(auth[1])
+		accountHeader := strings.TrimSpace(sent.Header.Get("ChatGPT-Account-ID"))
+		if profile.ChatGPTAccountID != "" && (accountHeader == "" || accountHeader == profile.ChatGPTAccountID) {
+			signal.AccountKey = sha256.Sum256([]byte(profile.ChatGPTAccountID + "\x00" + profile.ChatGPTUserID))
+			signal.CredentialKey = sha256.Sum256([]byte(auth[1]))
+			signal.PlanType = profile.PlanType
+		}
+	}
+	mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	isJSON := mediaType == "application/json" || (strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
+	signal.Accepted = resp.StatusCode >= 200 && resp.StatusCode < 300 && (isJSON || mediaType == "text/event-stream")
+	signal.AuthRejection = isJSON && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden)
+	p.observe(signal)
 }
 
 // prepareOutboundBody 按客户端入站压缩决定出站正文，返回正文、Content-Encoding 与摘要模式：

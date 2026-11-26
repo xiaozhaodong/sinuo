@@ -35,7 +35,6 @@ type trayCodexEntryAPI interface {
 	GetCodexSubscriptionProxyConfig() (CodexSubscriptionProxyConfigInfo, error)
 	GetCodexSubscriptionProxyStatus() (CodexSubscriptionProxyStatusInfo, error)
 	SaveCodexSubscriptionProxyConfig(CodexSubscriptionProxyConfigInput, int64) (CodexSubscriptionProxySaveResultInfo, error)
-	SetCodexSubscriptionProxyEnabled(bool, int64) (CodexSubscriptionProxySaveResultInfo, error)
 }
 
 func setTrayClaudeEntryEnabled(api trayClaudeEntryAPI, enabled bool, confirm trayConfirmFunc) error {
@@ -164,28 +163,4 @@ func switchTrayCodexEntryMode(api trayCodexEntryAPI, action tray.Action, confirm
 		detail = afterStatus.LastError
 	}
 	return trayWarning{fmt.Sprintf("模式已保存，但尚未确认运行态：%s。请到主窗口刷新查看，已有 WS 在重连后生效。", detail)}
-}
-
-func setTrayCodexEntryEnabled(api trayCodexEntryAPI, action tray.Action, enabled bool, confirm trayConfirmFunc) error {
-	want := tray.CodexEntryReady
-	if enabled {
-		want = tray.CodexEntryStopped
-	}
-	config, _, err := readCodexEntryAt(api, action.ID, want)
-	if err != nil {
-		return err
-	}
-	if !enabled && !confirm(trayConfirm{Title: "停用 Codex 独立入口", Confirm: "停用", Destructive: true,
-		Message: fmt.Sprintf("停用后独立入口（:%d）不再监听，仍指向它的 Codex 客户端将无法连接；Sinuo 不会修改客户端配置。"+
-			"如需改用主端口，请先修改客户端接入配置。确定停用吗？", config.ListenPort)}) {
-		return nil
-	}
-	if _, err := api.SetCodexSubscriptionProxyEnabled(enabled, config.Revision); err != nil || !enabled {
-		return err
-	}
-	_, status, err := readTrayCodexEntry(api)
-	if err == nil && status.State == "failed" {
-		return trayWarning{"独立入口已启用，但启动失败：" + status.LastError}
-	}
-	return nil
 }

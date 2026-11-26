@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"sinuo/internal/clientaccess"
 	"sinuo/internal/proxy"
 	"sinuo/internal/service"
 )
@@ -26,10 +27,11 @@ func (a *App) setupCodexSubscriptionProxy(ctx context.Context) {
 
 	var subscriptionRuntime *proxy.CodexSubscriptionProxyRuntime
 	handler := proxy.NewCodexSubscriptionProxyHandler(proxy.SubscriptionProxyHandlerOptions{
-		Proxy:        a.proxyHandler,
-		Monitoring:   a.monitoringMiddleware,
-		Logger:       a.logger,
-		NewRequestID: a.coreDatabase.NewRequestID,
+		Proxy:           a.proxyHandler,
+		Monitoring:      a.monitoringMiddleware,
+		Logger:          a.logger,
+		NewRequestID:    a.coreDatabase.NewRequestID,
+		ObserveUpstream: a.observeSubscriptionResponse,
 		Snapshot: func() *proxy.SubscriptionProxySnapshot {
 			if subscriptionRuntime == nil {
 				return nil
@@ -46,6 +48,13 @@ func (a *App) setupCodexSubscriptionProxy(ctx context.Context) {
 	a.subscriptionProxyMu.Unlock()
 
 	a.startCodexSubscriptionProxy(ctx)
+	// 生命周期只读核对上一批；退出观察仅在用户本次明确延期后启动。
+	r, err := a.accessManager().Do(ctx, clientaccess.Input{Action: "status"})
+	if err != nil {
+		a.logger.Warn("Codex 客户端接入对账失败", "error", err)
+	} else if r.Pending != nil && a.ctx != nil {
+		a.emit("codex:client-access-changed", nil)
+	}
 }
 
 // startCodexSubscriptionProxy 按持久化配置启动新入口；未初始化或未启用时不监听。
