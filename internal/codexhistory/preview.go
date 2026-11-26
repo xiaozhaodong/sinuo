@@ -54,22 +54,30 @@ func dbStamp(s Store) (string, error) {
 }
 
 func buildPlan(ctx context.Context, d Discovery, profile string, selection []string) (*plan, Report, error) {
+	return buildPlanForTarget(ctx, d, profile, selection, "")
+}
+
+func buildPlanForTarget(ctx context.Context, d Discovery, profile string, selection []string, explicitTarget string) (*plan, Report, error) {
 	selectedTarget := ""
 	var source string
-	for _, s := range d.Stores {
-		if !slices.Contains(selection, s.Identity) {
-			continue
-		}
-		target := storeTarget(d, s)
-		if selectedTarget != "" && selectedTarget != target {
-			return nil, Report{}, errors.New("所选库的客户端目标不同，请分别预览")
-		}
-		selectedTarget = target
-		if len(s.Uses) > 0 {
-			source = s.Uses[0].ProviderSource
+	if explicitTarget == "" {
+		for _, s := range d.Stores {
+			if !slices.Contains(selection, s.Identity) {
+				continue
+			}
+			target := storeTarget(d, s)
+			if selectedTarget != "" && selectedTarget != target {
+				return nil, Report{}, errors.New("所选库的客户端目标不同，请分别预览")
+			}
+			selectedTarget = target
+			if len(s.Uses) > 0 {
+				source = s.Uses[0].ProviderSource
+			}
 		}
 	}
-	if selectedTarget != "" && selectedTarget != d.Target {
+	if explicitTarget != "" {
+		d.Target, d.ProviderSource = explicitTarget, "本次客户端接入"
+	} else if selectedTarget != "" && selectedTarget != d.Target {
 		d.Target, d.ProviderSource = selectedTarget, source
 	}
 	r := Report{State: "preview", Discovery: d, Logs: LogSummary{Skipped: map[string]int{}}}
@@ -78,7 +86,7 @@ func buildPlan(ctx context.Context, d Discovery, profile string, selection []str
 	for _, id := range selection {
 		want[id] = true
 	}
-	if len(want) == 0 {
+	if len(want) == 0 && (explicitTarget == "" || len(d.Stores) > 0) {
 		return nil, r, errors.New("请确认至少一份当前在用库")
 	}
 	for _, s := range d.Stores {
@@ -90,11 +98,11 @@ func buildPlan(ctx context.Context, d Discovery, profile string, selection []str
 			if s.ConflictingAliases {
 				return nil, r, fmt.Errorf("同一库存在冲突的 WAL 路径 %s", s.Path)
 			}
-			if s.Target != "" && s.Target != d.Target {
+			if explicitTarget == "" && s.Target != "" && s.Target != d.Target {
 				return nil, r, fmt.Errorf("库 %s 的目标与当前选择不一致或无法确定，请核对 profile", s.Path)
 			}
 			for _, u := range s.Uses {
-				if u.Target != "" && u.Target != d.Target {
+				if explicitTarget == "" && u.Target != "" && u.Target != d.Target {
 					return nil, r, fmt.Errorf("库 %s 的客户端目标冲突", s.Path)
 				}
 			}

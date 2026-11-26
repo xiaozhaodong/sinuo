@@ -376,9 +376,6 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(stores) == 0 {
-		return nil
-	}
 	for _, store := range stores {
 		for _, path := range append([]string{store.Path}, store.Aliases...) {
 			identity, _, _, err := fileMetadata(path)
@@ -394,11 +391,14 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 	if err != nil {
 		return fmt.Errorf("无法核对数据库旁文件: %w", err)
 	}
-	files, err := inspectFiles(ctx, resources)
-	if err != nil && ctx.Err() == nil {
-		// 本进程关闭 SQLite 连接时可能恰好移除 WAL/SHM。主库身份依旧必须匹配。
-		if latest, statErr := storeResources(stores); statErr == nil && !slices.Equal(latest, resources) {
-			files, err = inspectFiles(ctx, latest)
+	var files []openedFile
+	if len(resources) > 0 {
+		files, err = inspectFiles(ctx, resources)
+		if err != nil && ctx.Err() == nil {
+			// 本进程关闭 SQLite 连接时可能恰好移除 WAL/SHM。主库身份依旧必须匹配。
+			if latest, statErr := storeResources(stores); statErr == nil && !slices.Equal(latest, resources) {
+				files, err = inspectFiles(ctx, latest)
+			}
 		}
 	}
 	var probeErr error

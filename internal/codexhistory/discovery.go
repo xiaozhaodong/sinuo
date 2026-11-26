@@ -55,27 +55,11 @@ func discover(ctx context.Context, home, profile string) (Discovery, error) {
 }
 
 func discoverWithProcesses(ctx context.Context, home, profile string, inspect func(context.Context, string, []Store) ([]processStore, error)) (Discovery, error) {
-	if home == "" {
-		return Discovery{}, fmt.Errorf("未指定 Codex home")
-	}
-	home, err := canonicalPath(home)
-	if err != nil {
-		return Discovery{}, fmt.Errorf("定位 Codex home: %w", err)
-	}
-	workDir, err := os.Getwd()
-	if err != nil {
-		return Discovery{}, fmt.Errorf("读取当前工作目录: %w", err)
-	}
-	config, err := resolveCodexConfig(home, profile, os.Getenv("CODEX_SQLITE_HOME"), workDir)
+	result, err := discoverConfig(home, profile)
 	if err != nil {
 		return Discovery{}, err
 	}
-	result := Discovery{
-		Home: home, Target: config.target, ProviderSource: config.providerSource,
-		SQLiteSource: config.sqliteSource, SQLitePath: config.sqlitePath, Profile: config.profile,
-		ConfigFingerprint: config.fingerprint, ConfigPaths: append([]string{}, config.configPaths...),
-		Stores: []Store{},
-	}
+	home = result.Home
 
 	byIdentity := make(map[string]int)
 	addStore := func(path, source string) (int, error) {
@@ -104,12 +88,12 @@ func discoverWithProcesses(ctx context.Context, home, profile string, inspect fu
 		byIdentity[identity] = i
 		result.Stores = append(result.Stores, Store{
 			Home: home, Path: path, Identity: identity, Source: source,
-			Target: config.target, Candidate: true,
+			Target: result.Target, Candidate: true,
 		})
 		return i, nil
 	}
 
-	primary, err := addStore(config.sqlitePath, config.sqliteSource)
+	primary, err := addStore(result.SQLitePath, result.SQLiteSource)
 	if err != nil {
 		return Discovery{}, err
 	}
@@ -163,7 +147,7 @@ func discoverWithProcesses(ctx context.Context, home, profile string, inspect fu
 		sort.Slice(store.Uses, func(a, b int) bool { return useOrder(store.Uses[a]) < useOrder(store.Uses[b]) })
 		sort.Strings(store.Aliases)
 		if len(store.Uses) == 0 {
-			if observedCount == 0 && i == primary && (len(result.Stores) == 1 || config.sqliteSource != "CODEX_HOME 默认目录") {
+			if observedCount == 0 && i == primary && (len(result.Stores) == 1 || result.SQLiteSource != "CODEX_HOME 默认目录") {
 				store.Candidate = false
 			}
 			continue
@@ -200,6 +184,30 @@ func discoverWithProcesses(ctx context.Context, home, profile string, inspect fu
 		return a.Path < b.Path
 	})
 	return result, nil
+}
+
+func discoverConfig(home, profile string) (Discovery, error) {
+	if home == "" {
+		return Discovery{}, fmt.Errorf("未指定 Codex home")
+	}
+	home, err := canonicalPath(home)
+	if err != nil {
+		return Discovery{}, fmt.Errorf("定位 Codex home: %w", err)
+	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		return Discovery{}, fmt.Errorf("读取当前工作目录: %w", err)
+	}
+	config, err := resolveCodexConfig(home, profile, os.Getenv("CODEX_SQLITE_HOME"), workDir)
+	if err != nil {
+		return Discovery{}, err
+	}
+	return Discovery{
+		Home: home, Target: config.target, ProviderSource: config.providerSource,
+		SQLiteSource: config.sqliteSource, SQLitePath: config.sqlitePath, Profile: config.profile,
+		ConfigFingerprint: config.fingerprint, ConfigPaths: append([]string{}, config.configPaths...),
+		Stores: []Store{},
+	}, nil
 }
 
 func canonicalPath(path string) (string, error) {

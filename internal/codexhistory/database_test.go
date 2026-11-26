@@ -55,14 +55,19 @@ func loadHistoryThreads(t testing.TB, path, target string) ([]Thread, StoreStatu
 func TestDatabaseStatusAndBlockedRows(t *testing.T) {
 	path, db := newHistoryDatabase(t)
 	threads, status := loadHistoryThreads(t, path, "openai")
-	if len(threads) != 0 || !reflect.DeepEqual(status, StoreStatus{Providers: map[string]int{}}) {
+	if len(threads) != 0 || !reflect.DeepEqual(status, StoreStatus{
+		Providers: map[string]int{}, ActiveByProvider: map[string]int{}, ArchivedByProvider: map[string]int{},
+	}) {
 		t.Fatalf("空 threads 的状态意外: %+v %+v", threads, status)
 	}
 	execHistorySQL(t, db, `WITH RECURSIVE ids(n) AS (
 		VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 2331
 	) INSERT INTO threads(id, model_provider, archived) SELECT printf('%04d', n), 'openai', n % 2 FROM ids`)
 	before, status := loadHistoryThreads(t, path, "openai")
-	want := StoreStatus{Total: 2331, Active: 1165, Archived: 1166, Providers: map[string]int{"openai": 2331}}
+	want := StoreStatus{
+		Total: 2331, Active: 1165, Archived: 1166, Providers: map[string]int{"openai": 2331},
+		ActiveByProvider: map[string]int{"openai": 1165}, ArchivedByProvider: map[string]int{"openai": 1166},
+	}
 	if !reflect.DeepEqual(status, want) || before[0].ID != "0001" || before[2330].ID != "2331" {
 		t.Fatalf("初始库状态意外: %+v", status)
 	}
@@ -78,6 +83,8 @@ func TestDatabaseStatusAndBlockedRows(t *testing.T) {
 	after, status := loadHistoryThreads(t, path, "sinuo1")
 	want.Pending = 2
 	want.Providers = map[string]int{"openai": 2, "sinuo1": 2329}
+	want.ActiveByProvider = map[string]int{"openai": 1, "sinuo1": 1164}
+	want.ArchivedByProvider = map[string]int{"openai": 1, "sinuo1": 1165}
 	if !reflect.DeepEqual(status, want) {
 		t.Fatalf("同步后状态意外: %+v", status)
 	}

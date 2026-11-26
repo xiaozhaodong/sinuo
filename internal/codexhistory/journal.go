@@ -26,12 +26,14 @@ type BatchInfo struct {
 type progress struct {
 	BatchInfo
 	// 清单按确定顺序执行。游标只指向已落盘意图，文件还须查其专属写入凭证。
-	LastLog     int
-	LastDB      int
-	CommittedDB int
-	DBResults   map[int]dbResult `json:"dbResults,omitempty"`
-	ClientProof []clientProof    `json:"clientProof,omitempty"`
-	FinishedAt  time.Time        `json:"finishedAt,omitzero"`
+	LastLog           int
+	LastDB            int
+	CommittedDB       int
+	DBResults         map[int]dbResult `json:"dbResults,omitempty"`
+	ClientProof       []clientProof    `json:"clientProof,omitempty"`
+	FinishedAt        time.Time        `json:"finishedAt,omitzero"`
+	LinkedFingerprint string           `json:"linkedFingerprint,omitempty"`
+	LinkedFinalized   bool             `json:"linkedFinalized,omitempty"`
 }
 
 type dbResult struct {
@@ -277,17 +279,27 @@ func (b *batch) save() error {
 }
 
 func (p progress) finished() bool {
-	return p.State == "complete" || p.State == "rolledBack"
+	return (!p.linked() || p.LinkedFinalized) && (p.State == "complete" || p.State == "rolledBack")
+}
+
+func (p progress) linked() bool {
+	return p.LinkedFingerprint != ""
 }
 
 func (m *Manager) newBatch(p *plan) (*batch, error) {
-	id := uuid.NewString()
+	return m.newBatchWithLink(p, uuid.NewString(), "")
+}
+
+func (m *Manager) newBatchWithLink(p *plan, id, fingerprint string) (*batch, error) {
 	tmp, err := os.MkdirTemp(m.root, ".preparing-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	b := &batch{tmp, p, progress{BatchInfo: BatchInfo{id, "pending", time.Now().UTC(), ""}, LastLog: -1, LastDB: -1, CommittedDB: -1}}
+	b := &batch{tmp, p, progress{
+		BatchInfo: BatchInfo{id, "pending", time.Now().UTC(), ""},
+		LastLog:   -1, LastDB: -1, CommittedDB: -1, LinkedFingerprint: fingerprint,
+	}}
 	for i, store := range p.Stores {
 		for j, use := range store.Store.Uses {
 			if use.configFingerprint != "" {
@@ -389,12 +401,24 @@ func visitBatchProgress(root *os.Root, entries []os.DirEntry, fn func(progress) 
 func (m *Manager) unfinished() ([]BatchInfo, error) {
 	var batches []BatchInfo
 	err := m.batchInfo(func(step progress) error {
-		if !step.finished() {
+		if !step.linked() && !step.finished() {
 			batches = append(batches, step.BatchInfo)
 		}
 		return nil
 	})
 	return batches, err
+}
+
+func (m *Manager) ensureNoUnfinished() error {
+	return m.batchInfo(func(step progress) error {
+		if step.finished() {
+			return nil
+		}
+		if step.linked() {
+			return errors.New("已有客户端接入操作占用会话同步批次，请先在接入页处理")
+		}
+		return errors.New("已有未完成的同步批次，请先核对并撤回")
+	})
 }
 
 const journalTombPrefix = ".expired-"
@@ -493,6 +517,10 @@ func pruneJournalTomb(root *os.Root, name, id string) error {
 }
 
 func (m *Manager) openBatch(id string) (*batch, error) {
+	return m.openOwnedBatch(id, false)
+}
+
+func (m *Manager) openOwnedBatch(id string, linked bool) (*batch, error) {
 	if !isBatchID(id) {
 		return nil, errors.New("无效的批次标识")
 	}
@@ -511,7 +539,10 @@ func (m *Manager) openBatch(id string) (*batch, error) {
 	if err != nil {
 		return nil, err
 	}
-	if b.step.finished() {
+	if b.step.linked() != linked {
+		return nil, errors.New("批次不属于该操作入口")
+	}
+	if !linked && b.step.finished() {
 		return nil, errors.New("批次已结束或记录不一致")
 	}
 	if err = readJournalJSON(dir, "manifest.json", b.plan); err != nil {

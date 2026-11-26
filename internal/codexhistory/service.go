@@ -1,4 +1,4 @@
-// Package codexhistory 实现用户确认后的手动会话同步。
+// Package codexhistory 实现用户确认后的 Codex 会话同步。
 package codexhistory
 
 import (
@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-
-	"sinuo/internal/appdir"
 
 	"github.com/google/uuid"
 )
@@ -109,10 +107,12 @@ type Manager struct {
 	scope                              Discovery
 	profile, statusToken, previewToken string
 	preview                            *plan
+	linkedScope                        Discovery
+	linkedProfile                      string
 }
 
 func New() *Manager {
-	return newManager("", filepath.Join(appdir.GetAppDataDir(), "private", "codex-history"))
+	return newManager("", PrivateRecordDir("codex-history"))
 }
 
 func newManager(home, root string) *Manager {
@@ -120,6 +120,14 @@ func newManager(home, root string) *Manager {
 }
 
 func (m *Manager) findScope(ctx context.Context, profile string) (Discovery, error) {
+	home, err := m.codexHome()
+	if err != nil {
+		return Discovery{}, err
+	}
+	return m.find(ctx, home, profile)
+}
+
+func (m *Manager) codexHome() (string, error) {
 	home := m.home
 	if home == "" {
 		home = os.Getenv("CODEX_HOME")
@@ -127,11 +135,11 @@ func (m *Manager) findScope(ctx context.Context, profile string) (Discovery, err
 	if home == "" {
 		base, err := os.UserHomeDir()
 		if err != nil {
-			return Discovery{}, err
+			return "", err
 		}
 		home = filepath.Join(base, ".codex")
 	}
-	return m.find(ctx, home, profile)
+	return home, nil
 }
 
 func (m *Manager) start(ctx context.Context, id string) (context.Context, func(), error) {

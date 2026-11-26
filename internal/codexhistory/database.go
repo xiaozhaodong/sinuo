@@ -30,11 +30,13 @@ type Thread struct {
 }
 
 type StoreStatus struct {
-	Total     int            `json:"total"`
-	Pending   int            `json:"pending"`
-	Active    int            `json:"active"`
-	Archived  int            `json:"archived"`
-	Providers map[string]int `json:"providers"`
+	Total              int            `json:"total"`
+	Pending            int            `json:"pending"`
+	Active             int            `json:"active"`
+	Archived           int            `json:"archived"`
+	Providers          map[string]int `json:"providers"`
+	ActiveByProvider   map[string]int `json:"activeByProvider"`
+	ArchivedByProvider map[string]int `json:"archivedByProvider"`
 }
 
 type threadQueryer interface {
@@ -119,7 +121,9 @@ func readStoreStatus(ctx context.Context, path, target string) ([]string, StoreS
 }
 
 func countThreads(ctx context.Context, conn threadQueryer, target string) (StoreStatus, error) {
-	status := StoreStatus{Providers: map[string]int{}}
+	status := StoreStatus{
+		Providers: map[string]int{}, ActiveByProvider: map[string]int{}, ArchivedByProvider: map[string]int{},
+	}
 	rows, err := conn.QueryContext(ctx, `SELECT model_provider, COUNT(*),
 		 COUNT(*) FILTER (WHERE model_provider <> ?),
 		 COUNT(*) FILTER (WHERE archived <> 0)
@@ -135,6 +139,8 @@ func countThreads(ctx context.Context, conn threadQueryer, target string) (Store
 			return status, err
 		}
 		status.Providers[name] = n
+		status.ActiveByProvider[name] = n - archived
+		status.ArchivedByProvider[name] = archived
 		status.Total += n
 		status.Pending += pending
 		status.Archived += archived

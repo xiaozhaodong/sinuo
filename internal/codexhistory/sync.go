@@ -30,17 +30,19 @@ func (m *Manager) Execute(ctx context.Context, id string) (Report, error) {
 		return Report{}, err
 	}
 	defer unlock()
-	pending, err := m.unfinished()
-	if err != nil {
+	if err := m.ensureNoUnfinished(); err != nil {
 		return Report{}, err
-	}
-	if len(pending) > 0 {
-		return Report{}, errors.New("已有未完成的同步批次，请先核对并撤回")
 	}
 	if err = m.prune(); err != nil {
 		return Report{}, err
 	}
-	if err = m.idle(ctx, old.allStores()); err != nil {
+	return m.executePlan(ctx, old, m.scope, "", m.recheckScope, m.newBatch)
+}
+
+type scopeCheck func(context.Context) (Discovery, error)
+
+func (m *Manager) executePlan(ctx context.Context, old *plan, scope Discovery, explicitTarget string, recheck scopeCheck, createBatch func(*plan) (*batch, error)) (Report, error) {
+	if err := m.idle(ctx, old.allStores()); err != nil {
 		return Report{}, err
 	}
 	var paths []string
@@ -52,7 +54,7 @@ func (m *Manager) Execute(ctx context.Context, id string) (Report, error) {
 		return Report{}, err
 	}
 	if len(busy) > 0 {
-		r := Report{Discovery: m.scope, State: "backfill", Message: "Codex 正在回填索引，本轮已跳过。回填结束后请重新预览。"}
+		r := Report{Discovery: scope, State: "backfill", Message: "Codex 正在回填索引，本轮已跳过。回填结束后请重新预览。"}
 		for _, db := range old.Stores {
 			msg := "共享日志受回填影响，本轮跳过"
 			if busy[db.Store.Path] {
@@ -62,11 +64,11 @@ func (m *Manager) Execute(ctx context.Context, id string) (Report, error) {
 		}
 		return r, nil
 	}
-	d, err := m.recheckScope(ctx)
+	d, err := recheck(ctx)
 	if err != nil {
 		return Report{}, err
 	}
-	p, r, err := buildPlan(ctx, d, old.Profile, old.selected())
+	p, r, err := buildPlanForTarget(ctx, d, old.Profile, old.selected(), explicitTarget)
 	if err != nil {
 		return Report{}, err
 	}
@@ -81,12 +83,16 @@ func (m *Manager) Execute(ctx context.Context, id string) (Report, error) {
 		return Report{}, err
 	}
 
-	b, err := m.newBatch(p)
+	if len(stores) == 0 {
+		r.State = "complete"
+		return r, nil
+	}
+	b, err := createBatch(p)
 	if err != nil {
 		return Report{}, err
 	}
 	r.BatchID = b.step.ID
-	err = m.watchClients(ctx, p, func(ctx context.Context) error { return m.apply(ctx, b, &r) })
+	err = m.watchClients(ctx, p, func(ctx context.Context) error { return m.apply(ctx, b, &r, recheck) })
 	if err == nil {
 		// 完成标志落盘失败需保留核验过的后态，下一次只对账。
 		b.step.State = "complete"
@@ -189,7 +195,7 @@ func checkStamps(p *plan, stamps []string) error {
 	return nil
 }
 
-func (m *Manager) apply(ctx context.Context, b *batch, r *Report) error {
+func (m *Manager) apply(ctx context.Context, b *batch, r *Report, recheck scopeCheck) error {
 	p := b.plan
 	stamps := make([]string, len(p.Stores))
 	for i, db := range p.Stores {
@@ -217,7 +223,7 @@ func (m *Manager) apply(ctx context.Context, b *batch, r *Report) error {
 	if err := checkReferences(p, false); err != nil {
 		return err
 	}
-	d, err := m.recheckScope(ctx)
+	d, err := recheck(ctx)
 	if err != nil {
 		return err
 	}
@@ -248,7 +254,7 @@ func (m *Manager) apply(ctx context.Context, b *batch, r *Report) error {
 	if err := verifySync(ctx, b, r, stamps); err != nil {
 		return err
 	}
-	if _, err := m.recheckScope(ctx); err != nil {
+	if _, err := recheck(ctx); err != nil {
 		return err
 	}
 	return m.guard(ctx, p)
