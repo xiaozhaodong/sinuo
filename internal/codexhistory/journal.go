@@ -555,9 +555,7 @@ func (m *Manager) InspectRecovery(ctx context.Context, id string) (Report, error
 	if err != nil {
 		return Report{}, err
 	}
-	protocolErr := m.refreshRecoveryWriters(ctx, b)
 	_, issues := auditUndo(ctx, b)
-	issues = append(issues, protocolErr)
 	msg := "已核对批次记录。退出相关客户端后可确认撤回本批改动。"
 	if err := errors.Join(issues...); err != nil {
 		msg = err.Error()

@@ -19,21 +19,14 @@ type rolloutUndoPlan struct {
 }
 
 func preflightUndoRollout(ctx context.Context, r Rollout, backupPath string) error {
-	return inspectUndoRollout(ctx, r, backupPath, true)
-}
-
-func inspectUndoRollout(ctx context.Context, r Rollout, backupPath string, forWrite bool) error {
 	disk, backup, err := openRolloutUndo(r, backupPath)
 	if err != nil {
 		return err
 	}
 	defer disk.root.Close()
 	defer backup.root.Close()
-	plan, err := planUndoRollout(ctx, r, disk, backup, forWrite)
-	if err != nil || !forWrite || plan.finished {
-		return err
-	}
-	return withPublicationLocks(ctx, r, true, 0, func() error { return nil })
+	_, err = planUndoRollout(ctx, r, disk, backup)
+	return err
 }
 
 func undoRollout(ctx context.Context, r Rollout, backupPath string) error {
@@ -43,7 +36,7 @@ func undoRollout(ctx context.Context, r Rollout, backupPath string) error {
 	}
 	defer disk.root.Close()
 	defer backup.root.Close()
-	plan, err := planUndoRollout(ctx, r, disk, backup, true)
+	plan, err := planUndoRollout(ctx, r, disk, backup)
 	if err != nil {
 		return err
 	}
@@ -85,7 +78,7 @@ func openRolloutUndo(r Rollout, backupPath string) (*rolloutDisk, *rolloutDisk, 
 	return disk, backup, nil
 }
 
-func planUndoRollout(ctx context.Context, r Rollout, disk, backup *rolloutDisk, forWrite bool) (plan rolloutUndoPlan, retErr error) {
+func planUndoRollout(ctx context.Context, r Rollout, disk, backup *rolloutDisk) (plan rolloutUndoPlan, retErr error) {
 	file, err := disk.open(os.O_RDONLY)
 	if err != nil {
 		return plan, err
@@ -96,21 +89,7 @@ func planUndoRollout(ctx context.Context, r Rollout, disk, backup *rolloutDisk, 
 	}
 	current := rolloutReader{ctx, file}
 	if r.Rewrite {
-		replacement, err := planUndoReplacement(ctx, r, backup, disk, file.identity, current)
-		if err != nil || replacement.finished {
-			return replacement, err
-		}
-		if err = checkRolloutForm(disk); err != nil {
-			return plan, err
-		}
-		if !forWrite {
-			return replacement, nil
-		}
-		_, err = replacementMetadata(file.File)
-		if err == nil {
-			err = checkWriterBinaries(r.Writers)
-		}
-		return replacement, err
+		return planUndoReplacement(ctx, r, backup, disk, file.identity, current)
 	}
 	if file.identity != r.Identity {
 		return plan, errRolloutChanged
@@ -129,14 +108,6 @@ func planUndoRollout(ctx context.Context, r Rollout, disk, backup *rolloutDisk, 
 	if plan.currentHash == r.BeforeHash {
 		plan.finished = true
 		return plan, nil
-	}
-	if err := checkRolloutForm(disk); err != nil {
-		return plan, err
-	}
-	if forWrite {
-		if err := checkWriterBinaries(r.Writers); err != nil {
-			return plan, err
-		}
 	}
 	if rolloutHash(tail) != r.TailHash {
 		return plan, errRolloutChanged
@@ -266,7 +237,7 @@ func undoReplacementRollout(ctx context.Context, r Rollout, disk, backup *rollou
 		}
 		// 撤回意图落盘后保留临时文件，便于中断后核对并继续。
 	}
-	if err := installRolloutStage(ctx, r, disk, stage, plan.apply.Identity, r.AfterHash, false); err != nil {
+	if err := installRolloutStage(ctx, disk, stage, plan.apply.Identity, r.AfterHash, nil); err != nil {
 		return err
 	}
 	return checkRolloutDisk(ctx, disk, stage.Identity, r.BeforeHash, &r, true)

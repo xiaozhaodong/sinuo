@@ -144,11 +144,6 @@ func verifyRollout(ctx context.Context, r Rollout, applied bool) error {
 		return err
 	}
 	defer disk.root.Close()
-	if applied {
-		if err := checkRolloutForm(disk); err != nil {
-			return err
-		}
-	}
 	return checkRolloutDisk(ctx, disk, identity, expected, &r, applied)
 }
 
@@ -169,9 +164,6 @@ func verifyAppliedRollout(ctx context.Context, r Rollout, backupPath string) err
 	defer disk.root.Close()
 	if !r.Rewrite && intent.Identity != r.Identity {
 		return errRolloutJournal
-	}
-	if err := checkRolloutForm(disk); err != nil {
-		return err
 	}
 	if err := verifyRolloutDisk(ctx, disk, intent.Identity, r.AfterHash, &r); err != nil {
 		return err
@@ -199,27 +191,18 @@ func checkRolloutDisk(ctx context.Context, disk *rolloutDisk, identity, expected
 	if file.identity != identity || metadata != nil && (!file.info.ModTime().Equal(metadata.Mtime) || file.info.Mode().Perm() != metadata.Mode) {
 		return errRolloutChanged
 	}
-	if restore {
-		if metadata == nil {
-			return errRolloutJournal
-		}
-		proof, err := hashForPublication(ctx, file)
-		if err != nil {
-			return err
-		}
-		return publishRollout(ctx, *metadata, disk, func() error {
-			if err := proof.verify(expected); err != nil {
-				return err
-			}
-			return restoreRolloutTimes(file.File, *metadata)
-		})
-	}
 	digest, err := rolloutFileDigest(ctx, file)
 	if err != nil {
 		return err
 	}
 	if digest != expected || expected == "" {
 		return errRolloutChanged
+	}
+	if restore {
+		if _, err := file.check(true); err != nil {
+			return err
+		}
+		return restoreRolloutTimes(file.File, *metadata)
 	}
 	return nil
 }
@@ -293,7 +276,7 @@ func applyReplacementRollout(ctx context.Context, r Rollout, disk, backup *rollo
 	if err := writeRolloutIntent(backup, ".intent", stage); err != nil {
 		return err
 	}
-	if err := installRolloutStage(ctx, r, disk, stage, r.Identity, r.BeforeHash, true); err != nil {
+	if err := installRolloutStage(ctx, disk, stage, r.Identity, r.BeforeHash, &r); err != nil {
 		return err
 	}
 	if r.run != nil {
@@ -353,32 +336,30 @@ func writeRolloutWindow(ctx context.Context, disk *rolloutDisk, r Rollout, expec
 	if file.identity != r.Identity || checkMtime && !file.info.ModTime().Equal(r.Mtime) || file.info.Mode().Perm() != r.Mode {
 		return errRolloutChanged
 	}
-	proof, err := hashForPublication(ctx, file)
+	digest, err := rolloutFileDigest(ctx, file)
 	if err != nil {
 		return err
 	}
-	if len(data) == 0 || start < 0 || start+len(data) > r.HeadSize {
-		return errRolloutJournal
+	if digest != expectedHash || len(data) == 0 || start < 0 || start+len(data) > r.HeadSize {
+		return errRolloutChanged
 	}
-	return publishRollout(ctx, r, disk, func() error {
-		if err := proof.verify(expectedHash); err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		wrote = true
-		if n, err := file.WriteAt(data, int64(start)); err != nil || n != len(data) {
-			return errors.Join(io.ErrShortWrite, err)
-		}
-		if err := file.Sync(); err != nil {
-			return err
-		}
-		if _, err := file.check(false); err != nil {
-			return err
-		}
-		return restoreRolloutTimes(file.File, r)
-	})
+	if _, err := file.check(true); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	wrote = true
+	if n, err := file.WriteAt(data, int64(start)); err != nil || n != len(data) {
+		return errors.Join(io.ErrShortWrite, err)
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if _, err := file.check(false); err != nil {
+		return err
+	}
+	return restoreRolloutTimes(file.File, r)
 }
 
 func restoreRolloutTimes(file *os.File, r Rollout) error {
@@ -463,7 +444,7 @@ func createRolloutStage(ctx context.Context, disk *rolloutDisk, r Rollout, input
 	if err != nil || !os.SameFile(info, namedInfo) {
 		return rolloutIntent{}, errors.Join(errRolloutChanged, err)
 	}
-	if err := syncPublicationDirectory(disk); err != nil {
+	if err := disk.sync(); err != nil {
 		return rolloutIntent{}, err
 	}
 	return rolloutIntent{Identity: identity, Hash: digest, Stage: name}, nil
@@ -490,54 +471,40 @@ func removeRolloutStage(disk *rolloutDisk, intent rolloutIntent) {
 	}
 }
 
-func installRolloutStage(ctx context.Context, r Rollout, disk *rolloutDisk, intent rolloutIntent, expectedIdentity, expectedHash string, forward bool) error {
+func installRolloutStage(ctx context.Context, disk *rolloutDisk, intent rolloutIntent, expectedIdentity, expectedHash string, metadata *Rollout) error {
 	stage, err := rolloutStage(disk, intent)
 	if err != nil {
 		return err
 	}
-	dest, err := stage.open(os.O_RDONLY)
-	if err != nil {
+	stageIdentity, _, stageInfo, err := stage.metadata()
+	if err != nil || stageIdentity != intent.Identity {
+		return errors.Join(errRolloutChanged, err)
+	}
+	if err := verifyRolloutDisk(ctx, stage, intent.Identity, intent.Hash, nil); err != nil {
 		return err
 	}
-	defer dest.Close()
-	source, err := disk.open(os.O_RDONLY)
-	if err != nil {
+	identity, _, info, err := disk.metadata()
+	if err != nil || identity != expectedIdentity || info.Mode().Perm() != stageInfo.Mode().Perm() {
+		return errors.Join(errRolloutChanged, err)
+	}
+	if err := verifyRolloutDisk(ctx, disk, expectedIdentity, expectedHash, metadata); err != nil {
 		return err
 	}
-	defer source.Close()
-	if dest.identity != intent.Identity || source.identity != expectedIdentity || source.info.Mode().Perm() != r.Mode || dest.info.Mode().Perm() != r.Mode ||
-		forward && !source.info.ModTime().Equal(r.Mtime) {
-		return errRolloutChanged
+	for _, candidate := range []struct {
+		disk     *rolloutDisk
+		identity string
+		info     os.FileInfo
+	}{{stage, stageIdentity, stageInfo}, {disk, identity, info}} {
+		current, _, currentInfo, err := candidate.disk.metadata()
+		if err != nil || current != candidate.identity || !sameRolloutState(candidate.info, currentInfo) {
+			return errors.Join(errRolloutChanged, err)
+		}
 	}
-	original, err := hashForPublication(ctx, source)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	replacement, err := hashForPublication(ctx, dest)
-	if err != nil {
+	if err := disk.root.Rename(stage.name, disk.name); err != nil {
 		return err
 	}
-	return publishRollout(ctx, r, disk, func() error {
-		if err := original.verify(expectedHash); err != nil {
-			return err
-		}
-		if err := replacement.verify(intent.Hash); err != nil {
-			return err
-		}
-		before, err := replacementMetadata(source.File)
-		if err != nil {
-			return err
-		}
-		after, err := replacementMetadata(dest.File)
-		if err != nil {
-			return err
-		}
-		if before != after {
-			return errors.New("阶段文件未保留日志访问权限")
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return disk.root.Rename(stage.name, disk.name)
-	})
+	return disk.sync()
 }

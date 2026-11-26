@@ -19,7 +19,6 @@ type processStore struct {
 }
 
 type codexProcess struct {
-	writerHome string
 	pid        int
 	executable string
 	workDir    string
@@ -49,25 +48,7 @@ func inspectCodexProcesses(ctx context.Context, home string, stores []Store) ([]
 	if err != nil {
 		return nil, err
 	}
-	if len(files) > 0 {
-		observeWriterHome(ctx, home, processes)
-	}
-	observed := scopedOpenStores(home, stores, processes, files)
-	images := map[int]writerBinary{}
-	for i := range observed {
-		use := &observed[i].evidence
-		pid := use.observedPID
-		if pid == 0 {
-			continue
-		}
-		image, ok := images[pid]
-		if !ok {
-			image = observedWriterImage(ctx, processes[pid])
-			images[pid] = image
-		}
-		use.image, use.observedPID = image, 0
-	}
-	return observed, ctx.Err()
+	return scopedOpenStores(home, stores, processes, files), nil
 }
 
 func scopedOpenStores(home string, stores []Store, processes map[int]codexProcess, files []openedFile) []processStore {
@@ -110,9 +91,6 @@ func isKnownStorePath(path string, stores []Store) bool {
 
 func processUse(process codexProcess, processHome, home string) StoreUse {
 	use := StoreUse{Client: process.client()}
-	if samePath(process.writerHome, home) || processHome != "" && samePath(processHome, home) {
-		use.observedPID = process.pid
-	}
 	switch {
 	case !process.launch.known || processHome == "":
 		use.Uncertain = "无法读取客户端启动配置"
@@ -388,20 +366,4 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 		}
 	}
 	return nil
-}
-
-func observedWriterImage(ctx context.Context, p codexProcess) writerBinary {
-	if !filepath.IsAbs(p.executable) {
-		return writerBinary{}
-	}
-	f, err := openWriterImage(p.executable)
-	if err != nil {
-		return writerBinary{}
-	}
-	defer f.Close()
-	stamp, err := binaryStamp(p.executable, f)
-	if err != nil || !matchesRunningImage(ctx, p.pid, stamp) {
-		return writerBinary{}
-	}
-	return stamp
 }

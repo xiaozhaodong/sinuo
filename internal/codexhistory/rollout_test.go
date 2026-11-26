@@ -42,7 +42,6 @@ func testInspectRollout(t *testing.T, home, path, target string) Rollout {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Writers = []writerBinary{testWriterBinary(t)}
 	return r
 }
 

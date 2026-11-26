@@ -51,13 +51,8 @@ func historySetup(t *testing.T) *historyFixture {
 		t.Fatal(err)
 	}
 	m := newManager(home, filepath.Join(t.TempDir(), "private-history"))
-	writer := testWriterBinary(t)
 	m.find = func(ctx context.Context, home, profile string) (Discovery, error) {
-		d, err := discoverWithProcesses(ctx, home, profile, func(context.Context, string, []Store) ([]processStore, error) { return nil, nil })
-		for i := range d.Stores {
-			d.Stores[i].writers = []writerBinary{writer}
-		}
-		return d, err
+		return discoverWithProcesses(ctx, home, profile, func(context.Context, string, []Store) ([]processStore, error) { return nil, nil })
 	}
 	m.idle = func(context.Context, []Store) error { return nil }
 	path := filepath.Join(home, stateDBName)

@@ -44,14 +44,12 @@ type Rollout struct {
 	HeadHash    string
 	TailHash    string
 	Rewrite     bool
-	Writers     []writerBinary `json:"writers,omitempty"`
 
 	run *rolloutRun
 }
 
 type rolloutRun struct {
 	afterIdentity string
-	guard         func(context.Context) error
 }
 
 type rolloutReader struct {
@@ -131,18 +129,6 @@ func inspectRollout(ctx context.Context, home, threadID, indexedPath, target str
 	r.HeadHash = rolloutBytesHash(content.line.original)
 	r.Action, r.Reason = rolloutDecision(content.line, now, r.Mtime)
 	r.Rewrite = r.Action == "update" && (r.Format == "jsonl.zst" || len(content.line.updated) != r.HeadSize)
-	if r.Action == "update" {
-		_, err := publicationIDs(r)
-		if err == nil {
-			err = checkRolloutForm(disk)
-		}
-		if err == nil && r.Rewrite {
-			_, err = replacementMetadata(file.File)
-		}
-		if err != nil {
-			r.Action, r.Reason, r.Rewrite = "skip", "无法安全发布日志："+err.Error(), false
-		}
-	}
 	if r.Format == "jsonl.zst" {
 		r.BeforeHash = rolloutBytesHash(content.raw)
 		if r.Action == "update" {
