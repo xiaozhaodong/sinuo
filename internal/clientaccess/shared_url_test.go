@@ -27,6 +27,7 @@ func TestSharedURLDetachAcrossRestart(t *testing.T) {
 		{"创建者先解除", "a", "", false},
 		{"复用者先解除", "b", "", false},
 		{"恢复原地址", "a", "https://api.openai.com/v1", false},
+		{"恢复含密钥的自建代理地址", "a", "https://proxy.example.com/custom/v1?token=synthetic-old", false},
 		{"用户自有地址", "a", fixtureSubscriptionURL, false},
 		{"解除提交中断后重启续做", "a", "", true},
 	} {

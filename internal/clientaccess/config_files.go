@@ -179,7 +179,7 @@ func (p *ConfigPlan) Apply(ctx context.Context, opts ConfigApplyOptions) (Config
 	return result, nil
 }
 
-// 进程尚在时可用内存前态撤回敏感值，跨重启只使用持久化的非敏感字段。
+// 同一进程内也可撤回仅在内存中保留的值，例如 Sinuo 新发的入口密钥。
 func (p *ConfigPlan) originalFields() map[string]map[string]configValue {
 	if p == nil {
 		return nil
@@ -203,7 +203,7 @@ func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, in
 	if err != nil {
 		return err
 	}
-	fields, err := configFieldRecords(input.doc, input.edits)
+	fields, err := configFieldRecords(input.doc, input.edits, p.next.find(input.file.LogicalPath))
 	if err != nil {
 		return err
 	}
@@ -230,15 +230,22 @@ func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, in
 	return err
 }
 
-func configFieldRecords(doc *configDoc, edits []configEdit) ([]ConfigFieldRecord, error) {
+func configFieldRecords(doc *configDoc, edits []configEdit, baseline *ConfigBaselineFile) ([]ConfigFieldRecord, error) {
 	result := make([]ConfigFieldRecord, 0, len(edits))
 	for _, edit := range edits {
 		before, err := doc.field(edit.path)
 		if err != nil {
 			return nil, err
 		}
+		keepLiteral := true
+		if slices.Equal(edit.path, subscriptionAddress) {
+			// 批次可备份用户被替换的原文。解除或补偿时，Sinuo 写入的入口地址只记摘要。
+			keepLiteral = baseline != nil && slices.ContainsFunc(baseline.Fields, func(rec ConfigFieldRecord) bool {
+				return isSubscriptionAddress(rec) && rec.Before.Literal == before.literal
+			})
+		}
 		result = append(result, ConfigFieldRecord{
-			Path: slices.Clone(edit.path), Before: before.saved(edit.path, true), After: edit.after.saved(edit.path, false),
+			Path: slices.Clone(edit.path), Before: before.saved(edit.path, keepLiteral), After: edit.after.saved(edit.path, false),
 		})
 	}
 	return result, nil

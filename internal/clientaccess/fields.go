@@ -20,7 +20,7 @@ var (
 	localProviderTable   = []string{"model_providers", "local"}
 )
 
-// ConfigFieldValue 可以写入私有日志。Literal 只用于可恢复的非敏感原值。
+// ConfigFieldValue 用于私有恢复记录。用户原填的 openai_base_url 字面量可能包含密钥。
 type ConfigFieldValue struct {
 	Present bool   `json:"present"`
 	Digest  string `json:"digest,omitempty"`
@@ -130,7 +130,9 @@ func canSaveConfigLiteral(path []string, value configValue) bool {
 	switch path[len(path)-1] {
 	case "model_provider":
 		return isString && safeConfigProvider(s)
-	case "base_url", "model_catalog_url", "openai_base_url":
+	case "openai_base_url":
+		return isString
+	case "base_url", "model_catalog_url":
 		return isString && (s == "" || safeConfigURL(s))
 	case "experimental_bearer_token":
 		return isString && s == ""
@@ -163,7 +165,7 @@ func safeConfigURL(raw string) bool {
 	if err != nil || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") || u.RawPath != "" {
 		return false
 	}
-	// 仅记录已知不承载认证信息的地址形态，未知路径和值从不落盘。
+	// 这些地址可直接展示，也可保存为受管 provider 表的字段原值。
 	if u.Scheme == "https" && (u.Host == "api.openai.com" || u.Host == "chatgpt.com") {
 		return slices.Contains([]string{"", "/", "/v1", "/backend-api", "/backend-api/codex"}, u.Path)
 	}

@@ -479,7 +479,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
         {askURL && <FormBlock>
           <label className="flex items-start gap-2 text-xs">
             <input type="checkbox" checked={correctURL} disabled={Boolean(busy)} onChange={e => setCorrectURL(e.target.checked)} />
-            修正所选 profile 生效的订阅入口地址并重新核对
+            将现有地址替换为本机订阅地址，原值保存在私有恢复记录中
           </label>
         </FormBlock>}
         {report.needsSecret && <FormRow label={<label htmlFor="client-access-secret">订阅入口接入密钥</label>}>

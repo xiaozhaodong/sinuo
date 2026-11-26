@@ -93,7 +93,7 @@ func recoverConfig(ctx context.Context, records []ConfigFileRecord, opts ConfigA
 			result.Pending = true
 			continue
 		}
-		fields, err := configFieldRecords(input.doc, plan.edits)
+		fields, err := configFieldRecords(input.doc, plan.edits, nil)
 		if err != nil {
 			allErrs = append(allErrs, err)
 			continue

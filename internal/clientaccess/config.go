@@ -28,7 +28,7 @@ type ConfigOptions struct {
 	SubscriptionURL                                       string            `json:"-"`
 	VerifySubscriptionURL                                 func(string) bool `json:"-"`
 	AllowURLReplacement, AdoptExisting                    bool
-	Baseline, SharedBaseline                              *ConfigBaseline
+	Baseline, SharedBaseline                              *ConfigBaseline `json:"-"`
 	sharedURLPeer                                         *ConfigBaselineFile
 }
 

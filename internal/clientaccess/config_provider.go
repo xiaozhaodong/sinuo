@@ -185,10 +185,6 @@ func (p *ConfigPlan) planSubscriptionURL() {
 	if p.verifiesSubscriptionURL(before.stringValue()) {
 		return
 	}
-	if before.present && !canSaveConfigLiteral(subscriptionAddress, before) {
-		p.block(p.main, subscriptionAddress, errors.New("现有地址可能包含敏感内容，无法安全自动恢复，请手动处理"))
-		return
-	}
 	if !p.verifiesSubscriptionURL(p.opts.SubscriptionURL) {
 		p.NeedsSecret = true
 		p.block(p.main, subscriptionAddress, errors.New("需要能通过当前订阅入口校验的接入地址"))
@@ -198,7 +194,7 @@ func (p *ConfigPlan) planSubscriptionURL() {
 		p.CanCorrectURL = true
 	}
 	if before.present && !p.opts.AllowURLReplacement {
-		p.block(p.main, subscriptionAddress, errors.New("已有订阅地址，须确认修正"))
+		p.block(p.main, subscriptionAddress, errors.New("已配置 openai_base_url，请确认替换为本机订阅地址"))
 		p.Changes = append(p.Changes, newConfigChange(p.main.file.LogicalPath, subscriptionAddress, before, configScalar(p.opts.SubscriptionURL)))
 		return
 	}

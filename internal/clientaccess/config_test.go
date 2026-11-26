@@ -203,10 +203,46 @@ func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
 	}
 	conflict.AllowURLReplacement = true
 	applyConfigFixture(t, previewConfig(t, conflict))
-	configFixture(t, conflictPath, "openai_base_url = 'http://127.0.0.1:28088/subscription/synthetic-invalid-key/backend-api/codex'\n")
-	p = previewConfig(t, conflict)
-	if p.CanCorrectURL || len(p.Blockers) == 0 {
-		t.Fatal("允许覆盖旧的含密钥地址")
+}
+
+func TestConfigRestoresOriginalSubscriptionLiteral(t *testing.T) {
+	for _, tc := range []struct{ name, literal string }{
+		{"自建代理", "'https://proxy.example.com/v1'"},
+		{"含凭据和查询串", "'https://user:fixture@proxy.example.com/private/path?token=fixture#note'"},
+		{"旧本机地址", "'http://127.0.0.1:28088/subscription/synthetic-invalid-key/backend-api/codex'"},
+		{"普通文本和转义", `"  任意原文\u0020%zz  "`},
+		{"多行原文", "'''\r\nfirst\r\nsecond # 原文'''"},
+		{"空字符串", "''"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testConfigOptions(t)
+			opts.EnrollTarget, opts.SubscriptionURL = "openai", fixtureSubscriptionURL
+			path := filepath.Join(opts.Home, "config.toml")
+			raw := "model_provider='local'\r\nopenai_base_url = " + tc.literal + "  # 用户注释\r\n"
+			configFixture(t, path, raw)
+			p := previewConfig(t, opts)
+			if !p.CanCorrectURL || len(p.Blockers) != 1 || configContents(t, path) != raw {
+				t.Fatal("已有地址应允许确认替换，预览不改文件", p.Blockers)
+			}
+			opts.AllowURLReplacement = true
+			p = previewConfig(t, opts)
+			payload, err := json.Marshal(p)
+			if err != nil || strings.Contains(string(payload), "token=fixture") || strings.Contains(string(payload), fixtureSubscriptionURL) {
+				t.Fatal("预览包含凭据或无法序列化", err)
+			}
+			result := applyConfigFixture(t, p)
+			records, err := json.Marshal(result.Files)
+			if err != nil || strings.Contains(string(records), fixtureSubscriptionURL) {
+				t.Fatal("批次记录包含 Sinuo 新写入的订阅地址或无法序列化", err)
+			}
+			var persisted []ConfigFileRecord
+			if err := json.Unmarshal(records, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecoverConfig(t.Context(), persisted, ConfigApplyOptions{}); err != nil || configContents(t, path) != raw {
+				t.Fatal("重新读取批次后未逐字节恢复原配置", err)
+			}
+		})
 	}
 }
 
