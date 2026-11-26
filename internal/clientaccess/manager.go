@@ -505,6 +505,7 @@ func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
 		opts.Action = ConfigEnroll
 	case "detach":
 		opts.Action = ConfigDetach
+		opts.sharedURLPeer = s.sharedURLPeer(opts.Baseline)
 	case "maintain":
 		opts.Action = ConfigMaintain
 	}

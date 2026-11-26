@@ -169,6 +169,23 @@ func (p *ConfigPlan) detachField(input *configInput, rec ConfigFieldRecord) bool
 		p.next.update(input.file, rec, true)
 		return true
 	case rec.After.equal(value):
+		if isSubscriptionAddress(rec) {
+			reason, err := p.sharedURLReason(rec)
+			if err != nil {
+				p.Conflicts = append(p.Conflicts, configConflict(input.file.LogicalPath, rec.Path, err.Error()))
+				return false
+			}
+			if reason != "" {
+				p.Notes = append(p.Notes, reason+"，保留共用的 openai_base_url")
+				if p.opts.sharedURLPeer == nil {
+					p.next.update(input.file, rec, true)
+				} else {
+					// 批次提交时交接字段基线。确认前也要核对是否仍有接手者。
+					input.guards["openai_base_url#shared"] = "managed"
+				}
+				return true
+			}
+		}
 		original, err := rec.Before.restore(rec.Path)
 		if err != nil {
 			p.Conflicts = append(p.Conflicts, configConflict(input.file.LogicalPath, rec.Path, err.Error()))

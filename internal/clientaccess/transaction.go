@@ -331,7 +331,11 @@ func (m *Manager) finish(ctx context.Context, s *state, t *transaction) error {
 		s.Baselines[k] = b.WithFileRecords(t.Files)
 	}
 	if t.Next != nil {
-		s.Baselines[t.BaselineKey] = t.Next
+		next := t.Next.clone()
+		if t.Operation == "detach" && !next.Attached {
+			s.transferSharedURL(next)
+		}
+		s.Baselines[t.BaselineKey] = next
 	}
 	return m.end(ctx, s, t)
 }

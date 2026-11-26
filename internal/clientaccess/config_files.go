@@ -212,6 +212,15 @@ func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, in
 		BeforeHash: input.file.Digest, AfterHash: configHash(next.raw), Fields: fields, CreatedTable: input.createTable,
 	}
 	current, installed, err := writeConfigFile(ctx, opts, input.file, next.raw, false, &record, func() error {
+		if p.opts.Action == ConfigDetach && input == p.main && slices.ContainsFunc(fields, isSubscriptionAddress) {
+			reason, err := p.otherSubscriptionUser()
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				return fmt.Errorf("%s，请重新预览 openai_base_url", reason)
+			}
+		}
 		return checkConfigFiles(expected)
 	})
 	if installed {
