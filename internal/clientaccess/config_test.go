@@ -1,0 +1,349 @@
+package clientaccess
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+const fixtureSubscriptionURL = "http://127.0.0.1:28088/subscription/synthetic-sub-key/backend-api/codex"
+const fixtureMainBearer = "synthetic-test-bearer"
+
+func testConfigOptions(t *testing.T) ConfigOptions {
+	t.Helper()
+	return ConfigOptions{
+		Home: t.TempDir(), Action: ConfigEnroll, EnrollTarget: "sinuo1", MainPort: 8088, RequireMainAuth: true,
+		MainBearerToken: fixtureMainBearer, VerifySubscriptionURL: func(raw string) bool { return raw == fixtureSubscriptionURL },
+	}
+}
+
+func configFixture(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0640); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configContents(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func previewConfig(t *testing.T, opts ConfigOptions) *ConfigPlan {
+	t.Helper()
+	p, err := PlanConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func applyConfigFixture(t *testing.T, p *ConfigPlan) ConfigResult {
+	t.Helper()
+	if len(p.Blockers) > 0 {
+		t.Fatal(p.Blockers)
+	}
+	result, err := p.Apply(t.Context(), ConfigApplyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestConfigFourActionsPreserveLocal(t *testing.T) {
+	opts := testConfigOptions(t)
+	path := filepath.Join(opts.Home, "config.toml")
+	base := "  'model_provider'  =  'local' # note\r\n" +
+		"openai_base_url = '" + fixtureSubscriptionURL + "'\r\n" +
+		"[mcp_servers.test]\r\ncommand = 'synthetic'\r\n\r\n" +
+		"[model_providers.local]\r\nname = 'Local Display'\r\nstream_max_retries = 14\r\n" +
+		"experimental_bearer_token = 'synthetic-unverified-template-token'\r\n" +
+		"other_field = '''synthetic\r\nunchanged'''\r\n"
+	configFixture(t, path, base)
+	enroll := previewConfig(t, opts)
+	if enroll.CurrentProvider != "local" || enroll.TargetProvider != "sinuo1" || enroll.SelectionPath != path {
+		t.Fatal(enroll)
+	}
+	if current := configContents(t, path); current != base {
+		t.Fatal("预览修改了文件")
+	}
+	enrolled := applyConfigFixture(t, enroll)
+	managed := configContents(t, path)
+	wantPrefix := strings.Replace(base, "'local' # note", "\"sinuo1\" # note", 1)
+	if !strings.HasPrefix(managed, wantPrefix) || !strings.Contains(managed, "[model_providers.sinuo1]\r\n") ||
+		!strings.Contains(managed, "name = 'Local Display'") && !strings.Contains(managed, `name = "Local Display"`) ||
+		!strings.Contains(managed, "stream_max_retries = 14\r\n") ||
+		strings.Count(managed, "synthetic-unverified-template-token") != 1 {
+		t.Fatal("首次配置未保留原内容或未按模板生成")
+	}
+	if mode, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && mode.Mode().Perm() != 0640 {
+		t.Fatal("未保留原文件权限", err)
+	}
+	jsonResult, err := json.Marshal([]any{enroll, enrolled, opts})
+	if err != nil || strings.Contains(string(jsonResult), fixtureMainBearer) || strings.Contains(string(jsonResult), fixtureSubscriptionURL) ||
+		strings.Contains(fmt.Sprintf("%+v %#v %+v", enroll, enroll, opts), fixtureMainBearer) {
+		t.Fatal("可展示结果或私有记录包含凭据")
+	}
+
+	opts.Action, opts.Baseline = ConfigResume, enrolled.Baseline
+	resume := previewConfig(t, opts)
+	expectSingleSelection(t, resume, `"sinuo1"`, `"openai"`)
+	resumed := applyConfigFixture(t, resume)
+	opts.Action, opts.Baseline = ConfigPause, resumed.Baseline
+	pause := previewConfig(t, opts)
+	expectSingleSelection(t, pause, `"openai"`, `"sinuo1"`)
+	paused := applyConfigFixture(t, pause)
+	opts.Action, opts.Baseline = ConfigDetach, paused.Baseline
+	detach := previewConfig(t, opts)
+	expectSingleSelection(t, detach, `"sinuo1"`, `"local"`)
+	detached := applyConfigFixture(t, detach)
+	after := configContents(t, path)
+	if detached.Baseline.Attached || !strings.HasPrefix(after, base) || !strings.Contains(after, fixtureMainBearer) {
+		t.Fatal("解除接入未恢复原选择或未保留原表")
+	}
+}
+
+func expectSingleSelection(t *testing.T, p *ConfigPlan, before, after string) {
+	t.Helper()
+	if len(p.Changes) != 1 || p.Changes[0].Field != "model_provider" ||
+		p.Changes[0].Before != before || p.Changes[0].After != after {
+		t.Fatalf("选择变更不符合预期：%+v，阻塞：%v", p.Changes, p.Blockers)
+	}
+}
+
+func TestConfigIndependentProfileInheritsAndLegacyFallback(t *testing.T) {
+	opts := testConfigOptions(t)
+	opts.Profile = "work"
+	mainPath, overlayPath := filepath.Join(opts.Home, "config.toml"), filepath.Join(opts.Home, "work.config.toml")
+	base := "openai_base_url = '" + fixtureSubscriptionURL + "'\n[profiles.work]\nmodel_provider = 'local'\n"
+	configFixture(t, mainPath, base)
+	configFixture(t, overlayPath, "# 仅选择独立配置\nmodel = 'synthetic'\n")
+	plan := previewConfig(t, opts)
+	if plan.SelectionPath != overlayPath || plan.CurrentProvider != "openai" {
+		t.Fatal("未使用独立 profile 的继承规则", plan)
+	}
+	applied := applyConfigFixture(t, plan)
+	if !strings.Contains(configContents(t, overlayPath), "model_provider") || !strings.HasPrefix(configContents(t, mainPath), base) {
+		t.Fatal("错误地修改了旧式同名 profile")
+	}
+	opts.Action, opts.Baseline = ConfigResume, applied.Baseline
+	resume := previewConfig(t, opts)
+	expectSingleSelection(t, resume, `"sinuo1"`, "（缺省）")
+	applyConfigFixture(t, resume)
+	if actual := configContents(t, overlayPath); actual != "# 仅选择独立配置\nmodel = 'synthetic'\n" {
+		t.Fatal("续订未恢复独立文件的缺省表示")
+	}
+
+	legacy := testConfigOptions(t)
+	legacy.Profile = "work"
+	legacyMain := filepath.Join(legacy.Home, "config.toml")
+	configFixture(t, legacyMain, base)
+	legacyPlan := previewConfig(t, legacy)
+	if legacyPlan.SelectionPath != legacyMain || legacyPlan.CurrentProvider != "local" {
+		t.Fatal("旧式 profile 回退错误")
+	}
+	applyConfigFixture(t, legacyPlan)
+	if !strings.Contains(configContents(t, legacyMain), "[profiles.work]\nmodel_provider = \"sinuo1\"") {
+		t.Fatal("旧式 profile 修改了错误层级")
+	}
+	legacy.Profile = "../escape"
+	if _, err := PlanConfig(legacy); err == nil {
+		t.Fatal("接受了越界 profile 名称")
+	}
+}
+
+func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
+	opts := testConfigOptions(t)
+	path := filepath.Join(opts.Home, "config.toml")
+	lines := []string{
+		"model_provider = 'openai'", "[model_providers.sinuo1]", "name = 'Existing Name'",
+		"base_url = 'http://127.0.0.1:8088/v1'", "wire_api = 'responses'", "requires_openai_auth = true",
+		"supports_websockets = false", "experimental_bearer_token = '" + fixtureMainBearer + "'",
+		"model_catalog_url = 'http://127.0.0.1:8088/v1/models'", "",
+	}
+	original := strings.Join(lines, "\n")
+	configFixture(t, path, original)
+	first := previewConfig(t, opts)
+	if !first.CanAdopt || len(first.Blockers) == 0 {
+		t.Fatal("同名表未要求确认", first)
+	}
+	opts.AdoptExisting = true
+	applied := applyConfigFixture(t, previewConfig(t, opts))
+	if actual := configContents(t, path); !strings.HasSuffix(actual, original[strings.Index(original, "[model_providers"):]) {
+		t.Fatal("采用已有表时改动用户表")
+	}
+	opts.Action, opts.MainPort, opts.Baseline = ConfigMaintain, 9090, applied.Baseline
+	maintain := previewConfig(t, opts)
+	if len(maintain.Changes) != 2 {
+		t.Fatal("维护应一起更新两个端口地址", maintain.Changes)
+	}
+	maintained := applyConfigFixture(t, maintain)
+	opts.MainBearerToken, opts.Baseline = "synthetic-new-bearer", maintained.Baseline
+	rotation := previewConfig(t, opts)
+	if len(rotation.Blockers) == 0 {
+		t.Fatal("允许了无法恢复旧值的主端口令牌替换")
+	}
+
+	conflict := testConfigOptions(t)
+	conflict.EnrollTarget, conflict.SubscriptionURL = "openai", fixtureSubscriptionURL
+	conflictPath := filepath.Join(conflict.Home, "config.toml")
+	configFixture(t, conflictPath, "openai_base_url = 'https://api.openai.com/v1'\n")
+	p := previewConfig(t, conflict)
+	if !p.CanCorrectURL || len(p.Blockers) == 0 {
+		t.Fatal("可恢复的旧地址未要求确认")
+	}
+	conflict.AllowURLReplacement = true
+	applyConfigFixture(t, previewConfig(t, conflict))
+	configFixture(t, conflictPath, "openai_base_url = 'http://127.0.0.1:28088/subscription/synthetic-invalid-key/backend-api/codex'\n")
+	p = previewConfig(t, conflict)
+	if p.CanCorrectURL || len(p.Blockers) == 0 {
+		t.Fatal("允许覆盖旧的含密钥地址")
+	}
+}
+
+func TestConfigCrossFileFailureAndRestartRecovery(t *testing.T) {
+	opts := testConfigOptions(t)
+	opts.Profile = "work"
+	main, profile := filepath.Join(opts.Home, "config.toml"), filepath.Join(opts.Home, "work.config.toml")
+	rawMain, rawProfile := "# 无关配置\nmodel = 'fixture'\n", "model_provider='local' # overlay\n"
+	configFixture(t, main, rawMain)
+	configFixture(t, profile, rawProfile)
+	p := previewConfig(t, opts)
+	var records []ConfigFileRecord
+	fault := errors.New("合成故障")
+	optsApply := ConfigApplyOptions{BeforeWrite: func(rec ConfigFileRecord) error {
+		if rec.LogicalPath == profile && !rec.Undo {
+			return fault
+		}
+		records = append(records, rec)
+		return nil
+	}}
+	r, err := p.Apply(t.Context(), optsApply)
+	if !errors.Is(err, fault) || r.Pending || configContents(t, main) != rawMain || configContents(t, profile) != rawProfile {
+		t.Fatalf("第二个文件失败后未撤回第一个文件：%+v，%v", r.Conflicts, err)
+	}
+	inspect, err := InspectConfigRecovery(records)
+	if err != nil || inspect.Pending || len(inspect.Files) != 2 {
+		t.Fatal("从已撤回记录中无法识别实际文件身份", err, inspect)
+	}
+
+	p = previewConfig(t, opts)
+	records = nil
+	r, err = p.Apply(t.Context(), ConfigApplyOptions{BeforeWrite: func(rec ConfigFileRecord) error {
+		records = append(records, rec)
+		return nil
+	}})
+	if err != nil || VerifyConfigWritten(records) != nil {
+		t.Fatal("无法从文件记录验证完整提交", err)
+	}
+	persisted, err := json.Marshal(records)
+	if err != nil || strings.Contains(string(persisted), fixtureMainBearer) {
+		t.Fatal("文件记录未正确脱敏")
+	}
+	if err := json.Unmarshal(persisted, &records); err != nil {
+		t.Fatal(err)
+	}
+	original := configContents(t, main)
+	configFixture(t, main, original+"# 用户新增说明\n")
+	inspect, err = InspectConfigRecovery(records)
+	if err != nil || !inspect.Pending || len(inspect.Conflicts) != 0 {
+		t.Fatal("无关更改被识别为冲突", err, inspect)
+	}
+	recovered, err := RecoverConfig(t.Context(), records, optsApply)
+	if err != nil || recovered.Pending || configContents(t, profile) != rawProfile ||
+		!strings.Contains(configContents(t, main), "# 用户新增说明") ||
+		strings.Contains(configContents(t, main), fixtureMainBearer) {
+		t.Fatal("重启后未按字段恢复并保留无关改动", err, recovered)
+	}
+}
+
+func TestConfigRebasesUnrelatedEditsAndChecksFileIdentity(t *testing.T) {
+	opts := testConfigOptions(t)
+	main, target, moved := filepath.Join(opts.Home, "config.toml"), filepath.Join(opts.Home, "real.toml"), filepath.Join(opts.Home, "moved.toml")
+	raw := "model_provider = 'local' # 选择\nother.top = 'before'\n"
+	configFixture(t, target, raw)
+	if err := os.Symlink("real.toml", main); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("当前 Windows 用户无软链接权限")
+		}
+		t.Fatal(err)
+	}
+	p := previewConfig(t, opts)
+	edited := strings.Replace(raw, "'before'", "'after'", 1)
+	configFixture(t, target, edited)
+	r := applyConfigFixture(t, p)
+	if link, err := os.Readlink(main); err != nil || link != "real.toml" || !strings.Contains(configContents(t, target), "other.top = 'after'") {
+		t.Fatal("写入替换了软链接或覆盖了无关更改", err)
+	}
+	opts.Action, opts.Baseline = ConfigDetach, r.Baseline
+	p = previewConfig(t, opts)
+	configFixture(t, target, strings.Replace(configContents(t, target), "\"sinuo1\" # 选择", "'other' # 选择", 1))
+	if err := p.Validate(); err == nil {
+		t.Fatal("同字段在预览后变化仍通过校验")
+	}
+	p = previewConfig(t, opts)
+	if len(p.Conflicts) != 1 || len(p.Changes) != 0 {
+		t.Fatal("解除接入未识别用户改动", p.Conflicts, p.Changes)
+	}
+	r = applyConfigFixture(t, p)
+	if !r.Baseline.Attached || !strings.Contains(configContents(t, target), "'other' # 选择") {
+		t.Fatal("解除接入覆盖了同字段用户改动")
+	}
+	if err := os.Rename(target, moved); err != nil {
+		t.Fatal(err)
+	}
+	configFixture(t, target, configContents(t, moved))
+	if err := p.Validate(); err == nil {
+		t.Fatal("相同内容的新目标文件仍通过身份校验")
+	}
+}
+
+func TestConfigRejectsComplexManagedScopes(t *testing.T) {
+	for _, raw := range []string{
+		"profile='work'\nprofiles.work.model_provider='local'\n",
+		"profile='work'\nprofiles={work={model_provider='local'}}\n",
+		"model_providers.sinuo1.name='Existing'\n",
+		"model_providers={sinuo1={name='Existing'}}\n",
+	} {
+		opts := testConfigOptions(t)
+		main := filepath.Join(opts.Home, "config.toml")
+		configFixture(t, main, raw)
+		p := previewConfig(t, opts)
+		if len(p.Blockers) == 0 {
+			t.Fatal("复杂受管字段能够自动提交", p)
+		}
+	}
+	opts := testConfigOptions(t)
+	main := filepath.Join(opts.Home, "config.toml")
+	configFixture(t, main, "model_provider = 'local'\nmodel_provider = 'synthetic-duplicate'\n")
+	if _, err := PlanConfig(opts); err == nil || strings.Contains(err.Error(), "synthetic-duplicate") {
+		t.Fatal("重复字段未被拦截或原值进入错误消息", err)
+	}
+}
+
+func TestConfigDetachDoesNotRestoreSensitivePriorOperationAfterRestart(t *testing.T) {
+	opts := testConfigOptions(t)
+	opts.EnrollTarget, opts.SubscriptionURL = "openai", fixtureSubscriptionURL
+	main := filepath.Join(opts.Home, "config.toml")
+	configFixture(t, main, "model_provider='local'\n")
+	enrolled := applyConfigFixture(t, previewConfig(t, opts))
+	opts.Action, opts.Baseline = ConfigDetach, enrolled.Baseline
+	result := applyConfigFixture(t, previewConfig(t, opts))
+	raw := configContents(t, main)
+	if strings.Contains(raw, fixtureSubscriptionURL) || !strings.Contains(raw, "model_provider='local'") {
+		t.Fatal("解除接入未删除接管前缺省的 URL")
+	}
+	report, err := RecoverConfig(t.Context(), result.Files, ConfigApplyOptions{})
+	if err == nil || !report.Pending || len(report.Conflicts) != 2 || configContents(t, main) != raw {
+		t.Fatal("重启后解除接入补偿应报告无法恢复的秘密及其关联字段", report, err)
+	}
+}
