@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -23,11 +25,15 @@ type codexProcess struct {
 	executable string
 	workDir    string
 	launch     processLaunch
+	desktop    bool // Windows 进程属于桌面端 MSIX 包。
+	unverified string
 }
 
 type processLaunch struct {
 	known      bool
+	argsKnown  bool
 	appServer  bool
+	daemon     bool
 	home       string
 	userHome   string
 	sqliteHome string
@@ -92,6 +98,9 @@ func isKnownStorePath(path string, stores []Store) bool {
 func processUse(process codexProcess, processHome, home string) StoreUse {
 	use := StoreUse{Client: process.client()}
 	switch {
+	case process.unverified != "":
+		use.Uncertain = process.unverified
+		return use
 	case !process.launch.known || processHome == "":
 		use.Uncertain = "无法读取客户端启动配置"
 		return use
@@ -134,15 +143,58 @@ func verifyStoreUse(home string, use StoreUse) error {
 }
 
 func (p codexProcess) client() string {
-	command := strings.ToLower(p.executable)
-	base := strings.ToLower(filepath.Base(command))
-	if strings.Contains(command, ".app"+string(filepath.Separator)) || strings.HasPrefix(base, "codex helper") || strings.HasPrefix(base, "codex app") {
+	if p.managedDaemon() {
+		return "Codex app-server"
+	}
+	if p.isDesktop() {
 		return "Codex App"
 	}
-	if p.launch.appServer || strings.Contains(base, "app-server") {
+	if p.launch.appServer || strings.Contains(processBase(p.executable), "app-server") {
 		return "Codex app-server"
 	}
 	return "Codex CLI"
+}
+
+func (p codexProcess) isDesktop() bool { return p.desktop || desktopBundle(p.executable) }
+
+func processBase(command string) string {
+	return strings.TrimSuffix(path.Base(strings.ToLower(strings.ReplaceAll(command, `\`, "/"))), ".exe")
+}
+
+// 识别 .app 内的宿主及 Helper，也接受 WindowsApps 中属于官方包的映像。
+func desktopBundle(command string) bool {
+	p := strings.ToLower(path.Clean(strings.ReplaceAll(command, `\`, "/")))
+	if strings.HasPrefix(p, "/") {
+		if strings.Contains(p, "/chatgpt.app/contents/") || strings.Contains(p, "/codex.app/contents/") {
+			return true
+		}
+		_, helper, framework := strings.Cut(p, "/codex framework.framework/")
+		return framework && strings.Contains(helper, "/codex (aperitif).app/contents/macos/")
+	}
+	if len(p) < 3 || p[1:3] != ":/" {
+		return false
+	}
+	_, rest, found := strings.Cut(p, "/windowsapps/")
+	pkg, _, nested := strings.Cut(rest, "/")
+	return found && nested && strings.HasPrefix(pkg, "openai.codex_") && strings.HasSuffix(pkg, "__2p2nqsd0c76g0")
+}
+
+func desktopCandidate(name string) bool {
+	base := processBase(name)
+	return base == "chatgpt" || base == "codex (aperitif)" || strings.HasPrefix(base, "codex helper") ||
+		strings.HasPrefix(base, "chatgpt helper") || strings.HasPrefix(base, "application.com.openai.codex.")
+}
+
+func codexDesktopFamily(name string) bool {
+	return strings.EqualFold(name, "OpenAI.Codex_2p2nqsd0c76g0")
+}
+
+func (p codexProcess) managedDaemon() bool {
+	if p.launch.daemon {
+		return true
+	}
+	exe := strings.ToLower(strings.ReplaceAll(p.executable, `\`, "/"))
+	return p.launch.appServer && strings.Contains(exe, "/packages/app-server-daemon/")
 }
 
 func samePath(a, b string) bool {
@@ -153,13 +205,15 @@ func samePath(a, b string) bool {
 }
 
 func isCodexExecutable(command string) bool {
-	base := strings.TrimSuffix(strings.ToLower(filepath.Base(command)), ".exe")
+	base := processBase(command)
+	if desktopBundle(command) || (!strings.ContainsAny(command, `/\`) && desktopCandidate(command)) {
+		return true
+	}
 	switch base {
 	case "codex", "codex-cli", "codex-app", "codex app", "codex app-server", "codex-app-server", "codex-real":
 		return true
 	}
-	return strings.HasPrefix(base, "codex helper") ||
-		strings.HasPrefix(base, "codex-aarch64-") || strings.HasPrefix(base, "codex-arm64-") || strings.HasPrefix(base, "codex-x86_64-")
+	return strings.HasPrefix(base, "codex-aarch64-") || strings.HasPrefix(base, "codex-arm64-") || strings.HasPrefix(base, "codex-x86_64-")
 }
 
 func (p codexProcess) codexHome() string {
@@ -189,7 +243,7 @@ func (p codexProcess) codexHome() string {
 }
 
 func readProcessLaunch(args, environment []string) processLaunch {
-	launch := processLaunch{known: true}
+	launch := processLaunch{known: true, argsKnown: true}
 	for _, variable := range environment {
 		key, value, found := strings.Cut(variable, "=")
 		if !found {
@@ -213,6 +267,13 @@ func readProcessLaunch(args, environment []string) processLaunch {
 		switch key {
 		case "app-server":
 			launch.appServer = true
+			if i+1 < len(args) && args[i+1] == "daemon" {
+				// stop / version 等生命周期命令本身是前台 CLI。
+				launch.daemon = i+2 == len(args) || args[i+2] == "pid-update-loop"
+				launch.appServer = launch.daemon
+			}
+		case "--managed-daemon":
+			launch.daemon = launch.appServer
 		case "--profile", "-p":
 			if !hasValue && i+1 < len(args) {
 				i++
@@ -340,30 +401,82 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 			files, err = inspectFiles(ctx, latest)
 		}
 	}
+	var probeErr error
 	if err != nil {
-		return fmt.Errorf("无法确认数据库已退出使用: %w", err)
+		probeErr = fmt.Errorf("无法确认数据库已退出使用: %w", err)
 	}
-	for _, file := range files {
-		if file.pid != os.Getpid() && (isCodexExecutable(file.command) || file.access != "r") {
-			return fmt.Errorf("进程 %s（PID %d）仍在使用 Codex 数据库: %s", filepath.Base(file.command), file.pid, file.path)
-		}
-	}
-
-	// 也检查已启动但还没打开数据库、或者暂时关闭数据库句柄的客户端。
 	active, err := inspectActive(ctx)
 	if err != nil {
-		return fmt.Errorf("无法核对 Codex 进程状态: %w", err)
+		probeErr = errors.Join(probeErr, fmt.Errorf("无法核对 Codex 进程状态: %w", err))
 	}
-	for _, process := range active {
-		if process.pid == os.Getpid() {
-			continue
-		}
-		home := process.codexHome()
-		for _, store := range stores {
-			if store.Home != "" && (home == "" || samePath(home, store.Home)) {
-				return fmt.Errorf("%s（PID %d）仍在运行，请完全退出后重试", process.client(), process.pid)
-			}
+	// 已启动的客户端即使暂未打开库，也可能在同步期间重新打开会话。
+	blockers := make(map[int]codexProcess, len(active))
+	for pid, p := range active {
+		if pid != os.Getpid() {
+			blockers[pid] = p
 		}
 	}
-	return nil
+	for _, f := range files {
+		if _, found := blockers[f.pid]; !found && f.pid != os.Getpid() && (f.access != "r" || isCodexExecutable(f.command)) {
+			blockers[f.pid] = codexProcess{pid: f.pid, executable: f.command, unverified: "仍持有数据库或旁文件 " + f.path}
+		}
+	}
+	return errors.Join(exitInstructions(blockers), probeErr)
+}
+
+func exitInstructions(blockers map[int]codexProcess) error {
+	if len(blockers) == 0 {
+		return nil
+	}
+	const (
+		cli = iota
+		app
+		daemon
+		unknown
+	)
+	var groups [4][]string
+	for _, pid := range slices.Sorted(maps.Keys(blockers)) {
+		p := blockers[pid]
+		group := cli
+		switch {
+		case p.unverified != "":
+			group = unknown
+		case p.managedDaemon():
+			group = daemon
+		case p.isDesktop():
+			group = app
+		case desktopCandidate(p.executable) || !(p.launch.known || p.launch.argsKnown):
+			group = unknown
+		}
+		exe := p.executable
+		if !strings.ContainsAny(exe, `/\`) {
+			exe += "（完整路径无法取得）"
+		}
+		line := fmt.Sprintf("  PID %d · %s", pid, exe)
+		if p.unverified != "" {
+			line += " · " + p.unverified
+		}
+		groups[group] = append(groups[group], line)
+	}
+	appHint := "请在应用菜单中完全退出 ChatGPT / Codex"
+	switch runtime.GOOS {
+	case "darwin":
+		appHint += "（⌘Q）"
+	case "windows":
+		appHint += "；如仍驻留，在系统托盘菜单选择退出"
+	}
+	hints := [...]string{
+		"终端 / IDE 里的 CLI：在交互会话输入 /quit；前台命令可按 Ctrl+C。IDE 中请停用启动 Codex 或 app-server 的扩展，或退出 IDE。",
+		"桌面 App：" + appHint + "，仅关闭窗口可能保留后台进程。",
+		"后台 app-server 守护进程：退出连接它的客户端后，在相同 CODEX_HOME 的终端运行 codex app-server daemon stop。",
+		"无法确认已退出：请核对下列 PID，退出对应程序或关闭占用数据库的连接后重试。",
+	}
+	var lines []string
+	for i, members := range groups {
+		if len(members) > 0 {
+			lines = append(lines, hints[i])
+			lines = append(lines, members...)
+		}
+	}
+	return errors.New("无法确认 Codex 已完全退出。\n" + strings.Join(lines, "\n"))
 }

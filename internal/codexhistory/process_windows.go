@@ -13,11 +13,12 @@ import (
 )
 
 var (
-	restartManager = windows.NewLazySystemDLL("Rstrtmgr.dll")
-	rmStartSession = restartManager.NewProc("RmStartSession")
-	rmRegister     = restartManager.NewProc("RmRegisterResources")
-	rmGetList      = restartManager.NewProc("RmGetList")
-	rmEndSession   = restartManager.NewProc("RmEndSession")
+	restartManager   = windows.NewLazySystemDLL("Rstrtmgr.dll")
+	rmStartSession   = restartManager.NewProc("RmStartSession")
+	rmRegister       = restartManager.NewProc("RmRegisterResources")
+	rmGetList        = restartManager.NewProc("RmGetList")
+	rmEndSession     = restartManager.NewProc("RmEndSession")
+	getPackageFamily = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetPackageFamilyName")
 )
 
 type rmProcessInfo struct {
@@ -51,16 +52,87 @@ func activeCodexProcesses(ctx context.Context) (map[int]codexProcess, error) {
 		pid := int(entry.ProcessID)
 		exe := windows.UTF16ToString(entry.ExeFile[:])
 		var session uint32
-		if pid != os.Getpid() && isCodexExecutable(exe) &&
-			windows.ProcessIdToSessionId(entry.ProcessID, &session) == nil && session == currentSession {
-			// 不读取其他进程的地址空间来推测其 CODEX_HOME 或配置。
-			processes[pid] = codexProcess{pid: pid, executable: exe}
+		if pid == 0 || pid == os.Getpid() {
+			continue
+		}
+		sessionErr := windows.ProcessIdToSessionId(entry.ProcessID, &session)
+		if sessionErr == nil && session != currentSession {
+			continue
+		}
+		if p, found := windowsCodexProcess(pid, exe); found {
+			processes[pid] = p
 		}
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 		return nil, err
 	}
 	return processes, nil
+}
+
+// Toolhelp 只提供文件名。用内核报告的 MSIX 包族覆盖宿主及不同名称的 Helper，
+// 用映像路径与启动参数区分独立 CLI、IDE 的前台 app-server 和托管守护进程。
+func windowsCodexProcess(pid int, name string) (codexProcess, bool) {
+	p := codexProcess{pid: pid, executable: name}
+	candidate := isCodexExecutable(name)
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		p.unverified = "无法读取进程映像和桌面包标识"
+		return p, candidate && !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer windows.CloseHandle(h)
+	var family [128]uint16
+	size := uint32(len(family))
+	rc, _, _ := getPackageFamily.Call(uintptr(h), uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&family[0])))
+	p.desktop = rc == 0 && codexDesktopFamily(windows.UTF16ToString(family[:]))
+	image := make([]uint16, windows.MAX_PATH)
+	size = uint32(len(image))
+	err = windows.QueryFullProcessImageName(h, 0, &image[0], &size)
+	if errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+		image = make([]uint16, 32768)
+		size = uint32(len(image))
+		err = windows.QueryFullProcessImageName(h, 0, &image[0], &size)
+	}
+	if err != nil {
+		p.unverified = "无法读取可执行文件完整路径"
+		return p, p.desktop || candidate
+	}
+	p.executable = windows.UTF16ToString(image[:size])
+	if desktopBundle(p.executable) || p.desktop && !isCodexExecutable(p.executable) {
+		return p, true
+	}
+	if !p.desktop && !candidate {
+		return p, false
+	}
+	if rc != 0 && syscall.Errno(rc) != windows.APPMODEL_ERROR_NO_PACKAGE {
+		p.unverified = "无法核对桌面包标识"
+		return p, true
+	}
+	if !isCodexExecutable(p.executable) {
+		return p, false // 路径和包身份已排除同名的其他程序。
+	}
+	// 内核返回 PID 对应的命令行；不读取进程环境，也不推断其配置。
+	var buf [65536 + 32]byte
+	var used uint32
+	if err := windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), uint32(len(buf)), &used); err != nil {
+		p.unverified = "无法核对 CLI 或 app-server 的启动参数"
+		return p, true
+	}
+	line := (*windows.NTUnicodeString)(unsafe.Pointer(&buf[0]))
+	first := uintptr(unsafe.Pointer(&buf[0]))
+	offset := uintptr(unsafe.Pointer(line.Buffer)) - first
+	if used > uint32(len(buf)) || line.Length == 0 || line.Length%2 != 0 ||
+		offset < unsafe.Sizeof(*line) || offset > uintptr(used) || uintptr(line.Length) > uintptr(used)-offset {
+		p.unverified = "无法解析进程命令行"
+		return p, true
+	}
+	args, err := windows.DecomposeCommandLine(windows.UTF16ToString(unsafe.Slice(line.Buffer, int(line.Length)/2)))
+	if err != nil || len(args) == 0 {
+		p.unverified = "无法解析进程命令行"
+		return p, true
+	}
+	p.launch = readProcessLaunch(args, nil)
+	p.launch.known = false // 仅有参数，不具备盘点所需的进程环境。
+	return p, true
 }
 
 func codexOpenFiles(ctx context.Context, stores []Store) (map[int]codexProcess, []openedFile, error) {

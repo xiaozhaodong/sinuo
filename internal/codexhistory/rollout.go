@@ -45,7 +45,17 @@ type Rollout struct {
 	TailHash    string
 	Rewrite     bool
 
-	run *rolloutRun
+	run   *rolloutRun
+	guard func(context.Context) error // 执行或恢复时绑定，不存入批次。
+}
+
+func (r Rollout) beforeWrite(ctx context.Context) error {
+	if r.guard != nil {
+		if err := r.guard(ctx); err != nil {
+			return err
+		}
+	}
+	return context.Cause(ctx)
 }
 
 type rolloutRun struct {

@@ -130,6 +130,7 @@ var (
 )
 
 func (m *Manager) watchClients(ctx context.Context, p *plan, apply func(context.Context) error) error {
+	m.bindLogGuards(p)
 	ctx, stop := context.WithCancelCause(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -156,6 +157,13 @@ func (m *Manager) watchClients(ctx context.Context, p *plan, apply func(context.
 		return err
 	}
 	return errors.Join(err, cause)
+}
+
+func (m *Manager) bindLogGuards(p *plan) {
+	guard := func(ctx context.Context) error { return m.guard(ctx, p) }
+	for i := range p.Logs {
+		p.Logs[i].guard = guard
+	}
 }
 
 func (m *Manager) guard(ctx context.Context, p *plan) error {
@@ -374,6 +382,7 @@ func (m *Manager) Recover(ctx context.Context, id string) (Report, error) {
 
 func (m *Manager) rollback(ctx context.Context, b *batch) error {
 	p := b.plan
+	m.bindLogGuards(p)
 	if err := m.guard(ctx, p); err != nil {
 		return err
 	}
@@ -407,6 +416,9 @@ func (m *Manager) rollback(ctx context.Context, b *batch) error {
 		}
 		if err := undoRollout(ctx, l, backupPath(b.dir, "log", i)); err != nil {
 			issues = append(issues, fmt.Errorf("%s：%w", l.ID, err))
+			if errors.Is(err, errClientReopened) {
+				return errors.Join(issues...)
+			}
 		}
 	}
 	b.step.State, b.step.Message = "rolledBack", ""

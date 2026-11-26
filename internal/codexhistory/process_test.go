@@ -3,6 +3,7 @@ package codexhistory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,8 +131,8 @@ func TestCodexHistoryIdleIgnoresSelfAndRefusesWriters(t *testing.T) {
 		t.Fatalf("Codex startup should block: %v", err)
 	}
 	processes[pid] = codexProcess{pid: pid, executable: "codex", launch: processLaunch{known: true, home: codexTempDir(t)}}
-	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err != nil {
-		t.Fatalf("independent Codex home should pass: %v", err)
+	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err == nil {
+		t.Fatal("另一个 home 的客户端仍在运行，应要求完全退出")
 	}
 	replacement := codexFixture(t, home, "replacement", "new database identity")
 	if err := os.Rename(replacement, filepath.Join(home, stateDBName)); err != nil {
@@ -139,5 +140,74 @@ func TestCodexHistoryIdleIgnoresSelfAndRefusesWriters(t *testing.T) {
 	}
 	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err == nil || !strings.Contains(err.Error(), "身份") {
 		t.Fatalf("changed store identity should block: %v", err)
+	}
+}
+
+func TestCodexHistoryExitInstructions(t *testing.T) {
+	home := codexTempDir(t)
+	db := codexFixture(t, home, stateDBName, "")
+	id, _, _, err := fileMetadata(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+	helper := "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)"
+	win := `C:\Program Files\WindowsApps\OpenAI.Codex_26.1021.3705.0_x64__2p2nqsd0c76g0\app\`
+	daemon := filepath.Join(home, "packages", "app-server-daemon", "releases", "0.171.0", "bin", "codex")
+	type sample struct {
+		exe, family string
+		args        []string
+	}
+	for _, tt := range []struct {
+		name         string
+		procs        []sample
+		want, absent []string
+	}{
+		{"宿主单独存活", []sample{{exe: host}}, []string{"桌面 App", "完全退出", host}, []string{"终端 / IDE", "daemon stop"}},
+		{"Helper 单独存活", []sample{{exe: helper}}, []string{"桌面 App", helper}, nil},
+		{"独立框架路径", []sample{{exe: "/tmp/Codex Framework.framework/Versions/A/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)"}}, []string{"桌面 App"}, nil},
+		{"Windows 宿主", []sample{{exe: win + "ChatGPT.exe"}}, []string{"桌面 App", win + "ChatGPT.exe"}, nil},
+		{"Windows 包内 Helper", []sample{{exe: `D:\Store\app\chrome_proxy.exe`, family: "OpenAI.Codex_2p2nqsd0c76g0"}}, []string{"桌面 App", "chrome_proxy.exe"}, nil},
+		{"无法确认包", []sample{{exe: "ChatGPT.exe"}}, []string{"无法确认已退出", "完整路径无法取得"}, []string{"桌面 App"}},
+		{"不同安装包和同名程序", []sample{{exe: "/Applications/Other.app/Contents/MacOS/ChatGPT"}, {exe: "/opt/other/Codex Helper"}, {exe: `D:\Other\ChatGPT.exe`, family: "Other_2p2nqsd0c76g0"}}, nil, nil},
+		{"三类同时存在", []sample{{exe: "/tmp/bin/codex", args: []string{"app-server", "--stdio"}}, {exe: helper}, {exe: daemon, args: []string{"app-server", "daemon"}}}, []string{"终端 / IDE", "/quit", "退出 IDE", "桌面 App", "后台 app-server 守护进程", "相同 CODEX_HOME", "codex app-server daemon stop"}, nil},
+		{"托管启动参数", []sample{{exe: "/tmp/bin/codex", args: []string{"app-server", "--listen", "unix://", "--managed-daemon"}}}, []string{"后台 app-server 守护进程"}, []string{"终端 / IDE"}},
+		{"停止命令本身", []sample{{exe: daemon, args: []string{"app-server", "daemon", "stop"}}}, []string{"终端 / IDE"}, []string{"后台 app-server 守护进程"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			active := map[int]codexProcess{}
+			for i, proc := range tt.procs {
+				desktop := codexDesktopFamily(proc.family)
+				if isCodexExecutable(proc.exe) || desktop {
+					pid := os.Getpid() + 100 + i
+					active[pid] = codexProcess{pid: pid, executable: proc.exe, desktop: desktop, launch: readProcessLaunch(append([]string{proc.exe}, proc.args...), nil)}
+				}
+			}
+			err := checkIdleWithProcesses(t.Context(), []Store{{Path: db, Identity: id}}, func(context.Context, []string) ([]openedFile, error) { return nil, nil }, func(context.Context) (map[int]codexProcess, error) { return active, nil })
+			if len(tt.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("遗漏仍在运行的进程")
+			}
+			for pid, p := range active {
+				if !strings.Contains(err.Error(), fmt.Sprintf("PID %d · %s", pid, p.executable)) {
+					t.Fatalf("遗漏进程: %v", err)
+				}
+			}
+			for _, s := range tt.want {
+				if !strings.Contains(err.Error(), s) {
+					t.Fatalf("缺少 %q: %v", s, err)
+				}
+			}
+			for _, s := range tt.absent {
+				if strings.Contains(err.Error(), s) {
+					t.Fatalf("误报 %q: %v", s, err)
+				}
+			}
+		})
 	}
 }

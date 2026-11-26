@@ -199,6 +199,9 @@ func checkRolloutDisk(ctx context.Context, disk *rolloutDisk, identity, expected
 		return errRolloutChanged
 	}
 	if restore {
+		if err := metadata.beforeWrite(ctx); err != nil {
+			return err
+		}
 		if _, err := file.check(true); err != nil {
 			return err
 		}
@@ -276,7 +279,7 @@ func applyReplacementRollout(ctx context.Context, r Rollout, disk, backup *rollo
 	if err := writeRolloutIntent(backup, ".intent", stage); err != nil {
 		return err
 	}
-	if err := installRolloutStage(ctx, disk, stage, r.Identity, r.BeforeHash, &r); err != nil {
+	if err := installRolloutStage(ctx, disk, stage, r.Identity, r.BeforeHash, r, true); err != nil {
 		return err
 	}
 	if r.run != nil {
@@ -342,6 +345,9 @@ func writeRolloutWindow(ctx context.Context, disk *rolloutDisk, r Rollout, expec
 	}
 	if digest != expectedHash || len(data) == 0 || start < 0 || start+len(data) > r.HeadSize {
 		return errRolloutChanged
+	}
+	if err := r.beforeWrite(ctx); err != nil {
+		return err
 	}
 	if _, err := file.check(true); err != nil {
 		return err
@@ -471,7 +477,7 @@ func removeRolloutStage(disk *rolloutDisk, intent rolloutIntent) {
 	}
 }
 
-func installRolloutStage(ctx context.Context, disk *rolloutDisk, intent rolloutIntent, expectedIdentity, expectedHash string, metadata *Rollout) error {
+func installRolloutStage(ctx context.Context, disk *rolloutDisk, intent rolloutIntent, expectedIdentity, expectedHash string, r Rollout, forward bool) error {
 	stage, err := rolloutStage(disk, intent)
 	if err != nil {
 		return err
@@ -487,7 +493,14 @@ func installRolloutStage(ctx context.Context, disk *rolloutDisk, intent rolloutI
 	if err != nil || identity != expectedIdentity || info.Mode().Perm() != stageInfo.Mode().Perm() {
 		return errors.Join(errRolloutChanged, err)
 	}
+	var metadata *Rollout
+	if forward {
+		metadata = &r
+	}
 	if err := verifyRolloutDisk(ctx, disk, expectedIdentity, expectedHash, metadata); err != nil {
+		return err
+	}
+	if err := r.beforeWrite(ctx); err != nil {
 		return err
 	}
 	for _, candidate := range []struct {

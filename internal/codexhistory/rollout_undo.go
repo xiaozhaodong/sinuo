@@ -237,7 +237,7 @@ func undoReplacementRollout(ctx context.Context, r Rollout, disk, backup *rollou
 		}
 		// 撤回意图落盘后保留临时文件，便于中断后核对并继续。
 	}
-	if err := installRolloutStage(ctx, disk, stage, plan.apply.Identity, r.AfterHash, nil); err != nil {
+	if err := installRolloutStage(ctx, disk, stage, plan.apply.Identity, r.AfterHash, r, false); err != nil {
 		return err
 	}
 	return checkRolloutDisk(ctx, disk, stage.Identity, r.BeforeHash, &r, true)

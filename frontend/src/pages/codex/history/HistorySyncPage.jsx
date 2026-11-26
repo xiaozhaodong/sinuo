@@ -149,7 +149,7 @@ export default function HistorySyncPage({ invoke = callHistory }) {
       </FormBlock>}
     </FormSection>
     {busy && <p role="status" className="mt-3 text-xs">{({ status: '正在读取状态…', preview: '正在检查库与日志…', execute: '正在备份、同步并核验…', inspect: '正在核对批次…', rollback: '正在撤回本批改动…', finish: '正在核验最终状态…', resume: '正在同步余下的库…' })[busy]}</p>}
-    {error && <p role="alert" className="mt-3 whitespace-pre-line text-danger">{error}</p>}
+    {error && <p role="alert" className="mt-3 whitespace-pre-line break-words text-danger">{error}</p>}
     {pending.length > 0 && !['rolledBack','verified'].includes(state) && <FormSection title="未完成的批次">
       {pending.map(batch => <FormRow key={batch.id} label={batch.id} description={batch.message || batch.created}>
         <button className={button} disabled={Boolean(busy)} onClick={() => run('inspect', () => invoke({ action: 'inspect', id: batch.id }))}>核对批次</button>
@@ -170,13 +170,17 @@ export default function HistorySyncPage({ invoke = callHistory }) {
     </FormSection>}
     {titles[state] && <h2 role="status" className="mb-1 mt-5 font-semibold text-fg">{titles[state]}</h2>}
     {report?.message && <p className="mt-2 whitespace-pre-line break-words">{report.message}</p>}
+    {(error || report?.message || '').includes('codex app-server daemon stop') &&
+      <a className="text-xs text-accent underline" href="https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-daemon/README.md#commands"
+        target="_blank" rel="noreferrer">Codex 官方守护进程停止说明</a>}
     {hasAccounting && report.stores?.length > 0 && <FormSection title="SQLite 库行" description={state === 'backfill' ? '' : `共 ${report.unique} 个唯一线程 ID`}>
       <StoreResults report={report} />
     </FormSection>}
     {showLogs && <><LogResults report={report} /><Exclusions report={report} /></>}
-    {state === 'status' && <button className={primary + ' mt-4'} onClick={preview} disabled={!selected.length || Boolean(busy) || pending.length > 0}>预览同步</button>}
+    {state === 'status' && <p className="mt-4 text-xs text-fg-muted">同步期间请勿打开 Codex</p>}
+    {state === 'status' && <button className={primary + ' mt-2'} onClick={preview} disabled={!selected.length || Boolean(busy) || pending.length > 0}>预览同步</button>}
     {busy === 'preview' && <button className={button + ' ml-2'} onClick={cancel} disabled={cancelSent}>取消预览</button>}
-    {(state === 'preview' || state === 'recovery') && <FormSection title={state === 'recovery' ? '确认恢复操作' : '确认同步'}>
+    {(state === 'preview' || state === 'recovery') && <FormSection title={state === 'recovery' ? '确认恢复操作' : '确认同步'} description="同步期间请勿打开 Codex">
       <FormBlock>
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={confirmed} disabled={Boolean(busy)} onChange={e => setConfirmed(e.target.checked)} />
