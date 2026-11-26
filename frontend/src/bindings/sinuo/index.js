@@ -84,6 +84,11 @@ import * as $models from "./models.js";
  */
 
 /**
+ * CodexHistoryAction 的库身份只能从服务端最近一次状态中选择；实际行和文件清单始终留在后端。
+ * @typedef {$models.CodexHistoryAction} CodexHistoryAction
+ */
+
+/**
  * @typedef {$models.CodexModelCatalogInfo} CodexModelCatalogInfo
  */
 

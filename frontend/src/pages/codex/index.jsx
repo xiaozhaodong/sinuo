@@ -11,6 +11,7 @@ import { PageToolbar } from '@components/layout/AppToolbar.jsx';
 import PageTabs from '@components/layout/PageTabs.jsx';
 import AccountPoolPage from '@pages/account-pool/index.jsx';
 import CodexImagesPage from './images/CodexImagesPage.jsx';
+import HistorySyncPage from './history/HistorySyncPage.jsx';
 import CodexModelsPage from './models/CodexModelsPage.jsx';
 import CodexRoutingPage from './routing/CodexRoutingPage.jsx';
 import CodexSchedulePage from './schedule/CodexSchedulePage.jsx';
@@ -22,7 +23,8 @@ const TABS = [
   { id: 'routing', label: '模型路由' },
   { id: 'models', label: '模型目录' },
   { id: 'images', label: '图像生成' },
-  { id: 'client-access', label: '客户端接入' }
+  { id: 'client-access', label: '客户端接入' },
+  { id: 'session-sync', label: '同步会话' }
 ];
 
 const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
@@ -40,11 +42,13 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
   const [modelsVisited, setModelsVisited] = useState(activeTab === 'models');
   const [imagesActionsTarget, setImagesActionsTarget] = useState(null);
   const [imagesVisited, setImagesVisited] = useState(activeTab === 'images');
+  const [historyVisited, setHistoryVisited] = useState(activeTab === 'session-sync');
   // 接住托盘和请求页直接切页签，访问后保持挂载。
   if (activeTab === 'routing' && !routingVisited) setRoutingVisited(true);
   if (activeTab === 'schedule' && !scheduleVisited) setScheduleVisited(true);
 
   const handleTabChange = (nextTab) => {
+    if (nextTab === 'session-sync') setHistoryVisited(true);
     if (nextTab === 'schedule') setScheduleVisited(true);
     if (nextTab === 'routing') setRoutingVisited(true);
     if (nextTab === 'models') setModelsVisited(true);
@@ -127,6 +131,10 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
             </>
           )}
         </div>
+      </section>
+      <section id="codex-panel-session-sync" role="tabpanel" aria-labelledby="codex-tab-session-sync"
+        hidden={activeTab !== 'session-sync'} className="min-h-0 flex-1 overflow-y-auto bg-pane px-7">
+        {historyVisited && <HistorySyncPage />}
       </section>
     </div>
   );

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"sinuo/config"
+	"sinuo/internal/codexhistory"
 	"sinuo/internal/endpoint"
 	"sinuo/internal/events"
 	"sinuo/internal/logging"
@@ -44,6 +45,8 @@ type App struct {
 	// startupMu 串行化首次异步启动与前端重试，避免迁移/组件初始化重入。
 	startupMu   sync.Mutex
 	startupDone chan struct{}
+	historyOnce sync.Once
+	historySync *codexhistory.Manager
 
 	// 核心组件
 	config               *config.Config

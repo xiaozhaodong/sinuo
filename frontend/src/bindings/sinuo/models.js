@@ -193,6 +193,15 @@ import * as tracking$0 from "./internal/tracking/models.js";
  */
 
 /**
+ * CodexHistoryAction 的库身份只能从服务端最近一次状态中选择；实际行和文件清单始终留在后端。
+ * @typedef {Object} CodexHistoryAction
+ * @property {string} action
+ * @property {string} [id]
+ * @property {string} [profile]
+ * @property {string[] | null} [stores]
+ */
+
+/**
  * @typedef {Object} CodexModelCatalogInfo
  * @property {boolean} enabled
  * @property {string} mode

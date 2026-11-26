@@ -14,6 +14,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as codexhistory$0 from "./internal/codexhistory/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as logging$0 from "./internal/logging/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -144,6 +147,14 @@ export function ClearPrivacyRestoreDictionary() {
  */
 export function ClearUpstreamAccountCooldown(id) {
     return $Call.ByID(589960691, id);
+}
+
+/**
+ * @param {$models.CodexHistoryAction} input
+ * @returns {$CancellablePromise<codexhistory$0.Report>}
+ */
+export function CodexHistory(input) {
+    return $Call.ByID(2543873100, input);
 }
 
 /**
