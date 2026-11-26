@@ -150,6 +150,12 @@ func collectLogs(ctx context.Context, d Discovery, p *plan) error {
 	seen := map[reference]bool{}
 	files := map[string]int{}
 	now := time.Now()
+	// 同一 home 下任一已观察到的未知客户端都可能操作共享日志。
+	var homeWriters []writerBinary
+	for _, s := range d.Stores {
+		homeWriters = mergeWriterBinaries(homeWriters, s.writers)
+	}
+	scopeErr := checkWriterBinaries(homeWriters)
 	for _, db := range p.Stores {
 		if !db.Selected {
 			continue
@@ -170,6 +176,13 @@ func collectLogs(ctx context.Context, d Discovery, p *plan) error {
 			l, err := inspectRollout(ctx, home, row.ID, row.RolloutPath, d.Target, now)
 			if err != nil {
 				return err
+			}
+			if l.Action == "update" {
+				if scopeErr != nil || len(db.Store.writers) == 0 {
+					l.Action, l.Reason, l.Rewrite = "skip", errUnknownWriter.Error(), false
+				} else {
+					l.Writers = homeWriters
+				}
 			}
 			key := logKey(l)
 			if l.Action == "block" {

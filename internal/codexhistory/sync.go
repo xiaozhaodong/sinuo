@@ -227,6 +227,7 @@ func (m *Manager) apply(ctx context.Context, b *batch, r *Report) error {
 		if err := b.save(); err != nil {
 			return err
 		}
+		l.run.guard = func(c context.Context) error { return m.guard(c, p) }
 		if err := applyRollout(ctx, l, backupPath(b.dir, "log", i)); err != nil {
 			return fmt.Errorf("写入日志 %s：%w", l.ID, err)
 		}
@@ -237,7 +238,7 @@ func (m *Manager) apply(ctx context.Context, b *batch, r *Report) error {
 	if err := m.commitStores(ctx, b, r, stamps); err != nil {
 		return err
 	}
-	if err := verifySync(ctx, b, r, stamps); err != nil {
+	if err := m.verifySync(ctx, b, r, stamps, false); err != nil {
 		return err
 	}
 	if _, err := m.recheckScope(ctx); err != nil {
@@ -297,11 +298,24 @@ func (m *Manager) commitStores(ctx context.Context, b *batch, r *Report, stamps 
 	return nil
 }
 
-func verifySync(ctx context.Context, b *batch, r *Report, stamps []string) error {
+func (m *Manager) verifySync(ctx context.Context, b *batch, r *Report, stamps []string, resuming bool) error {
 	p := b.plan
-	for _, l := range p.Logs {
+	for i, l := range p.Logs {
 		if l.Action != "update" && l.BeforeHash == "" {
 			continue
+		}
+		if l.Action == "update" {
+			// 旧批次可只读对账已发布的字节，续做数据库无需重新写日志时间。
+			if resuming && checkWriterBinaries(l.Writers) != nil {
+				if err := verifyAppliedRollout(ctx, l, backupPath(b.dir, "log", i)); err != nil {
+					return err
+				}
+				continue
+			}
+			if l.run == nil {
+				return errRolloutJournal
+			}
+			l.run.guard = func(c context.Context) error { return m.guard(c, p) }
 		}
 		if err := verifyRollout(ctx, l, l.Action == "update"); err != nil {
 			return fmt.Errorf("核验日志 %s：%w", l.ID, err)
@@ -366,8 +380,9 @@ func (m *Manager) Recover(ctx context.Context, id string) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	protocolErr := m.refreshRecoveryWriters(ctx, b)
 	if err = m.rollback(ctx, b); err != nil {
-		return Report{State: "conflict", BatchID: id, Message: err.Error()}, nil
+		return Report{State: "conflict", BatchID: id, Message: errors.Join(err, protocolErr).Error()}, nil
 	}
 	return Report{State: "rolledBack", BatchID: id, Message: "已核对并撤回本批写入。"}, nil
 }
@@ -405,6 +420,7 @@ func (m *Manager) rollback(ctx context.Context, b *batch) error {
 		if err := m.guard(ctx, p); err != nil {
 			return errors.Join(append(issues, err)...)
 		}
+		l.run = &rolloutRun{guard: func(c context.Context) error { return m.guard(c, p) }}
 		if err := undoRollout(ctx, l, backupPath(b.dir, "log", i)); err != nil {
 			issues = append(issues, fmt.Errorf("%s：%w", l.ID, err))
 		}

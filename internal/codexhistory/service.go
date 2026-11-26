@@ -106,6 +106,8 @@ type Manager struct {
 	wait       func(context.Context, []string) (map[string]bool, error)
 	// 在事务及文件的持久化边界注入故障。
 	checkpoint                         func(string) error
+	recoveryID                         string
+	recoveryScope                      Discovery
 	scope                              Discovery
 	profile, statusToken, previewToken string
 	preview                            *plan
@@ -243,6 +245,7 @@ func retainObserved(now, old Discovery) (Discovery, error) {
 		}
 		i := slices.IndexFunc(now.Stores, func(x Store) bool { return x.Identity == s.Identity })
 		if i >= 0 && len(now.Stores[i].Uses) > 0 {
+			now.Stores[i].writers = mergeWriterBinaries(now.Stores[i].writers, s.writers)
 			continue
 		}
 		id, _, _, err := fileMetadata(s.Path)
@@ -283,6 +286,19 @@ func (m *Manager) Preview(ctx context.Context, statusID string, ids []string) (R
 	p, r, err := buildPlan(ctx, d, m.profile, ids)
 	if err != nil {
 		return Report{}, err
+	}
+	// 预览不创建锁文件。占用仅作提示，执行时仍需重新取得两把锁。
+	for _, l := range p.Logs {
+		if l.Action != "update" {
+			continue
+		}
+		if err := withPublicationLocks(ctx, l, true, 0, func() error { return nil }); err != nil {
+			if ctx.Err() != nil {
+				return Report{}, ctx.Err()
+			}
+			r.Message = fmt.Sprintf("日志 %s：%v。执行时将重新检查。", l.ID, err)
+			break
+		}
 	}
 	m.preview, m.previewToken = p, uuid.NewString()
 	r.Token = m.previewToken
@@ -331,6 +347,7 @@ func (p *plan) snapshotKey() string {
 	// atime 会因只读检查而变化；记录实际作用域、内容、身份、年龄决定与写入范围。
 	type logKey struct {
 		Path, Identity, ID, Before, After, Action, Reason string
+		Writers                                           []writerBinary
 		Size                                              int64
 		Mode                                              os.FileMode
 		MtimeSec                                          int64
@@ -338,7 +355,7 @@ func (p *plan) snapshotKey() string {
 	}
 	var logs []logKey
 	for _, l := range p.Logs {
-		logs = append(logs, logKey{l.Path, l.Identity, l.ID, l.BeforeHash, l.AfterHash, l.Action, l.Reason, l.Size, l.Mode, l.Mtime.Unix(), l.Mtime.Nanosecond()})
+		logs = append(logs, logKey{l.Path, l.Identity, l.ID, l.BeforeHash, l.AfterHash, l.Action, l.Reason, l.Writers, l.Size, l.Mode, l.Mtime.Unix(), l.Mtime.Nanosecond()})
 	}
 	type dbKey struct {
 		Path, Identity, Target, Stamp string

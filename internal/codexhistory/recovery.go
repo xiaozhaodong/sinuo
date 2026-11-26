@@ -173,7 +173,7 @@ func verifyRecordedRollouts(ctx context.Context, b *batch) error {
 			if err := verifyAppliedRollout(ctx, *l, backup); err != nil {
 				return fmt.Errorf("%s：%w", l.ID, err)
 			}
-			if err := preflightUndoRollout(ctx, *l, backup); err != nil {
+			if err := inspectUndoRollout(ctx, *l, backup, false); err != nil {
 				return fmt.Errorf("%s：%w", l.ID, err)
 			}
 		} else if l.BeforeHash != "" {
@@ -376,7 +376,7 @@ func (m *Manager) Resume(ctx context.Context, id string) (Report, error) {
 		if err := m.commitStores(ctx, b, &r, state.stamps); err != nil {
 			return err
 		}
-		if err := verifySync(ctx, b, &r, state.stamps); err != nil {
+		if err := m.verifySync(ctx, b, &r, state.stamps, true); err != nil {
 			return err
 		}
 		if _, err := m.verifyResumeScope(ctx, b.plan); err != nil {
@@ -437,4 +437,54 @@ func (m *Manager) Finish(ctx context.Context, id string) (Report, error) {
 	}
 	r.Message = "已核对数据库与日志的预期后态，本批记录已完成。"
 	return r, nil
+}
+
+// 旧批次或已升级的客户端没有可沿用的版本凭证。用户在客户端运行时
+// 核对批次，退出后仅对相同 home 和库身份沿用这次观察。核对不写批次。
+func (m *Manager) refreshRecoveryWriters(ctx context.Context, b *batch) error {
+	var needsProof bool
+	for i, l := range b.plan.Logs {
+		if i <= b.step.LastLog && l.Action == "update" && checkWriterBinaries(l.Writers) != nil {
+			needsProof = true
+			break
+		}
+	}
+	if !needsProof {
+		return nil
+	}
+	d, err := m.findScope(ctx, b.plan.Profile)
+	if err != nil {
+		return fmt.Errorf("无法重新观察客户端发布协议：%w", err)
+	}
+	if m.recoveryID == b.step.ID && samePath(d.Home, m.recoveryScope.Home) && d.ConfigFingerprint == m.recoveryScope.ConfigFingerprint {
+		d, err = retainObserved(d, m.recoveryScope)
+		if err != nil {
+			return err
+		}
+	}
+	m.recoveryScope, m.recoveryID = d, b.step.ID
+	var clients []writerBinary
+	for _, s := range d.Stores {
+		clients = mergeWriterBinaries(clients, s.writers)
+	}
+	if checkWriterBinaries(clients) != nil {
+		return nil
+	}
+	for _, db := range b.plan.Stores {
+		if !db.Selected {
+			continue
+		}
+		if !slices.ContainsFunc(d.Stores, func(s Store) bool {
+			return s.Identity == db.Store.Identity && samePath(s.Path, db.Store.Path) && samePath(s.Home, db.Store.Home) && len(s.writers) > 0
+		}) {
+			return nil
+		}
+	}
+	for i := range b.plan.Logs {
+		l := &b.plan.Logs[i]
+		if l.Action == "update" && samePath(l.Home, d.Home) {
+			l.Writers = clients
+		}
+	}
+	return nil
 }
