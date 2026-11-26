@@ -347,3 +347,51 @@ func TestConfigDetachDoesNotRestoreSensitivePriorOperationAfterRestart(t *testin
 		t.Fatal("重启后解除接入补偿应报告无法恢复的秘密及其关联字段", report, err)
 	}
 }
+
+func TestConfigThreeStatesByFourOperations(t *testing.T) {
+	const untouched = "# 项目设置\n[features]\ncustom = true # 保留\n"
+	for _, initial := range []string{"local", "openai", "sinuo1"} {
+		for _, action := range []string{ConfigEnroll, ConfigPause, ConfigResume, ConfigDetach} {
+			t.Run(initial+"/"+action, func(t *testing.T) {
+				opts := testConfigOptions(t)
+				path := filepath.Join(opts.Home, "config.toml")
+				configFixture(t, path, "model_provider = 'local'\nopenai_base_url = '"+fixtureSubscriptionURL+"'\n"+untouched)
+				if initial != "local" {
+					opts.EnrollTarget = initial
+					opts.Baseline = applyConfigFixture(t, previewConfig(t, opts)).Baseline
+				}
+				before := configContents(t, path)
+				opts.Action = action
+				opts.EnrollTarget = "sinuo1"
+				plan := previewConfig(t, opts)
+				if before != configContents(t, path) {
+					t.Fatal("预览修改了配置")
+				}
+				if action == ConfigDetach && initial == "local" {
+					if len(plan.Blockers) == 0 {
+						t.Fatal("无基线时不能解除接入")
+					}
+					return
+				}
+				want := "sinuo1"
+				switch action {
+				case ConfigResume:
+					want = "openai"
+				case ConfigDetach:
+					want = "local"
+				}
+				result := applyConfigFixture(t, plan)
+				after := configContents(t, path)
+				if plan.TargetProvider != want || !strings.Contains(after, untouched) || !strings.Contains(after, "[model_providers.sinuo1]") {
+					t.Fatal("目标或保留字段不符", plan)
+				}
+				if want == initial && (len(result.Files) != 0 || before != after) {
+					t.Fatal("已处于目标状态时应为零写入")
+				}
+				if got := previewConfig(t, opts).CurrentProvider; got != want {
+					t.Fatalf("回读 provider=%s，预期 %s", got, want)
+				}
+			})
+		}
+	}
+}

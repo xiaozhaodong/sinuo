@@ -35,6 +35,11 @@ func (m *Manager) ExecuteLinked(ctx context.Context, id string, previous LinkedP
 	if err := m.ensureNoUnfinished(); err != nil {
 		return Report{}, err
 	}
+	if len(previous.StoreIDs) > 0 {
+		if err := m.prune(); err != nil {
+			return Report{}, err
+		}
+	}
 	fresh, p, err := m.prepareLinked(ctx, previous)
 	if err != nil {
 		return Report{}, err

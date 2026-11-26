@@ -168,16 +168,7 @@ func (p *ConfigPlan) Apply(ctx context.Context, opts ConfigApplyOptions) (Config
 			if len(result.Files) == 0 {
 				return result, err
 			}
-			mem := make(map[string]map[string]configValue)
-			for _, original := range p.inputs {
-				fields := make(map[string]configValue)
-				for _, edit := range original.edits {
-					before, _ := original.doc.field(edit.path)
-					fields[configKey(edit.path)] = before
-				}
-				mem[original.file.LogicalPath] = fields
-			}
-			recovery, undoErr := recoverConfig(context.WithoutCancel(ctx), forward, opts, mem, true)
+			recovery, undoErr := recoverConfig(context.WithoutCancel(ctx), forward, opts, p.originalFields(), true)
 			result.Files = append(result.Files, recovery.Files...)
 			result.Conflicts = append(result.Conflicts, recovery.Conflicts...)
 			result.Pending = recovery.Pending
@@ -186,6 +177,25 @@ func (p *ConfigPlan) Apply(ctx context.Context, opts ConfigApplyOptions) (Config
 	}
 	result.Baseline = p.NextBaseline(result.Files)
 	return result, nil
+}
+
+// 进程尚在时可用内存前态撤回敏感值，跨重启只使用持久化的非敏感字段。
+func (p *ConfigPlan) originalFields() map[string]map[string]configValue {
+	if p == nil {
+		return nil
+	}
+	originals := make(map[string]map[string]configValue)
+	for _, in := range p.inputs {
+		fields := make(map[string]configValue)
+		for _, edit := range in.edits {
+			before, err := in.doc.field(edit.path)
+			if err == nil {
+				fields[configKey(edit.path)] = before
+			}
+		}
+		originals[in.file.LogicalPath] = fields
+	}
+	return originals
 }
 
 func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, input *configInput, expected []configFile, i int, result *ConfigResult) error {

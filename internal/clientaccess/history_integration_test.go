@@ -1,0 +1,230 @@
+package clientaccess
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"sinuo/internal/codexhistory"
+)
+
+type historyIntegrationEndpoint struct {
+	current Listener
+	check   func(Settings)
+}
+
+func (e *historyIntegrationEndpoint) Snapshot(context.Context) (Listener, error) {
+	return e.current, nil
+}
+
+func (e *historyIntegrationEndpoint) Change(_ context.Context, settings Settings, revision int64, _ string) (Listener, error) {
+	if revision != e.current.Revision {
+		return e.current, errors.New("入口版本已变化")
+	}
+	e.check(settings)
+	e.current.Settings = settings
+	e.current.Revision++
+	e.current.State = "stopped"
+	if settings.Enabled {
+		e.current.State = "running"
+	}
+	return e.current, nil
+}
+
+func (e *historyIntegrationEndpoint) Restore(_ context.Context, before Listener, revision int64) error {
+	if e.current.Revision != revision {
+		return errors.New("入口版本已变化")
+	}
+	e.current = before
+	e.current.Revision = revision + 1
+	return nil
+}
+
+func (*historyIntegrationEndpoint) Options(context.Context, Settings, string, string, string) (ConfigOptions, error) {
+	return ConfigOptions{
+		MainPort: 8088, RequireMainAuth: true, MainBearerToken: fixtureMainBearer,
+		VerifySubscriptionURL: func(raw string) bool { return raw == fixtureSubscriptionURL },
+	}, nil
+}
+
+func (*historyIntegrationEndpoint) MainReady(context.Context) error { return nil }
+
+func TestClientAccessHistoryRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	home, appHome := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_SQLITE_HOME", "")
+	history := codexhistory.NewWithProcessChecks(home, filepath.Join(appHome, "history"),
+		func(ctx context.Context, _ string, _ []codexhistory.Store) ([]codexhistory.StoreUse, error) {
+			return nil, ctx.Err()
+		},
+		func(ctx context.Context, _ []codexhistory.Store) error { return ctx.Err() },
+	)
+	config := filepath.Join(home, "config.toml")
+	original := "model_provider = 'local' # 选择\nmodel = 'fixture-model'\nopenai_base_url = '" + fixtureSubscriptionURL + "'\n" +
+		"[model_providers.local]\nname = 'Fixture'\nstream_max_retries = 7\n"
+	configFixture(t, config, original)
+
+	dbPath := filepath.ToSlash(filepath.Join(home, "state_5.sqlite"))
+	if !strings.HasPrefix(dbPath, "/") {
+		dbPath = "/" + dbPath
+	}
+	dbURL := url.URL{Scheme: "file", Path: dbPath}
+	db, err := sql.Open("sqlite", dbURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	execSQL := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execSQL(`CREATE TABLE threads (
+		id TEXT PRIMARY KEY, model_provider TEXT NOT NULL, cwd TEXT NOT NULL,
+		rollout_path TEXT NOT NULL, archived INTEGER NOT NULL
+	)`)
+	sessions := filepath.Join(home, "sessions")
+	if err := os.Mkdir(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	insertThread := func(id, provider string, archived int) {
+		t.Helper()
+		path := filepath.Join(sessions, id+".jsonl")
+		body := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"model_provider\":%q,\"history_mode\":\"paginated\"}}\n{\"message\":%q}\n", id, provider, "原消息-"+id)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		execSQL("INSERT INTO threads VALUES(?, ?, ?, ?, ?)", id, provider, "/sample-project", path, archived)
+	}
+	assertThread := func(id, provider string, archived int) {
+		t.Helper()
+		var gotProvider, cwd, path string
+		var gotArchived int
+		err := db.QueryRowContext(ctx, "SELECT model_provider, cwd, rollout_path, archived FROM threads WHERE id = ?", id).Scan(&gotProvider, &cwd, &path, &gotArchived)
+		if err != nil || gotProvider != provider || cwd != "/sample-project" || gotArchived != archived {
+			t.Fatalf("会话 %s 的索引 provider=%q 项目=%q 归档=%d，错误：%v", id, gotProvider, cwd, gotArchived, err)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"model_provider\":%q,\"history_mode\":\"paginated\"}}\n{\"message\":%q}\n", id, provider, "原消息-"+id)
+		if string(body) != want {
+			t.Fatalf("会话 %s 的日志与预期不符", id)
+		}
+	}
+	assertProvider := func(want string) {
+		t.Helper()
+		d, err := history.ResolveLinkedConfig("")
+		if err != nil || d.Target != want {
+			t.Fatalf("配置目标 %q，预期 %q，错误：%v", d.Target, want, err)
+		}
+	}
+
+	insertThread("S", "sinuo1", 1)
+	var started, stopped int
+	endpoint := &historyIntegrationEndpoint{current: Listener{
+		Settings:    Settings{Mode: "subscription", ListenHost: "127.0.0.1", ListenPort: 28088, WSCompression: "auto"},
+		Initialized: true, Revision: 4, State: "stopped",
+	}}
+	endpoint.check = func(next Settings) {
+		t.Helper()
+		if next.Enabled {
+			assertProvider("local")
+			assertThread("S", "sinuo1", 1)
+			started++
+			return
+		}
+		assertProvider("sinuo1")
+		assertThread("S", "sinuo1", 1)
+		assertThread("K", "sinuo1", 0)
+		stopped++
+	}
+	manager := NewManager(ctx, filepath.Join(appHome, "private-operation"), endpoint, history, nil)
+	defer manager.Close()
+	byBatch := map[string]string{}
+	manager.persist = func(dir, name string, value any) error {
+		txn := value.(*state).Active
+		if txn != nil && len(txn.Files) == 1 && !txn.Verified && byBatch[txn.ID] == "" {
+			r, err := history.InspectLinked(ctx, txn.ID)
+			if err != nil || r.State != "complete" || r.BatchID != txn.ID || r.Discovery.Target != txn.Target {
+				t.Fatalf("配置写入前历史后态尚未就绪：%+v，%v", r, err)
+			}
+			if txn.Operation == "enable" {
+				assertProvider("local")
+				assertThread("S", "openai", 1)
+				if started != 1 || stopped != 0 {
+					t.Fatal("续订应先启动监听")
+				}
+			} else {
+				assertProvider("openai")
+				assertThread("S", "sinuo1", 1)
+				assertThread("K", "sinuo1", 0)
+				if started != 1 || stopped != 0 {
+					t.Fatal("停订仍应保留监听，直至配置写入并回读")
+				}
+			}
+			byBatch[txn.ID] = txn.Operation
+		}
+		return codexhistory.WritePrivateRecord(dir, name, value)
+	}
+
+	preview := func(operation string, rows int) Result {
+		t.Helper()
+		r, err := manager.Do(ctx, Input{Action: "preview", Operation: operation})
+		if err != nil || r.State != "preview" || r.Token == "" || len(r.Issues) != 0 || r.Running != "" ||
+			r.History == nil || len(r.History.Stores) != 1 || r.History.Stores[0].Expected != rows {
+			t.Fatalf("联动预览 %s：%+v，%v", operation, r, err)
+		}
+		return r
+	}
+	run := func(operation, target string, rows int) {
+		t.Helper()
+		p := preview(operation, rows)
+		input := Input{Action: "execute", Token: p.Token}
+		result, err := manager.Do(ctx, input)
+		if err != nil || result.State != "complete" || result.CurrentProvider != target || result.BatchID == "" ||
+			result.History == nil || result.History.BatchID != result.BatchID || len(result.History.Stores) != 1 ||
+			result.History.Stores[0].Updated != rows || result.History.Logs.Update != rows || byBatch[result.BatchID] != operation {
+			t.Fatalf("联动结果 %s：%+v，%v", operation, result, err)
+		}
+		replayed, err := manager.Do(ctx, input)
+		if err != nil || replayed.BatchID != result.BatchID {
+			t.Fatalf("重复确认未返回同一批次：%+v，%v", replayed, err)
+		}
+		inspect, err := history.InspectLinked(ctx, result.BatchID)
+		if err != nil || inspect.State != "complete" {
+			t.Fatalf("完成后找不到历史批次：%+v，%v", inspect, err)
+		}
+	}
+
+	p := preview("enable", 1)
+	if _, err := manager.Do(ctx, Input{Action: "cancel", Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Do(ctx, Input{Action: "execute", Token: p.Token}); err == nil ||
+		started != 0 || stopped != 0 || configContents(t, config) != original {
+		t.Fatalf("取消预览后仍能提交或发生写入：%v", err)
+	}
+	assertThread("S", "sinuo1", 1)
+	run("enable", "openai", 1)
+	assertProvider("openai")
+	assertThread("S", "openai", 1)
+	insertThread("K", "openai", 0)
+	run("disable", "sinuo1", 2)
+	assertProvider("sinuo1")
+	assertThread("S", "sinuo1", 1)
+	assertThread("K", "sinuo1", 0)
+	finalConfig := configContents(t, config)
+	if started != 1 || stopped != 1 || len(byBatch) != 2 || !strings.Contains(finalConfig, "model = 'fixture-model'") ||
+		!strings.Contains(finalConfig, "[model_providers.local]\nname = 'Fixture'\nstream_max_retries = 7\n") {
+		t.Fatal("双向切换的监听次数、批次或非受管字段不符")
+	}
+}
