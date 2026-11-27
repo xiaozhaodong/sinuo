@@ -138,7 +138,7 @@ func canSaveConfigLiteral(path []string, value configValue) bool {
 		return isString && s == ""
 	case "wire_api":
 		return isString && s == "responses"
-	case "requires_openai_auth", "supports_websockets":
+	case "requires_openai_auth", "supports_websockets", "api_key_model_discovery":
 		_, ok := value.value.(bool)
 		return ok
 	case "stream_max_retries":

@@ -37,10 +37,11 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
     const listener = {initialized:true,enabled:true,mode:'subscription',state:'running',listenAddr:'127.0.0.1:28088',
       activeRequests:2,activeWebSockets:1,clients:['CLI work']};
     const history = {state:'preview',discovery:{target:'openai',sqlitePath:store.path,stores:[store],configPaths:['/tmp/config.toml']},stores:[store],unique:2,
-      logs:{update:1,aligned:0,blocked:1,skipped:{'日志未找到，续聊未验证':1}},excludedIds:0,
+      logs:{update:1,aligned:0,blocked:1,grownFiles:1,growthBytes:1,skipped:{'日志未找到，续聊未验证':1}},excludedIds:0,
       activeExclusions:{ids:0,rows:0,files:0},archivedExclusions:{ids:1,rows:1,files:1},
       excluded:[{id:'thread-archive',path:store.path,provider:'openai',archived:true}]};
     const diff = [{file:'/tmp/config.toml',key:'model_provider',before:'"openai"',after:'"sinuo"'},
+      {file:'/tmp/config.toml',key:'features.api_key_model_discovery',before:'false',after:'true'},
       {file:'/tmp/config.toml',key:'experimental_bearer_token',after:'<入口令牌>'}];
     const status = () => ({state:'status',linked,managed:true,currentProvider:'openai',listener,pending:waiting,lastResult,generationRequestID,
       notice:suspect?'订阅直通连续返回 403':'',suggestMain:suspect,requestID:suspect?'request-403':''});
@@ -123,6 +124,8 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       await wait(()=>button('确认执行'));
       check(!has('demo-main-token') && has('<入口令牌>'),'预览须展示脱敏值');
       check(has('CLI work') && has('在途请求 2') && has('活动 1 · 归档 1'),'缺少客户端或库影响');
+      check(has('首行变长 1 个文件') && has('共增加 1 字节') && has('分页 fork 或回退'),'需展示首行增量和分页风险');
+      check(has('[features]') && has('api_key_model_discovery = true') && has('false → true'),'需显示功能配置差异');
       check(button('确认执行').disabled,'退出客户端后才能执行');
       checkboxes()[0].click();await when('确认执行');await wait(()=>has('部分完成'));
       check(same(lastCall('execute'),{action:'execute',token:'scope-token'}),'执行时只提交标识');

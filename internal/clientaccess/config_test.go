@@ -183,7 +183,7 @@ func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
 	}
 	opts.AdoptExisting = true
 	applied := applyConfigFixture(t, previewConfig(t, opts))
-	if actual := configContents(t, path); !strings.HasSuffix(actual, original[strings.Index(original, "[model_providers"):]) {
+	if actual := configContents(t, path); !strings.Contains(actual, original[strings.Index(original, "[model_providers"):]) {
 		t.Fatal("采用已有表时改动用户表")
 	}
 	opts.Action, opts.MainPort, opts.Baseline = ConfigMaintain, 9090, applied.Baseline
@@ -332,7 +332,7 @@ func TestConfigRebasesUnrelatedEditsAndChecksFileIdentity(t *testing.T) {
 		t.Fatal("同字段在预览后变化仍通过校验")
 	}
 	p = previewConfig(t, opts)
-	if len(p.Conflicts) != 1 || len(p.Changes) != 0 {
+	if len(p.Conflicts) != 2 || len(p.Changes) != 0 {
 		t.Fatal("解除接入未识别用户改动", p.Conflicts, p.Changes)
 	}
 	r = applyConfigFixture(t, p)
@@ -423,7 +423,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 				}
 				result := applyConfigFixture(t, plan)
 				after := configContents(t, path)
-				if plan.TargetProvider != want || !strings.Contains(after, untouched) || !strings.Contains(after, "[model_providers.sinuo]") {
+				if plan.TargetProvider != want || !strings.Contains(strings.Replace(after, "api_key_model_discovery = true\n", "", 1), untouched) || !strings.Contains(after, "[model_providers.sinuo]") {
 					t.Fatal("目标或保留字段不符", plan)
 				}
 				if want == initial && (len(result.Files) != 0 || before != after) {
@@ -457,6 +457,72 @@ func TestCompletedRestoreKeepsCrossFileSelectionConflict(t *testing.T) {
 	for _, img := range imgs {
 		if string(img.Raw) != configContents(t, img.Path) {
 			t.Fatal("跨文件选择冲突覆盖了受保护的配置", img.Path)
+		}
+	}
+}
+
+func TestDiscoveryFlagOwnership(t *testing.T) {
+	const flag = "api_key_model_discovery"
+	for _, tc := range []struct {
+		name, original, afterDetach string
+		change, userEdit            bool
+	}{
+		{"创建并移除整张表", "", "", true, false},
+		{"保留现有空表", "[features]\r\n", "[features]\r\n", true, false},
+		{"用户原有 true", "[features]\r\n  " + flag + "  = true # 用户选择\r\n", "[features]\r\n  " + flag + "  = true # 用户选择\r\n", false, false},
+		{"恢复 false 原文", "[features]\r\n  " + flag + "  = false # 用户选择\r\n", "[features]\r\n  " + flag + "  = false # 用户选择\r\n", true, false},
+		{"保留用户新增功能", "", "[features]\r\nother = true\r\n", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testConfigOptions(t)
+			path := filepath.Join(opts.Home, "config.toml")
+			configFixture(t, path, "model_provider = 'local'\r\n"+tc.original)
+			p := previewConfig(t, opts)
+			changed := false
+			for _, c := range p.Changes {
+				if c.Field == "features."+flag && c.After == "true" {
+					changed = true
+				}
+			}
+			view, err := p.publicTOML()
+			if err != nil || changed != tc.change || !strings.Contains(view[path], "[features]\n"+flag+" = true") {
+				t.Fatal("预览没有反映功能字段", err, changed)
+			}
+			result := applyConfigFixture(t, p)
+			switched := configContents(t, path)
+			if tc.userEdit {
+				configFixture(t, path, switched+"other = true\r\n")
+			}
+			opts.Action, opts.Baseline = ConfigDetach, result.Baseline
+			applyConfigFixture(t, previewConfig(t, opts))
+			got := configContents(t, path)
+			if strings.Contains(got, "[features]") != (tc.afterDetach != "") || !strings.Contains(got, tc.afterDetach) ||
+				strings.Contains(got, flag) != strings.Contains(tc.afterDetach, flag) {
+				t.Fatal("解除接入没有保留用户原文或新增功能", got)
+			}
+		})
+	}
+}
+
+func TestMergedRestoreTableSpacing(t *testing.T) {
+	base := "model_provider = 'local'\n[model_providers.local]\nname='fixture'\n"
+	next := "[features]\napi_key_model_discovery=true\n"
+	for _, original := range []string{base + next, base + "\n" + next, base + "\n\n" + next, "model='fixture'"} {
+		for _, legacy := range []bool{false, true} {
+			opts := testConfigOptions(t)
+			file := filepath.Join(opts.Home, "config.toml")
+			configFixture(t, file, original)
+			result := applyConfigFixture(t, previewConfig(t, opts))
+			if legacy {
+				// 上一版批次只有 CreatedTable，缺少表边界记录。
+				result.Files[0].Tables.Provider = nil
+			}
+			configFixture(t, file, strings.Replace(configContents(t, file), "'fixture'", "'edited'", 1))
+			img := configImage{Path: file, Raw: []byte(original), Exists: true}
+			restored, conflicts, changed, err := planRestoredConfigs(&transaction{Files: result.Files}, accessSnapshot{Files: []configImage{img}})
+			if err != nil || len(conflicts) > 0 || !changed || len(restored) != 1 || string(restored[0].Raw) != strings.Replace(original, "'fixture'", "'edited'", 1) {
+				t.Fatalf("原文=%q legacy=%t：撤回分隔符时改动了原文，conflicts=%v err=%v", original, legacy, conflicts, err)
+			}
 		}
 	}
 }

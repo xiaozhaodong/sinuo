@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -49,28 +50,6 @@ func TestSnapshotExcludesEveryUnsafeIndex(t *testing.T) {
 	}
 	assertHistoryCount(t, f.db, "openai", 5)
 }
-func TestFixedWidthMetadata(t *testing.T) {
-	for _, tc := range []struct{ provider, padding, mode, want, action string }{
-		{"openai", "", "", " ", "update"}, {"x", "     ", `,"history_mode":null`, " ", "update"}, {"x", "", "", "", "block"}, {"x", "", " ,\"history_mode\":null", "", "block"}, {"x", "\t\t\t\t", `,"history_mode":"paginated"`, "", "block"},
-	} {
-		t.Run(tc.provider+tc.mode+tc.padding, func(t *testing.T) {
-			home := t.TempDir()
-			head := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"a","model_provider":%q%s}}`, tc.provider, tc.mode) + tc.padding + "\r\n"
-			path := writeTestRollout(t, home, "sessions/a.jsonl", []byte(head+"opaque payload\n"), time.Hour)
-			l, err := inspectFixed(t.Context(), home, "a", path, "sinuo")
-			if err != nil || l.Action != tc.action {
-				t.Fatal(l.Action, l.Reason, err)
-			}
-			if tc.action == "block" {
-				return
-			}
-			next, err := patchedHead([]byte(head), l)
-			if err != nil || len(next) != len(head) || !bytes.HasSuffix(next, []byte("}}"+tc.want+"\r\n")) {
-				t.Fatal(string(next), err)
-			}
-		})
-	}
-}
 func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 	for _, used := range []bool{false, true} {
 		t.Run(fmt.Sprint(used), func(t *testing.T) {
@@ -84,7 +63,7 @@ func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 			raw := compressTestRollout(t, []byte(body))
 			path := writeTestRollout(t, f.home, "sessions/S.jsonl.zst", raw, time.Hour)
 			fork := writeTestRollout(t, f.home, "archived_sessions/fork.jsonl", []byte(body), time.Hour)
-			writeTestRollout(t, f.home, "sessions/old-fork.jsonl", []byte(strings.Replace(head, "openai", "x", 1)), time.Hour)
+			writeTestRollout(t, f.home, "sessions/old-fork.jsonl", []byte(strings.Replace(head, `"openai"`, "123", 1)), time.Hour)
 			execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES(?,?,?)", id, "openai", strings.TrimSuffix(path, ".zst"))
 			p, err := f.PreviewLinked(ctx, "", "sinuo", nil)
 			if err != nil || p.Report.ExcludedIDs != 0 || p.Report.Logs.Extra != 2 || p.Report.Logs.ExtraSkipped != 1 || p.Report.Logs.TailUpdates != 2 || p.Report.Logs.RiskyRecords != 2 {
@@ -179,7 +158,147 @@ func TestZstdStreamsPastOldLimit(t *testing.T) {
 		t.Fatal(l.Action, l.PlainSize, err)
 	}
 	want := []byte(strings.Replace(head, "local", "sinuo", 1))
-	if err = rewriteFixed(context.Background(), l, false, want, l.PlainSize, l.Mtime); err != nil {
+	if err = rewriteRollout(context.Background(), l, want, l.PlainSize, l.Mtime); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFirstLineWidthAndRestore(t *testing.T) {
+	for _, compressed := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, provider, pad, eol string
+			growth                   int
+		}{
+			{"enough", "x", "      ", "\r\n", 0}, {"partial", "x", "  ", "\n", 3}, {"none", "sinuo", "", "\n", 1},
+			{"shorter", "long-name", "", "\r\n", 0}, {"null-mode", "x", "\t", "\n", 5},
+		} {
+			t.Run(fmt.Sprintf("%t/%s", compressed, tc.name), func(t *testing.T) {
+				f := historySetup(t)
+				ctx := t.Context()
+				suffix := ".jsonl"
+				if compressed {
+					suffix += ".zst"
+				}
+				encode := func(b []byte) []byte {
+					if compressed {
+						return compressTestRollout(t, b)
+					}
+					return b
+				}
+				head := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"id","model_provider":%q,"history_mode":null}}`, tc.provider) + tc.pad + tc.eol
+				tail := []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n")
+				raw := encode(append([]byte(head), tail...))
+				name := writeTestRollout(t, f.home, "sessions/id"+suffix, raw, time.Hour)
+				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('id',?,?)", tc.provider, name)
+				offsetPath := filepath.Join(f.home, "thread_history_1.sqlite")
+				offsets, err := sql.Open("sqlite", offsetPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := offsets.Exec("CREATE TABLE positions(rollout_byte_offset INTEGER); INSERT INTO positions VALUES(?)", len(head)); err != nil {
+					t.Fatal(err)
+				}
+				if err := offsets.Close(); err != nil {
+					t.Fatal(err)
+				}
+				offsetBefore := readTestRollout(t, offsetPath)
+				read := func() (string, []byte) {
+					t.Helper()
+					var first, rest []byte
+					err := withLogReader(ctx, name, compressed, func(r *bufio.Reader) error {
+						var e error
+						first, e = rolloutHead(r)
+						if e == nil {
+							rest, e = io.ReadAll(r)
+						}
+						return e
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(first), rest
+				}
+				id := uuid.NewString()
+				p, err := f.PreviewLinked(ctx, "", "openai", nil)
+				if err != nil || p.Report.ExcludedIDs != 0 || p.Report.Logs.GrowthBytes != int64(tc.growth) || p.Report.Logs.GrownFiles != btoi(tc.growth > 0) {
+					t.Fatal(p.Report.Logs, err)
+				}
+				if r, err := f.ExecuteLinked(ctx, id, p); err != nil || r.State != "complete" {
+					t.Fatal(r.State, r.Message, err)
+				}
+				want := strings.Replace(head, fmt.Sprintf("%q", tc.provider), `"openai"`, 1)
+				delta := len("openai") - len(tc.provider)
+				if delta > 0 {
+					want = strings.TrimSuffix(want, tc.eol)
+					want = strings.TrimSuffix(want, strings.Repeat(" ", delta-tc.growth)) + tc.eol
+				} else {
+					want = strings.TrimSuffix(want, tc.eol) + strings.Repeat(" ", -delta) + tc.eol
+				}
+				if got, rest := read(); got != want || len(got) != len(head)+tc.growth || !bytes.Equal(rest, tail) {
+					t.Fatal("首行、正文或长度不符")
+				}
+				if r, err := f.RestoreLinkedSnapshot(ctx, id, true, false); err != nil || r.RestoreCase != "A" || !bytes.Equal(raw, readTestRollout(t, name)) {
+					t.Fatal("A 未恢复原字节", err)
+				}
+				if err := f.UndoLinkedRestore(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				fh, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = fh.Write(encode(tail)); err != nil {
+					t.Fatal(err)
+				}
+				if err = fh.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if r, err := f.RestoreLinkedSnapshot(ctx, id, true, false); err != nil || r.RestoreCase != "B" {
+					t.Fatal("情况 B", err)
+				}
+				want = strings.TrimSuffix(head, tc.eol) + strings.Repeat(" ", tc.growth) + tc.eol
+				if got, rest := read(); got != want || !bytes.Equal(rest, bytes.Repeat(tail, 2)) {
+					t.Fatal("B 未保持写后宽度或追加正文")
+				}
+				if !bytes.Equal(offsetBefore, readTestRollout(t, offsetPath)) {
+					t.Fatal("偏移库发生更改")
+				}
+			})
+		}
+	}
+}
+
+func TestGrowingRolloutPreservesExternalReplacement(t *testing.T) {
+	for _, compressed := range []bool{false, true} {
+		t.Run(fmt.Sprint(compressed), func(t *testing.T) {
+			f := historySetup(t)
+			contents := []byte("{\"type\":\"session_meta\",\"payload\":{\"id\":\"id\",\"model_provider\":\"sinuo\"}}\n")
+			name := "sessions/id.jsonl"
+			external := append(bytes.Clone(contents), []byte("{\"type\":\"event_msg\"}\n")...)
+			if compressed {
+				name += ".zst"
+				contents, external = compressTestRollout(t, contents), compressTestRollout(t, external)
+			}
+			path := writeTestRollout(t, f.home, name, contents, time.Hour)
+			execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('id','sinuo',?)", path)
+			f.checkpoint = func(at string) error {
+				if at == "after-db" {
+					temp := path + ".replacement"
+					if err := os.WriteFile(temp, external, 0600); err != nil {
+						return err
+					}
+					return os.Rename(temp, path)
+				}
+				return nil
+			}
+			p, err := f.PreviewLinked(t.Context(), "", "openai", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := f.ExecuteLinked(t.Context(), uuid.NewString(), p)
+			if err != nil || r.State != "failed" || !bytes.Equal(external, readTestRollout(t, path)) {
+				t.Fatal("文件身份冲突后覆盖了外部替换", r.State, err)
+			}
+		})
 	}
 }

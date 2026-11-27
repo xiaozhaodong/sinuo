@@ -2,10 +2,12 @@ package clientaccess
 
 import (
 	"errors"
+	"maps"
 	"slices"
 )
 
 type ConfigBaseline struct {
+	DiscoveryFile        string               `json:"discoveryFile,omitempty"`
 	PausedAssignment     *urlAssignment       `json:"pausedAssignment,omitempty"`
 	PausedURL            ConfigFieldValue     `json:"pausedUrl,omitzero"`
 	Home                 string               `json:"home"`
@@ -16,6 +18,7 @@ type ConfigBaseline struct {
 }
 
 type ConfigBaselineFile struct {
+	FeatureTable       *tableSpacing       `json:"featureTable,omitempty"`
 	LogicalPath        string              `json:"logicalPath"`
 	Path               string              `json:"path"`
 	Identity           string              `json:"identity"`
@@ -124,11 +127,11 @@ func (p *ConfigPlan) planDetach() {
 		return
 	}
 	var selectionBlocked bool
-	var addresses []configDetachField
+	var related []configDetachField
 	for _, file := range p.opts.Baseline.Files {
 		i := slices.IndexFunc(p.inputs, func(input *configInput) bool { return input.file.LogicalPath == file.LogicalPath })
 		for _, rec := range file.Fields {
-			if !slices.Equal(rec.Path, subscriptionAddress) && !isConfigSelection(rec.Path) {
+			if !slices.Equal(rec.Path, subscriptionAddress) && !slices.Equal(rec.Path, discoveryFlag) && !isConfigSelection(rec.Path) {
 				continue
 			}
 			if i < 0 || !file.matches(p.inputs[i].file) {
@@ -137,8 +140,8 @@ func (p *ConfigPlan) planDetach() {
 				continue
 			}
 			input := p.inputs[i]
-			if slices.Equal(rec.Path, subscriptionAddress) {
-				addresses = append(addresses, configDetachField{input, rec})
+			if slices.Equal(rec.Path, discoveryFlag) || slices.Equal(rec.Path, subscriptionAddress) {
+				related = append(related, configDetachField{input, rec})
 				continue
 			}
 			if input != p.selects || !slices.Equal(rec.Path, p.key) {
@@ -149,12 +152,20 @@ func (p *ConfigPlan) planDetach() {
 			}
 		}
 	}
-	for _, entry := range addresses {
+	for _, entry := range related {
 		if selectionBlocked {
-			p.Conflicts = append(p.Conflicts, configConflict(entry.input.file.LogicalPath, entry.rec.Path, "provider 选择冲突，保留关联地址"))
+			p.Conflicts = append(p.Conflicts, configConflict(entry.input.file.LogicalPath, entry.rec.Path, "provider 选择冲突，保留关联字段"))
 			continue
 		}
-		p.detachField(entry.input, entry.rec)
+		if slices.Equal(entry.rec.Path, discoveryFlag) {
+			if p.opts.discoveryPeer == nil && p.detachField(entry.input, entry.rec) && !entry.rec.Before.Present {
+				f := p.next.find(entry.input.file.LogicalPath)
+				entry.input.remove.Features = f.FeatureTable
+				f.FeatureTable = nil
+			}
+		} else {
+			p.detachField(entry.input, entry.rec)
+		}
 	}
 	p.next.Attached = len(p.Conflicts) != 0
 	if _, exists, _ := p.main.doc.lookup(managedProviderTable); exists {
@@ -163,7 +174,7 @@ func (p *ConfigPlan) planDetach() {
 }
 
 func (p *ConfigPlan) detachField(input *configInput, rec ConfigFieldRecord) bool {
-	current, err := input.doc.stringField(rec.Path)
+	current, err := input.doc.field(rec.Path)
 	p.observe(input, rec.Path, current, nil)
 	value := current.saved(rec.Path, false)
 	switch {
@@ -218,7 +229,7 @@ func isConfigSelection(path []string) bool {
 }
 
 func checkRecordedField(path []string) error {
-	if slices.Equal(path, subscriptionAddress) || isConfigSelection(path) {
+	if slices.Equal(path, subscriptionAddress) || slices.Equal(path, discoveryFlag) || isConfigSelection(path) {
 		return nil
 	}
 	if len(path) == 3 && (slices.Equal(path[:2], managedProviderTable) || path[0] == "model_providers" && path[1] == "sinuo1") &&
@@ -226,4 +237,39 @@ func checkRecordedField(path []string) error {
 		return nil
 	}
 	return errors.New("私有记录包含未知的配置字段")
+}
+
+// 顶层功能键由最后一个使用同一配置文件的主端口接入负责恢复。
+func (s *state) discoveryPeer(owner *ConfigBaseline) *ConfigBaselineFile {
+	if owner == nil || owner.DiscoveryFile == "" {
+		return nil
+	}
+	source := owner.find(owner.DiscoveryFile)
+	if source == nil {
+		return nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Baselines)) {
+		b := s.Baselines[key]
+		if b == nil || !b.Attached || b.Profile == owner.Profile || b.Home != owner.Home || b.DiscoveryFile != owner.DiscoveryFile {
+			continue
+		}
+		if f := b.find(owner.DiscoveryFile); f != nil && f.Path == source.Path && f.Identity == source.Identity {
+			return f
+		}
+	}
+	return nil
+}
+func (s *state) transferDiscovery(owner *ConfigBaseline) {
+	peer := s.discoveryPeer(owner)
+	if peer == nil {
+		return
+	}
+	source := owner.find(owner.DiscoveryFile)
+	isFlag := func(f ConfigFieldRecord) bool { return slices.Equal(f.Path, discoveryFlag) }
+	if i := slices.IndexFunc(source.Fields, isFlag); i >= 0 && !slices.ContainsFunc(peer.Fields, isFlag) {
+		peer.Fields = append(peer.Fields, source.Fields[i])
+		peer.FeatureTable = source.FeatureTable
+		source.Fields = slices.Delete(source.Fields, i, i+1)
+		source.FeatureTable = nil
+	}
 }

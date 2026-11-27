@@ -26,7 +26,8 @@ type BatchInfo struct {
 type progress struct {
 	BatchInfo
 	// 清单按确定顺序执行。游标只指向已落盘意图，文件还须查其专属写入凭证。
-	SnapshotVersion   int `json:",omitempty"`
+	SnapshotVersion   int  `json:",omitempty"`
+	SnapshotLogLimit  *int `json:",omitempty"`
 	LastLog           int
 	LastDB            int
 	CommittedDB       int
@@ -550,6 +551,7 @@ func (m *Manager) openOwnedBatch(id string, linked bool) (*batch, error) {
 		return nil, err
 	}
 	if b.step.LastDB < -1 || b.step.LastDB >= len(b.plan.Stores) || b.step.LastLog < -1 || b.step.LastLog >= len(b.plan.Logs) ||
+		b.step.SnapshotLogLimit != nil && (*b.step.SnapshotLogLimit < 0 || *b.step.SnapshotLogLimit >= len(b.plan.Logs)) ||
 		b.step.CommittedDB < -1 || b.step.CommittedDB > b.step.LastDB {
 		return nil, errors.New("批次清单游标无效")
 	}
@@ -565,6 +567,11 @@ func (m *Manager) openOwnedBatch(id string, linked bool) (*batch, error) {
 		}
 		use := &b.plan.Stores[proof.StoreIndex].Store.Uses[proof.UseIndex]
 		use.configFingerprint, use.profileOverride = proof.ConfigHash, proof.Profile
+	}
+	for _, l := range b.plan.Logs {
+		if l.HeadGrowth < 0 || l.HeadGrowth > maxRolloutHead || l.HeadGrowth > 0 && (l.HeadSize < 0 || l.HeadSize > maxRolloutHead-l.HeadGrowth) {
+			return nil, errors.New("批次记录的首行增量无效")
+		}
 	}
 	for _, ref := range b.plan.Refs {
 		if ref.Index < 0 || ref.Index >= len(b.plan.Logs) {

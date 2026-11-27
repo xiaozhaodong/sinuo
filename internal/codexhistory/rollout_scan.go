@@ -16,7 +16,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Offset 是本行修改前的绝对字节位置；同一行的长度变化由末尾的 ASCII 空格抵消。
+// Offset 是本行修改前的绝对字节位置；后续记录靠行末空格保持等长，首行可增长。
 type bytePatch struct {
 	Offset        int64
 	Before, After []byte
@@ -100,8 +100,12 @@ func recordPatches(line []byte, offset int64, field gjson.Result, insertion int,
 		}
 	}
 	delta := len(next) - len(old)
-	if delta > 0 && len(line[:end])-len(bytes.TrimRight(line[:end], " ")) < delta {
-		return nil, errNoPadding
+	if delta > 0 {
+		padding := end - len(bytes.TrimRight(line[:end], " "))
+		if offset != 0 && delta > padding {
+			return nil, errNoPadding
+		}
+		delta = min(delta, padding)
 	}
 	p := []bytePatch{{offset + int64(at), old, next}}
 	if delta > 0 {
@@ -171,6 +175,12 @@ func inspectFixed(ctx context.Context, home, id, indexed, target string) (Rollou
 				return err
 			}
 		}
+		for _, p := range r.Patches {
+			r.HeadGrowth += len(p.After) - len(p.Before)
+		}
+		if len(head)+r.HeadGrowth > maxRolloutHead {
+			return errors.New("改写后的首行超过读取上限")
+		}
 		r.HeadSize = len(head)
 		r.PlainSize = int64(len(head))
 		for {
@@ -236,15 +246,10 @@ func inspectFixed(ctx context.Context, home, id, indexed, target string) (Rollou
 	return r, nil
 }
 
-func patchStream(src io.Reader, dst io.Writer, changes []bytePatch, reverse bool) error {
-	var at, delta int64
+func patchStream(src io.Reader, dst io.Writer, changes []bytePatch) error {
+	var at int64
 	for _, p := range changes {
 		pos, old, next := p.Offset, p.Before, p.After
-		if reverse {
-			pos += delta
-			old, next = next, old
-		}
-		delta += int64(len(p.After) - len(p.Before))
 		if pos < at {
 			return errors.New("日志变更偏移无效")
 		}
@@ -256,7 +261,7 @@ func patchStream(src io.Reader, dst io.Writer, changes []bytePatch, reverse bool
 			return err
 		}
 		if !bytes.Equal(got, old) {
-			return errors.New("会话元数据已变化")
+			return fmt.Errorf("会话元数据已变化：%w", errRolloutChanged)
 		}
 		if _, err := dst.Write(next); err != nil {
 			return err

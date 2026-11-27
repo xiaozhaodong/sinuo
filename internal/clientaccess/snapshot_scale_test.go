@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"sinuo/internal/codexhistory"
 )
 
@@ -24,7 +26,7 @@ func TestSwitchScaleCopy(t *testing.T) {
 	}
 	home := filepath.Join(dir, "home")
 	canonical, err := filepath.EvalSymlinks(home)
-	if err != nil || canonical != home || filepath.Dir(dir) != "/private/tmp" || !strings.HasPrefix(filepath.Base(dir), "sinuo-sync-bench-") {
+	if err != nil || canonical != home || filepath.Dir(dir) != "/private/tmp" || !(strings.HasPrefix(filepath.Base(dir), "sinuo-sync-bench-") || strings.HasPrefix(filepath.Base(dir), "sinuo-sync-round3-")) {
 		t.Fatal("需要独立的本机临时副本")
 	}
 	t.Setenv("CODEX_SQLITE_HOME", home)
@@ -38,18 +40,15 @@ func TestSwitchScaleCopy(t *testing.T) {
 	m := NewManager(t.Context(), filepath.Join(root, "access"), ep, history, nil)
 	defer m.Close()
 	cfg := filepath.Join(home, "config.toml")
-	before, err := os.ReadFile(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := "attach-main"
 	call := func(action, token string) Result {
 		start := time.Now()
-		r, err := m.Do(t.Context(), Input{Action: action, Token: token, Operation: "disable"})
+		r, err := m.Do(t.Context(), Input{Action: action, Token: token, Operation: op})
 		if err != nil || len(r.Issues) > 0 || r.Running != "" || r.State == "failed" || r.State == "interrupted" {
 			t.Fatalf("%s %v %v %s %s", action, err, r.Issues, r.Running, r.Message)
 		}
 		if r.History != nil {
-			t.Logf("%s %s state=%s case=%s threads=%d logs=%+v timings=%v", action, time.Since(start), r.State, r.History.RestoreCase, r.History.Unique, r.History.Logs, r.History.Timings)
+			t.Logf("%s %s %s state=%s case=%s threads=%d logs=%+v timings=%v", op, action, time.Since(start), r.State, r.History.RestoreCase, r.History.Unique, r.History.Logs, r.History.Timings)
 		}
 		if action != "preview" && time.Since(start) > 3*time.Minute {
 			t.Fatalf("%s 超过三分钟", action)
@@ -79,6 +78,22 @@ func TestSwitchScaleCopy(t *testing.T) {
 	profile, err := history.ResolveLinkedConfig("")
 	if err != nil || profile.Target != "sinuo" {
 		t.Fatal("配置生效值", err)
+	}
+	if ep.current.Enabled {
+		t.Fatal("主端口接入后订阅仍在监听")
+	}
+	before, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op = "attach-subscription"
+	p = call("preview", "")
+	if p.History.ExcludedIDs != 0 {
+		t.Fatal("切回存在阻止项", p.History.ExcludedIDs)
+	}
+	r = call("execute", p.Token)
+	if r.State != "complete" || r.CurrentProvider != "openai" || !ep.current.Enabled {
+		t.Fatal("切回订阅未生效")
 	}
 	restored := call("restoreCompleted", r.BatchID)
 	if restored.State != "rolledBack" || restored.History.RestoreCase != "A" {
@@ -132,6 +147,62 @@ func TestSwitchScaleCopy(t *testing.T) {
 	if _, err = file.ReadAt(tail, st.Size()-int64(len(tail))); err != nil || string(tail) != marker {
 		t.Fatal("情况 B 丢失追加事件", err)
 	}
+	verifyScaleRestoreWidths(t, r.History.BackupDir, home, merged.History.Files)
+}
+
+func verifyScaleRestoreWidths(t *testing.T, backup, home string, want int) {
+	t.Helper()
+	list, err := os.Open(filepath.Join(backup, "changes.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer list.Close()
+	dec := json.NewDecoder(bufio.NewReader(list))
+	count, wider := 0, 0
+	for {
+		var c struct {
+			Path          string
+			Before, After []byte
+		}
+		if err := dec.Decode(&c); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(c.Path, home+string(os.PathSeparator)) {
+			t.Fatal("日志不在副本内")
+		}
+		f, err := os.Open(c.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reader io.Reader = f
+		var z *zstd.Decoder
+		if strings.HasSuffix(c.Path, ".zst") {
+			z, err = zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+			if err != nil {
+				f.Close()
+				t.Fatal(err)
+			}
+			reader = z
+		}
+		head, err := bufio.NewReader(reader).ReadBytes('\n')
+		if z != nil {
+			z.Close()
+		}
+		f.Close()
+		if err != nil || len(head) != len(c.After) || !bytes.Equal(bytes.TrimSpace(head), bytes.TrimSpace(c.Before)) {
+			t.Fatal("情况 B 未恢复原元数据或未保持切换后宽度", count, err)
+		}
+		count++
+		if len(head) > len(c.Before) {
+			wider++
+		}
+	}
+	if count != want {
+		t.Fatal("还原报告的文件数与实测不符", count, want)
+	}
+	t.Logf("情况 B 核对通过：%d 个首行均还原原元数据，%d 个保留增长后的宽度，追加事件完整", count, wider)
 }
 
 // 独立验收在计时之外进行。逐字节比较克隆与当前日志，并双向比较 SQLite 业务表。

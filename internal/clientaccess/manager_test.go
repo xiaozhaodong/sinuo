@@ -263,12 +263,16 @@ func TestManagerCompensatesStartStopAndHistoryFailures(t *testing.T) {
 	}{
 		{"启动失败时历史和文件零写入", "enable", "local", false, true, false,
 			[]string{"start:local", "restore-listener:local"}},
+		{"切回订阅时启动失败", "attach-subscription", "local", false, true, false,
+			[]string{"start:local", "restore-listener:local"}},
+		{"接入主端口时停止失败", "attach-main", "openai", true, true, false,
+			[]string{"stop:openai", "restore-listener:openai"}},
 		{"迁移失败后只撤回本批历史和新监听", "enable", "local", false, false, false,
 			[]string{"start:local", "migrate:local", "restore-history:local", "restore-listener:local", "finalize:local"}},
 		{"配置提交失败时撤回历史并保留原监听", "disable", "openai", true, false, true,
-			[]string{"migrate:openai", "restore-history:openai", "finalize:openai"}},
-		{"停止失败先恢复监听再恢复配置和历史", "disable", "openai", true, true, false,
-			[]string{"migrate:openai", "stop:sinuo", "restore-listener:sinuo", "restore-history:openai", "finalize:openai"}},
+			[]string{"stop:openai", "migrate:openai", "restore-listener:openai", "restore-history:openai", "finalize:openai"}},
+		{"停止失败时历史和文件零写入", "disable", "openai", true, true, false,
+			[]string{"stop:openai", "restore-listener:openai"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -423,7 +427,7 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	if !injected || result.State != "interrupted" || result.Pending == nil || f.currentProvider() != "sinuo" {
 		t.Fatalf("没有构造配置已写、完成标志未写的批次：%+v", result)
 	}
-	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo")
+	assertAccessEvents(t, f, "stop:openai", "migrate:openai")
 	journalPath := filepath.Join(f.private, "access.json")
 	rawJournal := configContents(t, journalPath)
 	if strings.Contains(rawJournal, fixtureMainBearer) || !strings.Contains(rawJournal, fixtureSubscriptionURL) {
@@ -440,7 +444,7 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	if configContents(t, f.file) != config || configContents(t, journalPath) != rawJournal {
 		t.Fatal("重启对账产生写入")
 	}
-	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo")
+	assertAccessEvents(t, f, "stop:openai", "migrate:openai")
 
 	configFixture(t, f.file, strings.Replace(config, `"sinuo" # 合成选择`, `"another" # 合成选择`, 1))
 	in := Input{Action: "continue", Token: status.Pending.ID}
@@ -455,7 +459,7 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	if !strings.Contains(configContents(t, f.file), "# 用户追加注释") {
 		t.Fatal("确认完成覆盖了无关配置")
 	}
-	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo", "finalize:sinuo")
+	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuo")
 }
 
 func TestManagerRestartDoesNotRunDeferredBatch(t *testing.T) {
@@ -586,26 +590,20 @@ func TestManagerRestoresConfigAndSQLiteInSameFailedBatch(t *testing.T) {
 	t.Cleanup(m.Close)
 	original := configContents(t, f.file)
 	basePersist := m.persist
-	seenBothWrites := false
 	m.persist = func(dir, name string, value any) error {
-		s := value.(*state)
-		if !seenBothWrites && s.Active != nil && s.Active.ListenerAttempt && len(s.Active.Files) > 0 {
-			assertRow("sinuo")
-			if f.currentProvider() != "sinuo" || configContents(t, rollout) != strings.Replace(strings.Replace(originalLog, "openai", "sinuo", 1), "}}\n", "}} \n", 1) {
-				t.Fatal("停止监听前 SQLite、rollout 或配置未写入后态")
-			}
-			seenBothWrites = true
+		if active := value.(*state).Active; active != nil && (active.HistoryAttempt || len(active.Files) > 0) {
+			t.Fatal("监听失败时已开始写配置或会话")
 		}
 		return basePersist(dir, name, value)
 	}
 	p := accessPreview(t, m, "disable")
 	result := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
-	if !seenBothWrites || result.State != "failed" || result.Pending != nil || !result.Listener.Enabled {
+	if result.State != "failed" || result.Pending != nil || !result.Listener.Enabled {
 		t.Fatalf("停用失败未补偿本批写入：%+v", result)
 	}
 	if configContents(t, f.file) != original || configContents(t, rollout) != originalLog {
 		t.Fatal("补偿后配置或日志未恢复")
 	}
 	assertRow("openai")
-	assertAccessEvents(t, f, "stop:sinuo", "restore-listener:sinuo")
+	assertAccessEvents(t, f, "stop:openai", "restore-listener:openai")
 }

@@ -144,9 +144,9 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 			started++
 			return
 		}
-		assertProvider("sinuo")
-		assertThread("S", "sinuo", 1)
-		assertThread("K", "sinuo", 0)
+		assertProvider("openai")
+		assertThread("S", "openai", 1)
+		assertThread("K", "openai", 0)
 		stopped++
 	}
 	manager := NewManager(ctx, filepath.Join(appHome, "private-operation"), endpoint, history, nil)
@@ -169,8 +169,8 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 				assertProvider("openai")
 				assertThread("S", "sinuo", 1)
 				assertThread("K", "sinuo", 0)
-				if started != 1 || stopped != 0 {
-					t.Fatal("停订仍应保留监听，直至配置写入并回读")
+				if started != 1 || stopped != 1 {
+					t.Fatal("停订必须先关闭监听")
 				}
 			}
 			byBatch[txn.ID] = txn.Operation
@@ -270,8 +270,12 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 				t.Fatal(restored.State, restored.Message)
 			}
 			got := configContents(t, path)
-			if !used && got != raw || used && (!strings.HasSuffix(got, edit) || strings.Contains(got, "[model_providers.sinuo]") || !strings.Contains(got, urlLine)) {
-				t.Fatal("配置原文或用户编辑未恢复")
+			expected := raw
+			if used {
+				expected += edit
+			}
+			if got != expected {
+				t.Fatalf("配置撤回没有逐字节保留原文和用户编辑：%q，预期 %q", got, expected)
 			}
 			st, err := m.read()
 			if err != nil || len(st.Baselines) != 0 || st.SinceKey != "" || !st.Since.IsZero() || !ep.current.Enabled {
@@ -291,5 +295,33 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 				t.Fatal("清理后仍可还原", err)
 			}
 		})
+	}
+}
+
+func TestDiscoveryRestoredByLastAttachedProfile(t *testing.T) {
+	home, private := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_SQLITE_HOME", "")
+	main := filepath.Join(home, "config.toml")
+	configFixture(t, main, "[profiles.a]\nmodel_provider='local'\n[features]\napi_key_model_discovery = false # 原始值\n")
+	configFixture(t, filepath.Join(home, "b.config.toml"), "model_provider='local'\n")
+	h := codexhistory.NewWithProcessChecks(home, filepath.Join(private, "history"),
+		func(ctx context.Context, _ string, _ []codexhistory.Store) ([]codexhistory.StoreUse, error) {
+			return nil, ctx.Err()
+		},
+		func(ctx context.Context, _ []codexhistory.Store) error { return ctx.Err() })
+	e := &historyIntegrationEndpoint{current: Listener{Settings: Settings{Mode: "subscription", ListenHost: "127.0.0.1", ListenPort: 28088, WSCompression: "auto"}, State: "stopped", Initialized: true, Revision: 1}, check: func(Settings) {}}
+	m := NewManager(t.Context(), filepath.Join(private, "access"), e, h, nil)
+	defer m.Close()
+	for _, step := range []struct{ op, profile, literal string }{
+		{"attach-main", "a", "true"}, {"attach-main", "b", "true"}, {"detach", "a", "true"}, {"detach", "b", "false"},
+	} {
+		p := invokeAccess(t, m, Input{Action: "preview", Operation: step.op, Profile: step.profile})
+		if len(p.Issues) != 0 {
+			t.Fatal(step, p.Issues)
+		}
+		r := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
+		if r.State != "complete" || !strings.Contains(configContents(t, main), "api_key_model_discovery = "+step.literal+" # 原始值\n") {
+			t.Fatal("共用功能字段的原值没有随最后一个接入恢复", step, r.State, r.Message)
+		}
 	}
 }

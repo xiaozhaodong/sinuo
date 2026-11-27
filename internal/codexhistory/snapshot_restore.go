@@ -26,6 +26,21 @@ type restoreWork struct {
 	Rows   map[int]map[string]string
 }
 
+// 情况 B 保留切换后的首行宽度，避免再次移动其后新建的分页位置。
+func paddedRestoreHead(before []byte, growth int) []byte {
+	if growth == 0 {
+		return before
+	}
+	body := bytes.TrimSuffix(before, []byte("\r\n"))
+	if len(body) == len(before) {
+		body = bytes.TrimSuffix(before, []byte("\n"))
+	}
+	out := make([]byte, 0, len(before)+growth)
+	out = append(out, body...)
+	out = append(out, bytes.Repeat([]byte(" "), growth)...)
+	return append(out, before[len(body):]...)
+}
+
 func currentLog(l Rollout) (Rollout, error) {
 	path := strings.TrimSuffix(l.Path, ".zst")
 	disk, meta, err := locateRolloutRef(l.Home, path)
@@ -157,6 +172,7 @@ func restorePreview(ctx context.Context, b *batch) (restoreWork, error) {
 
 type restoreSnapshot struct {
 	Files      []Rollout
+	LogLimit   *int `json:",omitempty"`
 	Stores     []Store
 	PostFiles  []string
 	PostStores map[int]string
@@ -211,6 +227,9 @@ func restoreStamps(s restoreSnapshot) ([]string, map[int]string, error) {
 	return files, stores, nil
 }
 func rollbackRestore(ctx context.Context, dir string, s restoreSnapshot) error {
+	if s.LogLimit != nil && (*s.LogLimit < 0 || *s.LogLimit >= len(s.Files)) {
+		return errors.New("还原快照的日志游标无效")
+	}
 	for i, db := range s.Stores {
 		if _, selected := s.PostStores[i]; !selected {
 			continue
@@ -221,6 +240,9 @@ func rollbackRestore(ctx context.Context, dir string, s restoreSnapshot) error {
 		}
 	}
 	for i, l := range s.Files {
+		if s.LogLimit != nil && i >= *s.LogLimit {
+			break
+		}
 		path, err := safeLog(l)
 		if err != nil {
 			return err
@@ -351,17 +373,27 @@ func (m *Manager) restoreCompleted(ctx context.Context, b *batch, execute bool, 
 				if err == nil {
 					want, err = patchedHead(original, l)
 				}
-				length = l.PlainSize
+				length = l.PlainSize + int64(l.HeadGrowth)
 			} else {
 				old := b.plan.Logs[x.Index]
-				l.Patches = headPatches(old)
-				want, err = readHead(ctx, snapshotPath(b.dir, x.Index), old.Format == "jsonl.zst")
+				var before, after []byte
+				before, err = readHead(ctx, snapshotPath(b.dir, x.Index), old.Format == "jsonl.zst")
+				if err == nil {
+					after, err = patchedHead(before, old)
+					want = paddedRestoreHead(before, old.HeadGrowth)
+					l.Patches = []bytePatch{{0, after, want}}
+					l.HeadGrowth = 0
+				}
 			}
 			if err == nil {
-				err = rewriteFixed(ctx, l, !x.New, want, length, l.Mtime)
+				err = rewriteRollout(ctx, l, want, length, l.Mtime)
 			}
 		}
 		if err != nil {
+			if errors.Is(err, errRolloutChanged) {
+				snapshot.LogLimit = &i
+				err = errors.Join(err, saveJSON(filepath.Join(dir, "restore.json"), snapshot))
+			}
 			break
 		}
 		m.setProgress("改日志", i+1, len(w.Files))
@@ -380,7 +412,11 @@ func (m *Manager) restoreCompleted(ctx context.Context, b *batch, execute bool, 
 				expected, err = patchedHead(expected, l)
 			}
 		} else {
-			expected, err = readHead(ctx, snapshotPath(b.dir, x.Index), b.plan.Logs[x.Index].Format == "jsonl.zst")
+			old := b.plan.Logs[x.Index]
+			expected, err = readHead(ctx, snapshotPath(b.dir, x.Index), old.Format == "jsonl.zst")
+			if err == nil && r.RestoreCase == "B" {
+				expected = paddedRestoreHead(expected, old.HeadGrowth)
+			}
 		}
 		if err != nil {
 			break

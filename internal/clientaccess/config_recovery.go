@@ -70,11 +70,11 @@ func recoverConfig(ctx context.Context, records []ConfigFileRecord, opts ConfigA
 		plan := planConfigUndo(input, record, inMemory[record.LogicalPath], selectionConflict, subscriptionConflict)
 		selectionConflict = selectionConflict || plan.selectionConflict
 		result.Conflicts = append(result.Conflicts, plan.conflicts...)
-		cleanTable := record.CreatedTable && !selectionConflict
-		if len(plan.edits) == 0 && !cleanTable {
+		tables := record.removableTables(selectionConflict)
+		if len(plan.edits) == 0 && tables == (configTables{}) {
 			continue
 		}
-		next, err := input.doc.patch(plan.edits, false, cleanTable)
+		next, err := input.doc.patch(plan.edits, false, tables)
 		if err != nil {
 			result.Conflicts = append(result.Conflicts, configConflict(record.LogicalPath, nil, err.Error()))
 			selectionConflict = selectionConflict || hasRecordedSelection(record)
@@ -228,8 +228,8 @@ func planConfigUndo(input *configInput, record ConfigFileRecord, inMemory map[st
 			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "关联订阅地址无法恢复"))
 		case addressConflict && isConfigProviderAddress(edit.path):
 			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "同组地址或认证冲突"))
-		case plan.selectionConflict && slices.Equal(edit.path, subscriptionAddress):
-			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "provider 选择冲突，保留关联地址"))
+		case plan.selectionConflict && (slices.Equal(edit.path, subscriptionAddress) || slices.Equal(edit.path, discoveryFlag)):
+			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "provider 选择冲突，保留关联字段"))
 		case plan.selectionConflict && record.CreatedTable && len(edit.path) == 3 && slices.Equal(edit.path[:2], managedProviderTable):
 			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "provider 选择冲突，保留关联表"))
 		default:

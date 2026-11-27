@@ -29,7 +29,7 @@ type ConfigOptions struct {
 	VerifySubscriptionURL                                 func(string) bool `json:"-"`
 	AllowURLReplacement, AdoptExisting                    bool
 	Baseline, SharedBaseline                              *ConfigBaseline `json:"-"`
-	sharedURLPeer                                         *ConfigBaselineFile
+	sharedURLPeer, discoveryPeer                          *ConfigBaselineFile
 }
 
 func (o ConfigOptions) String() string {
@@ -75,7 +75,10 @@ func (p ConfigPlan) String() string {
 
 func (p ConfigPlan) GoString() string { return p.String() }
 
+var discoveryFlag = []string{"features", "api_key_model_discovery"}
+
 type configInput struct {
+	remove      configTables
 	file        configFile
 	doc         *configDoc
 	guards      map[string]string
@@ -115,8 +118,11 @@ func PlanConfig(opts ConfigOptions) (*ConfigPlan, error) {
 		if len(input.edits) == 0 {
 			continue
 		}
-		if _, err := input.doc.patch(input.edits, input.createTable, false); err != nil {
+		patched, err := input.doc.patch(input.edits, input.createTable, input.remove)
+		if err != nil {
 			p.block(input, nil, err)
+		} else if patched.created.Features != nil {
+			p.next.file(input.file).FeatureTable = patched.created.Features
 		}
 	}
 	p.Fingerprint = p.fingerprint()
@@ -221,6 +227,23 @@ func (p *ConfigPlan) planSwitch() {
 		return
 	}
 	p.planProvider()
+	if p.TargetProvider == "sinuo" {
+		input := p.main
+		if p.selects != p.main {
+			if _, exists, err := p.selects.doc.lookup(discoveryFlag); err != nil || exists {
+				input = p.selects
+			}
+		}
+		before := p.field(input, discoveryFlag)
+		if _, ok := before.value.(bool); before.present && !ok {
+			p.block(input, discoveryFlag, errors.New("字段应为布尔值"))
+		} else if p.next.file(input.file) == nil {
+			p.block(input, discoveryFlag, errors.New("配置文件身份已变化"))
+		} else {
+			p.next.DiscoveryFile = input.file.LogicalPath
+			p.change(input, discoveryFlag, before, configScalar(true), false)
+		}
+	}
 	if p.opts.Action == ConfigMaintain {
 		return
 	}
@@ -342,7 +365,7 @@ func (p *ConfigPlan) publicTOML() (map[string]string, error) {
 		if len(in.edits) == 0 {
 			continue
 		}
-		next, err := in.doc.patch(in.edits, in.createTable, false)
+		next, err := in.doc.patch(in.edits, in.createTable, in.remove)
 		if err != nil {
 			return nil, err
 		}
@@ -389,6 +412,16 @@ func (p *ConfigPlan) publicTOML() (map[string]string, error) {
 					if err := write(configFieldPath(managedProviderTable, key)); err != nil {
 						return nil, err
 					}
+				}
+			}
+		}
+		if (p.TargetProvider == "sinuo" && p.next.DiscoveryFile == in.file.LogicalPath) || slices.ContainsFunc(in.edits, func(e configEdit) bool { return slices.Equal(e.path, discoveryFlag) }) {
+			if v, err := next.field(discoveryFlag); err != nil {
+				return nil, err
+			} else if v.present {
+				lines = append(lines, "", "[features]")
+				if err := write(discoveryFlag); err != nil {
+					return nil, err
 				}
 			}
 		}

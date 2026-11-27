@@ -90,7 +90,7 @@ func TestLinkedBatchOwnershipRecoveryAndPagination(t *testing.T) {
 				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('movable','openai',?)", movablePath)
 			}
 			if tc.blocked {
-				blocked := f.log(t, "blocked", "x", true)
+				blocked := f.log(t, "other-id", "x", true)
 				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path,archived) VALUES('blocked','openai',?,1)", blocked)
 			}
 			p, err := f.PreviewLinked(ctx, "", "sinuo", nil)

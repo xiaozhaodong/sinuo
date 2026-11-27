@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -28,7 +29,18 @@ type configTable struct {
 	end    int
 }
 
+type tableSpacing struct {
+	Before int `json:"before,omitempty"`
+	After  int `json:"after,omitempty"`
+}
+
+type configTables struct {
+	Provider *tableSpacing `json:"provider,omitempty"`
+	Features *tableSpacing `json:"features,omitempty"`
+}
+
 type configDoc struct {
+	created          configTables
 	raw              []byte
 	values           map[string]any
 	fields           map[string]configLocation
@@ -228,9 +240,10 @@ type configEdit struct {
 	after configValue
 }
 
-func (d *configDoc) patch(edits []configEdit, createTable, cleanTable bool) (*configDoc, error) {
+func (d *configDoc) patch(edits []configEdit, createTable bool, remove configTables) (*configDoc, error) {
 	var patches []configPatch
-	var tableLines []string
+	var tableLines, featureLines []string
+	var created configTables
 	insertions := make(map[int][]string)
 	for _, edit := range edits {
 		location, exists := d.fields[configKey(edit.path)]
@@ -271,23 +284,33 @@ func (d *configDoc) patch(edits []configEdit, createTable, cleanTable bool) (*co
 			tableLines = append(tableLines, line)
 			continue
 		}
+		if slices.Equal(edit.path, discoveryFlag) && d.tables["features"].header.end == 0 {
+			featureLines = append(featureLines, line)
+			continue
+		}
 		table, canInsert := d.tables[configKey(parent)]
 		if !canInsert {
 			return nil, errConfigLayout
 		}
 		insertions[table.header.end] = append(insertions[table.header.end], line)
 	}
-	if len(tableLines) != 0 {
-		at := d.providerEnd
-		if at == 0 {
-			at = len(d.raw)
+	appendTable := func(name string, at int, lines []string) *tableSpacing {
+		if len(lines) == 0 {
+			return nil
 		}
-		insertions[at] = append(insertions[at], configTableGap(d.raw[:at], d.newline)+"[model_providers.sinuo]"+d.newline)
-		insertions[at] = append(insertions[at], tableLines...)
-		if at < len(d.raw) && d.raw[at] != '\n' && d.raw[at] != '\r' {
+		prefix, space := d.tableGap(at, len(insertions[at]) != 0)
+		if created.Provider == nil && len(insertions[at]) > 0 && at > 0 && d.raw[at-1] != '\n' {
+			space.Before++ // 同一位置新增的顶层键也借用了原文件末尾的换行。
+		}
+		insertions[at] = append(insertions[at], prefix+"["+name+"]"+d.newline)
+		insertions[at] = append(insertions[at], lines...)
+		if space.After != 0 {
 			insertions[at] = append(insertions[at], d.newline)
 		}
+		return space
 	}
+	created.Provider = appendTable("model_providers.sinuo", d.providerInsertAt(), tableLines)
+	created.Features = appendTable("features", len(d.raw), featureLines)
 	for offset, lines := range insertions {
 		var prefix string
 		if offset != 0 && d.raw[offset-1] != '\n' {
@@ -303,12 +326,14 @@ func (d *configDoc) patch(edits []configEdit, createTable, cleanTable bool) (*co
 	if err != nil {
 		return nil, err
 	}
-	if cleanTable {
-		next, err = next.cleanEmptyProviderTable()
-		if err != nil {
-			return nil, err
-		}
+	next, err = next.cleanTable([]string{"features"}, remove.Features)
+	if err == nil {
+		next, err = next.cleanTable(managedProviderTable, remove.Provider)
 	}
+	if err != nil {
+		return nil, err
+	}
+	next.created = created
 	for _, edit := range edits {
 		value, exists, err := next.lookup(edit.path)
 		if err != nil || exists != edit.after.present || exists && !reflect.DeepEqual(value, edit.after.value) {
@@ -326,22 +351,64 @@ func (d *configDoc) deleteAssignment(location configLocation) configSpan {
 	return configSpan{d.lineStart(location.assignment.start), end}
 }
 
-func (d *configDoc) cleanEmptyProviderTable() (*configDoc, error) {
-	value, found, err := d.lookup(managedProviderTable)
+// 只回收本次插表时记录的分隔符。用户已有的空行、注释和新增的表字段保留。
+func (d *configDoc) cleanTable(path []string, space *tableSpacing) (*configDoc, error) {
+	if space == nil {
+		return d, nil
+	}
+	value, found, err := d.lookup(path)
 	if err != nil || !found {
 		return d, err
 	}
-	table, ok := d.tables[configKey(managedProviderTable)]
+	table, ok := d.tables[configKey(path)]
 	values, isTable := value.(map[string]any)
-	if !ok || !isTable || len(values) != 0 || bytes.Contains(d.raw[table.header.start:table.end], []byte("#")) {
+	if !ok || !isTable || len(values) > 0 || strings.TrimSpace(string(d.raw[table.header.start:table.header.end])) != "["+strings.Join(path, ".")+"]" {
 		return d, nil
 	}
-	// 删除独占的空表头。表外的换行、注释和其他空白从不清理。
-	raw, err := applyConfigPatches(d.raw, []configPatch{{table.header, ""}})
+	span := table.header
+	for range min(space.Before, 2) {
+		prefix := d.raw[:span.start]
+		if !bytes.HasSuffix(prefix, []byte(d.newline)) {
+			break
+		}
+		before := span.start - len(d.newline)
+		if before > 0 && d.raw[before-1] != '\n' && (space.Before < 2 || span.end < len(d.raw)) {
+			break // 用户移除了空行时保留相邻配置之间的换行。
+		}
+		span.start = before
+	}
+	for range min(space.After, 1) {
+		if bytes.HasPrefix(d.raw[span.end:], []byte(d.newline)) {
+			span.end += len(d.newline)
+		}
+	}
+	raw, err := applyConfigPatches(d.raw, []configPatch{{span, ""}})
 	if err != nil {
 		return nil, err
 	}
 	return parseConfigDoc(raw)
+}
+
+func (d *configDoc) providerInsertAt() int {
+	if d.providerEnd > 0 {
+		return d.providerEnd
+	}
+	return len(d.raw)
+}
+
+func (d *configDoc) tableGap(at int, followsInsertion bool) (string, *tableSpacing) {
+	prefix := configTableGap(d.raw[:at], d.newline)
+	if followsInsertion {
+		prefix = d.newline
+	}
+	space := &tableSpacing{Before: len(prefix) / len(d.newline)}
+	if !followsInsertion && at > 0 && d.raw[at-1] != '\n' {
+		space.Before++
+	}
+	if at < len(d.raw) && d.raw[at] != '\n' && d.raw[at] != '\r' {
+		space.After = 1
+	}
+	return prefix, space
 }
 
 func configTableGap(raw []byte, newline string) string {

@@ -7,16 +7,19 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"sinuo/config"
 	"sinuo/internal/clientaccess"
 	"sinuo/internal/codexhistory"
 	"sinuo/internal/proxy"
 	"sinuo/internal/service"
+	"sinuo/internal/store"
 )
 
 func newSubscriptionProxyTestApp(t *testing.T) *App {
@@ -287,6 +290,20 @@ func TestCodexClientAccessFirstSubscription(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "启用和解除", true: "端口占用补偿"}[busy], func(t *testing.T) {
 			app := newSubscriptionProxyTestApp(t)
+			main := httptest.NewServer(nil)
+			t.Cleanup(main.Close)
+			app.proxyServer = main.Config
+			app.config = &config.Config{}
+			app.config.Server.Port = main.Listener.Addr().(*net.TCPAddr).Port
+			app.config.AccountPool.Enabled = true
+			pool, _ := newAccountPoolAPITestApp(t)
+			app.accountPoolStore = pool.accountPoolStore
+			_, err := app.accountPoolStore.CreateAccount(t.Context(), &store.UpstreamAccountRecord{
+				ProviderType: "api_key", AccountName: "测试", CredentialRaw: "fixture", Enabled: true, State: "active", QuotaStatus: "ok",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			home := os.Getenv("CODEX_HOME")
 			path := filepath.Join(home, "config.toml")
 			const initial = "# 保留注释\nmodel_provider = 'local'\n"
@@ -346,6 +363,22 @@ func TestCodexClientAccessFirstSubscription(t *testing.T) {
 			journal, err := os.ReadFile(filepath.Join(codexhistory.PrivateRecordDir("client-access"), "access.json"))
 			if err != nil || strings.Contains(string(journal), r.AccessURL) {
 				t.Fatalf("私有记录不符合预期：%v", err)
+			}
+			for _, op := range []string{"attach-main", "attach-subscription"} {
+				p := do(clientaccess.Input{Action: "preview", Operation: op})
+				if len(p.Issues) != 0 {
+					t.Fatal(op, p.Issues)
+				}
+				done := do(clientaccess.Input{Action: "execute", Token: p.Token})
+				wantRunning := op == "attach-subscription"
+				address := net.JoinHostPort("127.0.0.1", fmt.Sprint(port))
+				c, dialErr := net.DialTimeout("tcp", address, time.Second)
+				if c != nil {
+					c.Close()
+				}
+				if done.State != "complete" || done.Listener.Enabled != wantRunning || (dialErr == nil) != wantRunning {
+					t.Fatal(op, done.State, done.Message, dialErr)
+				}
 			}
 			d := do(clientaccess.Input{Action: "preview", Operation: "detach"})
 			d = do(clientaccess.Input{Action: "execute", Token: d.Token})

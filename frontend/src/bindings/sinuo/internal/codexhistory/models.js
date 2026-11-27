@@ -42,6 +42,8 @@
 
 /**
  * @typedef {Object} LogSummary
+ * @property {number} grownFiles
+ * @property {number} growthBytes
  * @property {number} tailUpdates
  * @property {number} riskyRecords
  * @property {number} extra

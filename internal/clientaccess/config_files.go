@@ -27,8 +27,19 @@ type ConfigFileRecord struct {
 	BeforeHash     string              `json:"beforeHash"`
 	AfterHash      string              `json:"afterHash"`
 	Fields         []ConfigFieldRecord `json:"fields"`
+	Tables         configTables        `json:"tables,omitzero"`
 	CreatedTable   bool                `json:"createdTable,omitempty"`
 	Undo           bool                `json:"undo,omitempty"`
+}
+
+func (r ConfigFileRecord) removableTables(selectionConflict bool) configTables {
+	t := r.Tables
+	if selectionConflict {
+		t.Provider = nil
+	} else if t.Provider == nil && r.CreatedTable {
+		t.Provider = &tableSpacing{}
+	}
+	return t
 }
 
 type ConfigApplyOptions struct {
@@ -199,7 +210,7 @@ func (p *ConfigPlan) originalFields() map[string]map[string]configValue {
 }
 
 func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, input *configInput, expected []configFile, i int, result *ConfigResult) error {
-	next, err := input.doc.patch(input.edits, input.createTable, false)
+	next, err := input.doc.patch(input.edits, input.createTable, input.remove)
 	if err != nil {
 		return err
 	}
@@ -209,7 +220,7 @@ func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, in
 	}
 	record := ConfigFileRecord{
 		LogicalPath: input.file.LogicalPath, Path: input.file.Path, BeforeIdentity: input.file.Identity,
-		BeforeHash: input.file.Digest, AfterHash: configHash(next.raw), Fields: fields, CreatedTable: input.createTable,
+		BeforeHash: input.file.Digest, AfterHash: configHash(next.raw), Fields: fields, CreatedTable: input.createTable, Tables: next.created,
 	}
 	current, installed, err := writeConfigFile(ctx, opts, input.file, next.raw, false, &record, func() error {
 		if p.opts.Action == ConfigDetach && input == p.main && slices.ContainsFunc(fields, isSubscriptionAddress) {

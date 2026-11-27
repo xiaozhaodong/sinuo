@@ -153,7 +153,12 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	r.Token = ""
 	r.CanDefer = false
 	r.Running = ""
-	if (p.intent.Desired.Enabled || deferSwitch) && p.writesListener() {
+	if p.writesListener() {
+		if p.report.Target == "sinuo" {
+			if err := m.endpoint.MainReady(ctx); err != nil {
+				return m.failed(ctx, s, t, r, err)
+			}
+		}
 		if err := m.change(ctx, s, t, p); err != nil {
 			return m.failed(ctx, s, t, r, err)
 		}
@@ -217,19 +222,6 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	}
 	recordAccessStage(r.History, "写配置", configStart)
 	t.Next = result.Baseline
-	if !p.intent.Desired.Enabled && p.writesListener() {
-		if p.report.Target == "sinuo" {
-			if err := m.endpoint.MainReady(ctx); err != nil {
-				return m.failed(ctx, s, t, r, err)
-			}
-		}
-		if err := m.change(ctx, s, t, p); err != nil {
-			return m.failed(ctx, s, t, r, err)
-		}
-		if p.initialSecret != "" {
-			r.AccessURL = accessURL(p.intent.Desired, p.initialSecret)
-		}
-	}
 	l, err := m.endpoint.Snapshot(ctx)
 	if err != nil {
 		return m.failed(ctx, s, t, r, err)
@@ -366,6 +358,7 @@ func (m *Manager) finish(ctx context.Context, s *state, t *transaction) error {
 		next := t.Next.clone()
 		if t.Operation == "detach" && !next.Attached {
 			s.transferSharedURL(next)
+			s.transferDiscovery(next)
 		}
 		s.Baselines[t.BaselineKey] = next
 	}

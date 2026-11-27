@@ -137,7 +137,12 @@ func planRestoredConfigs(t *transaction, before accessSnapshot) ([]configImage, 
 		for _, c := range undo.conflicts {
 			conflicts = append(conflicts, c.Path+" · "+c.Field+" · "+c.Before)
 		}
-		doc, err := in.doc.patch(undo.edits, false, record.CreatedTable && !undo.selectionConflict)
+		tables := record.removableTables(undo.selectionConflict)
+		if record.CreatedTable && record.Tables.Provider == nil && !undo.selectionConflict {
+			// 旧批次只记是否建表。恢复它当时从原文插入的分隔符。
+			_, tables.Provider = old.tableGap(old.providerInsertAt(), false)
+		}
+		doc, err := in.doc.patch(undo.edits, false, tables)
 		if err != nil {
 			return nil, nil, false, err
 		}

@@ -40,6 +40,8 @@ type ExcludedRow struct {
 }
 
 type LogSummary struct {
+	GrownFiles   int            `json:"grownFiles"`
+	GrowthBytes  int64          `json:"growthBytes"`
 	TailUpdates  int            `json:"tailUpdates"`
 	RiskyRecords int            `json:"riskyRecords"`
 	Extra        int            `json:"extra"`

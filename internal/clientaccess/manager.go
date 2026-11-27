@@ -450,11 +450,9 @@ func (m *Manager) previewAction(ctx context.Context, s *state, in Input) (Result
 	case "enable", "attach-subscription":
 		p.report.Target = "openai"
 		p.intent.Desired.Enabled = true
-	case "disable":
+	case "attach-main", "disable":
 		p.report.Target = "sinuo"
 		p.intent.Desired.Enabled = false
-	case "attach-main":
-		p.report.Target = "sinuo"
 	case "detach", "maintain":
 		p.intent.Desired = l.Settings
 	default:
@@ -560,6 +558,7 @@ func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
 	case "detach":
 		opts.Action = ConfigDetach
 		opts.sharedURLPeer = s.sharedURLPeer(opts.Baseline)
+		opts.discoveryPeer = s.discoveryPeer(opts.Baseline)
 	case "maintain":
 		opts.Action = ConfigMaintain
 	}

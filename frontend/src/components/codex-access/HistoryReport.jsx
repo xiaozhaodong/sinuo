@@ -39,7 +39,7 @@ function Exclusions({ report }) {
   if (!report.excludedIds) return null;
   return <FormSection title="无法执行同步" description={`${report.excludedIds} 个唯一 ID`}>
     <FormBlock>
-      <p role="alert" className="text-danger">整批迁移 0 个。已有 provider 值时，目标名称的 JSON 字节数不超过原值即可避免行尾空间不足，例如 local → sinuo。</p>
+      <p role="alert" className="text-danger">整批迁移 0 个。请核对下方线程及其索引日志。</p>
       {[[report.activeExclusions, '活动'], [report.archivedExclusions, '归档']].map(([counts, label]) =>
         <p key={label} className="text-xs text-fg-muted">{label} · {counts?.ids || 0} 个 ID · {counts?.rows || 0} 行 · {counts?.files || 0} 个文件</p>
       )}
@@ -65,7 +65,10 @@ function LogResults({ report }) {
     {!!logs.extra && <FormRow label="同一会话的额外日志">{logs.extra} 个 · 无法改写 {logs.extraSkipped || 0} 个</FormRow>}
     {!!logs.tailUpdates && <FormRow label="后续 provider 记录">{logs.tailUpdates} 条等长改写</FormRow>}
     {!!logs.riskyRecords && <FormRow label="行尾空间不足的后续记录">{logs.riskyRecords} 条保留，重新回填可能影响归属</FormRow>}
-    {!!logs.blocked && <FormRow label="首行无法安全改写">{logs.blocked} 个文件</FormRow>}
+    {logs.grownFiles != null && <FormRow label={`首行变长 ${logs.grownFiles} 个文件`}
+      description={logs.grownFiles > 0 ? '变长的会话，以后在 Codex 里分页 fork 或回退时，截断位置可能偏 1 个字节；每个文件实际偏移量等于其首行增加的字节数。' : ''}>
+      共增加 {logs.growthBytes || 0} 字节
+    </FormRow>}
     {Object.entries(logs.skipped || {}).map(([reason, count]) => <FormRow key={reason} label={reason}>{count} 项</FormRow>)}
   </FormSection>;
 }

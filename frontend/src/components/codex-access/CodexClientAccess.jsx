@@ -155,7 +155,7 @@ function pendingTitle(state) {
 function ListenerFacts({ report, operation }) {
   const listener = report.listener;
   if (!listener) return null;
-  const switches = ['preview', 'needsSelection'].includes(report.state) && ['enable', 'disable', 'attach-subscription'].includes(operation);
+  const switches = ['preview', 'needsSelection'].includes(report.state) && ['enable', 'disable', 'attach-main', 'attach-subscription'].includes(operation);
   const listenerState = listener.state === 'inconsistent' ? '设置与实际监听不一致' : subscriptionProxyStateMeta(listener.state).label;
   const clientUses = (report.history?.discovery?.stores || []).flatMap(store => (store.uses || []).map(use => use.client));
   const clients = [...new Set(clientUses.filter(Boolean))];
@@ -163,7 +163,7 @@ function ListenerFacts({ report, operation }) {
     <FormBlock>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
         <span>启用设置 <b>{listener.enabled ? '开' : '关'}</b></span>
-        {switches && <span>本次目标 <b>{operation === 'disable' ? '关' : '开'}</b></span>}
+        {switches && <span>本次目标 <b>{['disable', 'attach-main'].includes(operation) ? '关' : '开'}</b></span>}
         <span>监听 <b>{listenerState}</b>{listener.listenAddr && ` · ${listener.listenAddr}`}</span>
         <span>模式 <b>{listener.mode === 'pool' ? '账号池' : '订阅直通'}</b></span>
         <span>在途请求 <b>{listener.activeRequests ?? '未知'}</b></span>
@@ -466,7 +466,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
     {report && <ListenerFacts report={report} operation={operation} />}
     {report && (report.currentProvider || writesClient) && <ConfigPreview
       report={listenerOnly ? { ...report, target: undefined } : report} operation={operation} />}
-    {isPreview && (operation === 'enable' || operation === 'disable' || operation === 'attach-subscription') &&
+    {isPreview && ['enable', 'disable', 'attach-subscription', 'attach-main'].includes(operation) &&
       <p className="mt-3 text-xs text-fg-muted">启停会影响使用同一独立入口的客户端。</p>}
     {picker && <StoreSelection discovery={picker} selected={selected || []} disabled={Boolean(busy)} onToggle={changeSelection} />}
 

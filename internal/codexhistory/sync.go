@@ -78,7 +78,7 @@ func (m *Manager) executePlan(ctx context.Context, old *plan, scope Discovery, e
 	}
 	if len(p.Blocked) > 0 {
 		r.State = "blocked"
-		r.Message = "存在无法等长同步的会话，整批未执行"
+		r.Message = "存在无法同步的索引日志，整批未执行"
 		return r, nil
 	}
 	for i := range p.Logs {

@@ -23,6 +23,7 @@ import (
 // Rollout 存放预检和批次恢复所需的元数据。原首行或消息只保存在私有备份文件中。
 type Rollout struct {
 	Patches                   []bytePatch `json:",omitempty"`
+	HeadGrowth                int         `json:",omitempty"`
 	PlainSize                 int64       `json:",omitempty"`
 	TailUpdates, RiskyRecords int
 	Extra                     bool `json:",omitempty"`

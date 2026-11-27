@@ -62,7 +62,7 @@ func headPatches(l Rollout) []bytePatch {
 }
 func patchedHead(data []byte, l Rollout) ([]byte, error) {
 	var out bytes.Buffer
-	if err := patchStream(bytes.NewReader(data), &out, headPatches(l), false); err != nil {
+	if err := patchStream(bytes.NewReader(data), &out, headPatches(l)); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -110,17 +110,36 @@ func installSnapshot(ctx context.Context, src, path string, l Rollout) error {
 	}
 	return installLog(name, path, l.Mode, l.Atime, l.Mtime)
 }
-func rewriteFixed(ctx context.Context, l Rollout, reverse bool, head []byte, plainSize int64, mtime time.Time) error {
-	path, err := safeLog(l)
+func rewriteRollout(ctx context.Context, l Rollout, head []byte, plainSize int64, mtime time.Time) error {
+	disk, err := openRecordedRollout(l)
 	if err != nil {
+		return errors.Join(errRolloutChanged, err)
+	}
+	defer disk.root.Close()
+	path := disk.path()
+	checkSource := func() error {
+		id, _, st, err := disk.metadata()
+		if err != nil {
+			return errors.Join(errRolloutChanged, err)
+		}
+		if id != l.Identity || st.Mode().Perm() != l.Mode || st.Size() != l.Size || !st.ModTime().Equal(l.Mtime) {
+			return errRolloutChanged
+		}
+		return nil
+	}
+	if err := checkSource(); err != nil {
 		return err
 	}
 	compressed := l.Format == "jsonl.zst"
-	if !compressed && !reverse {
+	if !compressed && l.HeadGrowth == 0 {
 		// 所有补丁对在同一行内抵消，在原位只覆盖受影响的字节区间。
-		f, err := os.OpenFile(path, os.O_RDWR|rolloutOpenFlags, 0)
+		f, err := disk.open(os.O_RDWR)
 		if err != nil {
 			return err
+		}
+		if f.identity != l.Identity || f.info.Size() != l.Size || !f.info.ModTime().Equal(l.Mtime) {
+			f.Close()
+			return errRolloutChanged
 		}
 		for i := 0; i < len(l.Patches); {
 			p := l.Patches[i]
@@ -151,7 +170,7 @@ func rewriteFixed(ctx context.Context, l Rollout, reverse bool, head []byte, pla
 				patches[k].Offset -= p.Offset
 			}
 			var out bytes.Buffer
-			if err = patchStream(bytes.NewReader(raw), &out, patches, false); err != nil {
+			if err = patchStream(bytes.NewReader(raw), &out, patches); err != nil {
 				f.Close()
 				return err
 			}
@@ -161,7 +180,11 @@ func rewriteFixed(ctx context.Context, l Rollout, reverse bool, head []byte, pla
 			}
 			i = j
 		}
-		return errors.Join(f.Close(), os.Chtimes(path, l.Atime, mtime))
+		_, err = f.check(false)
+		if err == nil {
+			err = restoreRolloutHandleTimes(f.File, l.Atime, mtime)
+		}
+		return errors.Join(err, f.Close())
 	}
 	tmp, err := tempFor(path)
 	if err != nil {
@@ -171,20 +194,30 @@ func rewriteFixed(ctx context.Context, l Rollout, reverse bool, head []byte, pla
 	defer os.Remove(name)
 	err = withLogReader(ctx, path, compressed, func(br *bufio.Reader) error {
 		if !compressed {
-			return patchStream(br, tmp, l.Patches, reverse)
+			return patchStream(br, tmp, l.Patches)
 		}
 		enc, err := zstd.NewWriter(tmp, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedDefault))
 		if err != nil {
 			return err
 		}
 		var n byteCounter
-		err = errors.Join(patchStream(io.TeeReader(br, &n), enc, l.Patches, reverse), enc.Close())
+		err = errors.Join(patchStream(io.TeeReader(br, &n), enc, l.Patches), enc.Close())
 		if plainSize < 0 {
 			plainSize = int64(n)
 		}
 		return err
 	})
-	if err = errors.Join(err, tmp.Close()); err != nil {
+	if err == nil {
+		err = tmp.Chmod(l.Mode.Perm())
+	}
+	if err == nil {
+		err = restoreRolloutHandleTimes(tmp, l.Atime, mtime)
+	}
+	staged, statErr := tmp.Stat()
+	if err == nil && !compressed {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, statErr, tmp.Close()); err != nil {
 		return err
 	}
 	if compressed {
@@ -206,7 +239,17 @@ func rewriteFixed(ctx context.Context, l Rollout, reverse bool, head []byte, pla
 			return err
 		}
 	}
-	return installLog(name, path, l.Mode, l.Atime, mtime)
+	if err := checkSource(); err != nil {
+		return err
+	}
+	if err := disk.root.Rename(filepath.Base(name), disk.name); err != nil {
+		return err
+	}
+	_, _, installed, err := disk.metadata()
+	if err != nil || !os.SameFile(staged, installed) {
+		return errors.Join(errRolloutChanged, err)
+	}
+	return nil
 }
 
 type byteCounter int64
@@ -349,7 +392,12 @@ func (m *Manager) applySnapshot(ctx context.Context, b *batch, r *Report) error 
 	err = writeChanges(b.dir, func(enc *json.Encoder) error {
 		done := 0
 		return visitChanges(b, func(c logChange, l Rollout) error {
-			if err := rewriteFixed(ctx, l, false, c.After, l.PlainSize, l.Mtime); err != nil {
+			if err := rewriteRollout(ctx, l, c.After, l.PlainSize+int64(l.HeadGrowth), l.Mtime); err != nil {
+				if errors.Is(err, errRolloutChanged) {
+					// 这个文件已归外部写入者所有。补偿仅恢复此前写过的日志。
+					b.step.SnapshotLogLimit = &c.Index
+					err = errors.Join(err, b.save())
+				}
 				return fmt.Errorf("%s: %w", l.ID, err)
 			}
 			info, err := os.Stat(c.Path)
@@ -418,6 +466,9 @@ func rollbackSnapshot(ctx context.Context, b *batch) error {
 			}
 		}
 		for i, l := range b.plan.Logs {
+			if b.step.SnapshotLogLimit != nil && i >= *b.step.SnapshotLogLimit {
+				break
+			}
 			if l.Action == "update" {
 				path, err := safeLog(l)
 				if err != nil {

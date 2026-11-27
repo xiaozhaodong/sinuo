@@ -422,6 +422,10 @@ func summarize(p *plan, r *Report) {
 		}
 		if l.Action == "update" {
 			r.BackupBytes += l.Size
+			if l.HeadGrowth > 0 {
+				r.Logs.GrownFiles++
+				r.Logs.GrowthBytes += int64(l.HeadGrowth)
+			}
 		}
 		switch l.Action {
 		case "update":
