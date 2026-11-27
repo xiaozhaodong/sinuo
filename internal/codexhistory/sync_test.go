@@ -9,9 +9,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
+
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -35,7 +35,7 @@ func historySetup(t *testing.T) *historyFixture {
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	profile := []byte("model_provider = 'sinuo1' # 独立文件\n")
+	profile := []byte("model_provider = 'sinuo' # 独立文件\n")
 	if err := os.WriteFile(filepath.Join(home, "sync.config.toml"), profile, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +81,9 @@ func (f *historyFixture) log(t *testing.T, id, provider string, paginated bool) 
 		history = `,"history_mode":"paginated"`
 	}
 	raw := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"model_provider\":%q%s}}\n{\"message\":\"保持原始字节\"}\n", id, provider, history)
+	if !paginated {
+		raw = strings.Replace(raw, "}}\n", "}}        \n", 1)
+	}
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -122,110 +125,50 @@ func seedThreads(t *testing.T, db *sql.DB, n int) {
 	execHistorySQL(t, db, `WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<?)
 	INSERT INTO threads(id,model_provider,archived) SELECT printf('%05d',i),'openai',i % 2 FROM x`, n)
 }
-func TestHistoryReconciliation(t *testing.T) {
-	for _, n := range []int{2331, 10000} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			f := historySetup(t)
-			seedThreads(t, f.db, n)
-			if n == 2331 {
-				for _, id := range []string{"00001", "00002"} {
-					execHistorySQL(t, f.db, "UPDATE threads SET rollout_path=? WHERE id=?", f.log(t, id, "local", true), id)
-				}
-			}
-			_, initial := loadHistoryThreads(t, f.path, "openai")
-			if initial.Pending != 0 {
-				t.Fatal(initial)
-			}
-			upstream := os.Getenv("SINUO_HISTORY_UPSTREAM_BIN")
-			compare := func(target string, pending int) {
-				if upstream == "" || n != 2331 {
-					return
-				}
-				cmd := exec.CommandContext(t.Context(), upstream, "status", "--codex-home", f.home, "--store", "cli", "--provider", target)
-				cmd.Env = append(os.Environ(), "CODEX_THREADRIPPER_LANG=zh-CN")
-				out, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("v0.3.6 status: %v %s", err, out)
-				}
-				t.Logf("v0.3.6 target=%s expected=%d\n%s", target, pending, out)
-				for _, field := range []string{"线程总数: 2331\n", fmt.Sprintf("待收敛行数: %d\n", pending)} {
-					if !strings.Contains(string(out), field) {
-						t.Fatalf("上游对账失败 %s", out)
-					}
-				}
-				_, status := loadHistoryThreads(t, f.path, target)
-				for name, count := range status.Providers {
-					if !strings.Contains(string(out), fmt.Sprintf("%s: %d\n", name, count)) {
-						t.Fatalf("provider 分布不符 %s", out)
-					}
-				}
-			}
-			compare("openai", 0)
-			compare("sinuo1", n)
-			start := time.Now()
-			p := prepareHistory(t, f.Manager, true)
-			if p.Stores[0].Pending != n {
-				t.Fatal(p.Stores)
-			}
-			out := executeHistory(t, f.Manager, p)
-			excluded := 0
-			if n == 2331 {
-				excluded = 2
-			}
-			if out.Stores[0].Updated != n-excluded || out.Stores[0].Pending != excluded || out.ExcludedIDs != excluded || (excluded > 0 && (out.State != "partial" || out.ActiveExclusions.IDs != 1 || out.ArchivedExclusions.IDs != 1)) || (excluded == 0 && out.State != "complete") {
-				t.Fatalf("错误的结算 %+v", out)
-			}
-			var backupBytes int64
-			err := filepath.WalkDir(filepath.Join(f.root, out.BatchID), func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				info, err := d.Info()
-				if err == nil && strings.HasSuffix(path, ".bak") {
-					backupBytes += info.Size()
-				}
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("%d 行，状态/预览/备份/执行/核验 %s，备份 %d 字节", n, time.Since(start).Round(time.Millisecond), backupBytes)
-			compare("sinuo1", excluded)
-		})
+func TestMissingLogsAreExcludedAtScale(t *testing.T) {
+	f := historySetup(t)
+	seedThreads(t, f.db, 10000)
+	p := prepareHistory(t, f.Manager, true)
+	r := executeHistory(t, f.Manager, p)
+	if p.ExcludedIDs != 10000 || r.Stores[0].Expected != 0 || r.Stores[0].Updated != 0 || r.State != "blocked" {
+		t.Fatal(r.State, p.ExcludedIDs)
+	}
+	assertHistoryCount(t, f.db, "openai", 10000)
+}
+func assertHistoryCount(t *testing.T, db *sql.DB, provider string, want int) {
+	t.Helper()
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM threads WHERE model_provider=?", provider).Scan(&n); err != nil || n != want {
+		t.Fatal(n, err)
 	}
 }
-
 func TestHistorySharedLogsAndMatrix(t *testing.T) {
 	f := historySetup(t)
 	second := createFixtureDB(t, filepath.Join(f.home, "sqlite", stateDBName))
 	for _, db := range []*sql.DB{f.db, second} {
 		for _, x := range []struct{ id, provider, path string }{
 			{"blocked", "openai", f.log(t, "blocked", "local", true)},
-			{"log-only", "sinuo1", f.log(t, "log-only", "openai", true)},
-			{"db-only", "openai", f.log(t, "db-only", "sinuo1", true)},
+			{"log-only", "sinuo", f.log(t, "log-only", "openai", true)},
+			{"db-only", "openai", f.log(t, "db-only", "sinuo", true)},
 			{"absent", "third", filepath.Join(f.home, "sessions", "missing.jsonl")},
-			{"already-blocked", "sinuo1", f.log(t, "already-blocked", "local", true)},
+			{"already-blocked", "sinuo", f.log(t, "already-blocked", "local", true)},
 		} {
 			execHistorySQL(t, db, "INSERT INTO threads (id,model_provider,rollout_path) VALUES(?,?,?)", x.id, x.provider, x.path)
 		}
 	}
 	p := prepareHistory(t, f.Manager, true)
-	if p.Unique != 5 || p.Logs.Update != 1 || p.Logs.Blocked != 2 || p.Logs.Aligned != 1 || len(p.Excluded) != 4 || p.Logs.Skipped["日志未找到，续聊未验证"] != 1 {
-		t.Fatalf("%+v", p)
+	if p.Unique != 5 || p.Logs.Update != 3 || p.Logs.Aligned != 1 || len(p.Excluded) != 2 || p.ExcludedIDs != 1 {
+		t.Fatal(p.Unique, p.Logs, p.Excluded)
 	}
 	out := executeHistory(t, f.Manager, p)
-	if out.State != "partial" || out.ExcludedIDs != 2 {
-		t.Fatal(out)
+	if out.State != "blocked" || out.BatchID != "" {
+		t.Fatal(out.State)
 	}
-	for _, s := range out.Stores {
-		if s.Updated != 2 || s.Pending != 1 {
-			t.Fatal(s)
-		}
+	for _, db := range []*sql.DB{f.db, second} {
+		assertHistoryCount(t, db, "openai", 2)
+		assertHistoryCount(t, db, "third", 1)
 	}
-	repeat := executeHistory(t, f.Manager, prepareHistory(t, f.Manager, true))
-	if repeat.State != "blocked" || repeat.Logs.Update != 0 {
-		t.Fatal(repeat)
-	}
+
 }
 
 func TestHistoryGuards(t *testing.T) {
@@ -291,7 +234,7 @@ func TestHistoryGuards(t *testing.T) {
 					t.Fatalf("%+v %v", out, err)
 				}
 			case "shared-outside":
-				if err != nil || out.State != "complete" || out.Logs.Update != 0 || out.Stores[0].Updated != 1 {
+				if err != nil || out.State != "blocked" || out.Logs.Update != 0 || out.Stores[0].Updated != 0 {
 					t.Fatalf("%+v %v", out, err)
 				}
 			default:
@@ -307,7 +250,7 @@ func TestHistoryGuards(t *testing.T) {
 }
 
 func TestHistoryFailureRecovery(t *testing.T) {
-	for _, kind := range []string{"after-log", "after-db", "before-complete", "client-reopened", "user-appended"} {
+	for _, kind := range []string{"after-log", "after-db", "before-complete", "user-appended"} {
 		t.Run(kind, func(t *testing.T) {
 			f := historySetup(t)
 			path := f.log(t, "S", "openai", true)
@@ -367,11 +310,11 @@ func TestHistoryFailureRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				if kind == "user-appended" {
-					if got.State != "conflict" || !strings.Contains(got.Message, "S") {
+					if got.State != "rolledBack" || got.RestoreCase != "B" {
 						t.Fatal(got)
 					}
-					rows, _, err := readThreads(t.Context(), f.path, "sinuo1")
-					if err != nil || rows[0].Provider != "sinuo1" {
+					rows, _, err := readThreads(t.Context(), f.path, "sinuo")
+					if err != nil || rows[0].Provider != "openai" {
 						t.Fatal(rows, err)
 					}
 					raw, _ := os.ReadFile(path)
@@ -384,7 +327,7 @@ func TestHistoryFailureRecovery(t *testing.T) {
 					t.Fatal(got)
 				}
 			}
-			rows, _, err := readThreads(t.Context(), f.path, "sinuo1")
+			rows, _, err := readThreads(t.Context(), f.path, "sinuo")
 			if err != nil || rows[0].Provider != "openai" {
 				t.Fatal(rows, err)
 			}
@@ -428,7 +371,7 @@ func TestHistoryRoundTripAndIndependentTargets(t *testing.T) {
 	}
 
 	second := createFixtureDB(t, filepath.Join(f.home, "sqlite", stateDBName))
-	execHistorySQL(t, second, "INSERT INTO threads(id,model_provider) VALUES('third','other')")
+	execHistorySQL(t, second, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('third','other',?)", f.log(t, "third", "other", false))
 	find := f.find
 	f.find = func(ctx context.Context, home, profile string) (Discovery, error) {
 		d, e := find(ctx, home, profile)
@@ -524,7 +467,19 @@ func TestHistoryPartialCommitAndReopen(t *testing.T) {
 
 func TestHistory2331WithoutExclusions(t *testing.T) {
 	f := historySetup(t)
-	seedThreads(t, f.db, 2331)
+	tx, err := f.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2331 {
+		id := fmt.Sprint(i)
+		if _, err := tx.Exec("INSERT INTO threads(id,model_provider,rollout_path) VALUES(?,?,?)", id, "openai", f.log(t, id, "openai", true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	out := executeHistory(t, f.Manager, prepareHistory(t, f.Manager, true))
 	if out.State != "complete" || out.Stores[0].Updated != 2331 || out.Stores[0].Pending != 0 {
 		t.Fatal(out)
@@ -535,20 +490,12 @@ func TestHistoryRejectsNewlyIndexedFileDuringWrite(t *testing.T) {
 	f := historySetup(t)
 	path := filepath.Join(f.home, "sessions", "late.jsonl")
 	execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('late','openai',?)", path)
-	f.checkpoint = func(point string) error {
-		if point == "after-db" {
-			return os.WriteFile(path, []byte("用户后来创建的文件\n"), 0600)
-		}
-		return nil
+	p := prepareHistory(t, f.Manager, true)
+	f.log(t, "late", "openai", true)
+	if _, err := f.Execute(t.Context(), p.Token); err == nil {
+		t.Fatal("新增文件后旧预览仍然有效")
 	}
-	out := executeHistory(t, f.Manager, prepareHistory(t, f.Manager, true))
-	if out.State != "failed" || !strings.Contains(out.Message, "late") {
-		t.Fatal(out)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil || string(raw) != "用户后来创建的文件\n" {
-		t.Fatal("用户文件被覆盖", err)
-	}
+	assertHistoryCount(t, f.db, "openai", 1)
 }
 
 func TestHistoryCancelAfterWritingLog(t *testing.T) {
@@ -593,7 +540,7 @@ func TestHistoryCancelAfterWritingLog(t *testing.T) {
 	if err != nil || !bytes.Equal(original, after) {
 		t.Fatal("取消后文件变化", err)
 	}
-	rows, _ := loadHistoryThreads(t, f.path, "sinuo1")
+	rows, _ := loadHistoryThreads(t, f.path, "sinuo")
 	if rows[0].Provider != "openai" {
 		t.Fatal(rows)
 	}

@@ -37,17 +37,17 @@ func TestCodexHistorySeparateStoresAndConflictingTargets(t *testing.T) {
 	app := codexFixture(t, t.TempDir(), stateDBName, "")
 	observed := fakeCodexFiles([]processStore{
 		{path: cli, evidence: StoreUse{Client: "Codex CLI", Target: "openai"}},
-		{path: app, evidence: StoreUse{Client: "Codex app-server", Target: "sinuo1"}},
+		{path: app, evidence: StoreUse{Client: "Codex app-server", Target: "sinuo"}},
 	})
 	state, err := discoverWithProcesses(t.Context(), home, "", observed)
 	if err != nil || len(state.Stores) != 2 || state.Stores[0].Candidate || state.Stores[1].Candidate ||
-		!slices.ContainsFunc(state.Stores, func(store Store) bool { return store.Path == app && store.Target == "sinuo1" }) ||
+		!slices.ContainsFunc(state.Stores, func(store Store) bool { return store.Path == app && store.Target == "sinuo" }) ||
 		!strings.Contains(state.SelectionReason, "分别") {
 		t.Fatalf("separate targets: %+v, %v", state, err)
 	}
 	conflict := fakeCodexFiles([]processStore{
 		{path: cli, evidence: StoreUse{Client: "Codex CLI", Target: "openai"}},
-		{path: cli, evidence: StoreUse{Client: "Codex app-server", Target: "sinuo1"}},
+		{path: cli, evidence: StoreUse{Client: "Codex app-server", Target: "sinuo"}},
 	})
 	state, err = discoverWithProcesses(t.Context(), home, "", conflict)
 	if err != nil || len(state.Stores) != 1 || state.Stores[0].Target != "" || len(state.Stores[0].Uses) != 2 ||

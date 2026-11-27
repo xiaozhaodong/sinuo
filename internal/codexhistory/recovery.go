@@ -290,6 +290,7 @@ func batchReport(b *batch, d Discovery, unattributed int) Report {
 			continue
 		}
 		s := StoreReport{Store: db.Store}
+		s.Total = len(db.Rows)
 		for _, row := range db.Rows {
 			if row.Provider != p.Target {
 				s.Pending++
@@ -332,6 +333,9 @@ func (m *Manager) Resume(ctx context.Context, id string) (Report, error) {
 	b, err := m.openBatch(id)
 	if err != nil {
 		return Report{}, err
+	}
+	if b.plan.Version == 2 {
+		return Report{}, errors.New("快照批次可核验完成或从备份还原")
 	}
 	d, err := m.verifyResumeScope(ctx, b.plan)
 	if err != nil {
@@ -413,6 +417,18 @@ func (m *Manager) Finish(ctx context.Context, id string) (Report, error) {
 	}
 	if err = m.guard(ctx, b.plan); err != nil {
 		return Report{}, err
+	}
+	if b.plan.Version == 2 {
+		r := batchReport(b, Discovery{Target: b.plan.Target}, -1)
+		if b.step.State != "writing" && b.step.State != "applied" {
+			return Report{}, errors.New("批次未达到可核验状态")
+		}
+		if err := checkSnapshot(ctx, b, &r, nil); err != nil {
+			return Report{}, err
+		}
+		b.step.State = "complete"
+		r.State = "verified"
+		return r, b.save()
 	}
 	state, err := inspectBatchDisk(ctx, b)
 	if err != nil {

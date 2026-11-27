@@ -30,11 +30,11 @@ func interruptedHistory(t *testing.T, point string) resumeFixture {
 		}
 		return nil
 	}
-	out := executeHistory(t, f.Manager, prepareHistory(t, f.Manager, true))
+	out := interruptedLegacyBatch(t, f.Manager, prepareHistory(t, f.Manager, true))
 	if out.State != "interrupted" || out.BatchID == "" {
 		t.Fatal(out)
 	}
-	assertResumeProvider(t, first, "sinuo1")
+	assertResumeProvider(t, first, "sinuo")
 	assertResumeProvider(t, f.db, "openai")
 	return resumeFixture{f, first, firstLog, secondLog, out.BatchID}
 }
@@ -73,8 +73,8 @@ func TestHistoryResumePartialBatch(t *testing.T) {
 			if point == "after-db-commit" && (first.Updated != 0 || !strings.Contains(first.Message, "提交来源")) || point == "after-db" && first.Updated != 1 {
 				t.Fatal("来源不明的行不能计入已写入", first)
 			}
-			assertResumeProvider(t, f.firstDB, "sinuo1")
-			assertResumeProvider(t, f.db, "sinuo1")
+			assertResumeProvider(t, f.firstDB, "sinuo")
+			assertResumeProvider(t, f.db, "sinuo")
 			if pending, err := m.Pending(); err != nil || len(pending) != 0 {
 				t.Fatal(pending, err)
 			}
@@ -93,7 +93,7 @@ func TestHistoryResumeWithLaterEdits(t *testing.T) {
 	if r, err = m.Resume(t.Context(), f.batchID); err == nil || !strings.Contains(err.Error(), "first") {
 		t.Fatal(r, err)
 	}
-	assertResumeProvider(t, f.firstDB, "sinuo1")
+	assertResumeProvider(t, f.firstDB, "sinuo")
 	assertResumeProvider(t, f.db, "openai")
 	r, err = m.Recover(t.Context(), f.batchID)
 	if err != nil || r.State != "conflict" || !strings.Contains(r.Message, "first") {
@@ -118,16 +118,16 @@ func TestHistoryResumePreservesUnattributedCommitOnLaterRollback(t *testing.T) {
 	if err != nil || r.State != "interrupted" {
 		t.Fatal(r, err)
 	}
-	assertResumeProvider(t, f.firstDB, "sinuo1")
-	assertResumeProvider(t, f.db, "sinuo1")
+	assertResumeProvider(t, f.firstDB, "sinuo")
+	assertResumeProvider(t, f.db, "sinuo")
 	m = f.restart()
 	r, err = m.Recover(t.Context(), f.batchID)
 	if err != nil || r.State != "conflict" || !strings.Contains(r.Message, "first") {
 		t.Fatal(r, err)
 	}
-	assertResumeProvider(t, f.firstDB, "sinuo1")
+	assertResumeProvider(t, f.firstDB, "sinuo")
 	assertResumeProvider(t, f.db, "openai")
-	for path, expected := range map[string]string{f.firstLog: "sinuo1", f.secondLog: "openai"} {
+	for path, expected := range map[string]string{f.firstLog: "sinuo", f.secondLog: "openai"} {
 		raw, err := os.ReadFile(path)
 		if err != nil || !strings.Contains(string(raw), `"model_provider":"`+expected+`"`) {
 			t.Fatalf("日志 %s 未保留已核对的 provider %s: %v", path, expected, err)
@@ -138,7 +138,7 @@ func TestHistoryResumePreservesUnattributedCommitOnLaterRollback(t *testing.T) {
 func TestHistoryFinishWithPaginationExclusions(t *testing.T) {
 	for _, hasUpdate := range []bool{false, true} {
 		f := historySetup(t)
-		blocked := f.log(t, "blocked", "local", true)
+		blocked := f.log(t, "blocked", "x", true)
 		execHistorySQL(t, f.db, `INSERT INTO threads(id,model_provider,rollout_path,archived) VALUES('blocked','openai',?,1)`, blocked)
 		if hasUpdate {
 			writable := f.log(t, "writable", "openai", true)
@@ -150,7 +150,7 @@ func TestHistoryFinishWithPaginationExclusions(t *testing.T) {
 			}
 			return nil
 		}
-		out := executeHistory(t, f.Manager, prepareHistory(t, f.Manager, true))
+		out := interruptedLegacyBatch(t, f.Manager, prepareHistory(t, f.Manager, true))
 		if out.State != "interrupted" {
 			t.Fatal(out)
 		}

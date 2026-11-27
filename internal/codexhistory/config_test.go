@@ -145,9 +145,9 @@ func codexFixture(t *testing.T, dir, name, value string) string {
 func TestIndependentProfileIgnoresUnusedLegacyTypes(t *testing.T) {
 	home := codexTempDir(t)
 	codexFixture(t, home, "config.toml", "profile='work'\n[profiles.work]\nmodel_provider = 123\n[profiles.unrelated]\nmodel_provider = true")
-	codexFixture(t, home, "work.config.toml", "model_provider='sinuo1'")
+	codexFixture(t, home, "work.config.toml", "model_provider='sinuo'")
 	actual, err := resolveCodexConfig(home, "", "", "")
-	if err != nil || actual.target != "sinuo1" {
+	if err != nil || actual.target != "sinuo" {
 		t.Fatal(actual, err)
 	}
 }

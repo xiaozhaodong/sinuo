@@ -208,7 +208,7 @@ func (a *App) describeAccessResult(r *clientaccess.Result) {
 
 func accessGenerationRoute(result *clientaccess.Result) (upstream, source string) {
 	switch {
-	case result.CurrentProvider == "sinuo1":
+	case result.CurrentProvider == "sinuo":
 		return "account", tracking.RequestSourceLegacyProxy
 	case result.CurrentProvider == "openai" && result.Listener.State == "running" &&
 		result.Listener.Mode == service.CodexSubscriptionProxyModeSubscription:

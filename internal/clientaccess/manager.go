@@ -88,34 +88,38 @@ type Pending struct {
 	Message         string `json:"message,omitempty"`
 }
 type Result struct {
-	Since               time.Time            `json:"-"`
-	BatchID             string               `json:"batchId,omitempty"`
-	Operation           string               `json:"operation,omitempty"`
-	LastResult          *Result              `json:"lastResult,omitempty"`
-	CanCorrectURL       bool                 `json:"canCorrectURL,omitempty"`
-	State               string               `json:"state"`
-	Linked              bool                 `json:"linked"`
-	Managed             bool                 `json:"managed"`
-	CurrentProvider     string               `json:"currentProvider"`
-	Profile             string               `json:"profile"`
-	Listener            Listener             `json:"listener"`
-	Pending             *Pending             `json:"pending,omitempty"`
-	History             *codexhistory.Report `json:"history,omitempty"`
-	Token               string               `json:"token,omitempty"`
-	Target              string               `json:"target,omitempty"`
-	Diff                []Diff               `json:"diff,omitempty"`
-	Issues              []string             `json:"issues,omitempty"`
-	Running             string               `json:"running,omitempty"`
-	Message             string               `json:"message,omitempty"`
-	CanDefer            bool                 `json:"canDefer,omitempty"`
-	NeedsSecret         bool                 `json:"needsSecret,omitempty"`
-	NeedsMainToken      bool                 `json:"needsMainToken,omitempty"`
-	CanAdopt            bool                 `json:"canAdopt,omitempty"`
-	AccessURL           string               `json:"accessURL,omitempty"`
-	Notice              string               `json:"notice,omitempty"`
-	RequestID           string               `json:"requestID,omitempty"`
-	GenerationRequestID string               `json:"generationRequestID,omitempty"`
-	SuggestMain         bool                 `json:"suggestMain,omitempty"`
+	ConfigTOML          map[string]string           `json:"configTOML,omitempty"`
+	LastSwitch          string                      `json:"lastSwitch,omitempty"`
+	CanUndoRestore      bool                        `json:"canUndoRestore,omitempty"`
+	Progress            *codexhistory.StageProgress `json:"progress,omitempty"`
+	Since               time.Time                   `json:"-"`
+	BatchID             string                      `json:"batchId,omitempty"`
+	Operation           string                      `json:"operation,omitempty"`
+	LastResult          *Result                     `json:"lastResult,omitempty"`
+	CanCorrectURL       bool                        `json:"canCorrectURL,omitempty"`
+	State               string                      `json:"state"`
+	Linked              bool                        `json:"linked"`
+	Managed             bool                        `json:"managed"`
+	CurrentProvider     string                      `json:"currentProvider"`
+	Profile             string                      `json:"profile"`
+	Listener            Listener                    `json:"listener"`
+	Pending             *Pending                    `json:"pending,omitempty"`
+	History             *codexhistory.Report        `json:"history,omitempty"`
+	Token               string                      `json:"token,omitempty"`
+	Target              string                      `json:"target,omitempty"`
+	Diff                []Diff                      `json:"diff,omitempty"`
+	Issues              []string                    `json:"issues,omitempty"`
+	Running             string                      `json:"running,omitempty"`
+	Message             string                      `json:"message,omitempty"`
+	CanDefer            bool                        `json:"canDefer,omitempty"`
+	NeedsSecret         bool                        `json:"needsSecret,omitempty"`
+	NeedsMainToken      bool                        `json:"needsMainToken,omitempty"`
+	CanAdopt            bool                        `json:"canAdopt,omitempty"`
+	AccessURL           string                      `json:"accessURL,omitempty"`
+	Notice              string                      `json:"notice,omitempty"`
+	RequestID           string                      `json:"requestID,omitempty"`
+	GenerationRequestID string                      `json:"generationRequestID,omitempty"`
+	SuggestMain         bool                        `json:"suggestMain,omitempty"`
 }
 
 type intent struct {
@@ -142,12 +146,16 @@ type transaction struct {
 	Next              *ConfigBaseline
 }
 type state struct {
-	Linked    *bool
-	Baselines map[string]*ConfigBaseline
-	Active    *transaction
-	Since     time.Time
-	SinceKey  string
-	Finalize  string // 外层结果已提交，第一期的历史备份可以解除保留。
+	RetireSnapshot                              string       `json:",omitempty"`
+	LastSwitch                                  *transaction `json:",omitempty"`
+	RestoreStarted, RestoreDone, RestoreHistory bool
+	RestoredConfig                              []configImage `json:",omitempty"`
+	Linked                                      *bool
+	Baselines                                   map[string]*ConfigBaseline
+	Active                                      *transaction
+	Since                                       time.Time
+	SinceKey                                    string
+	Finalize                                    string // 外层结果已提交，第一期的历史备份可以解除保留。
 }
 
 func (s state) linked() bool { return s.Linked == nil || *s.Linked }
@@ -221,6 +229,10 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 		return Result{}, err
 	}
 	r := Result{State: "status", Linked: s.linked(), Listener: l, LastResult: m.last}
+	if s.LastSwitch != nil {
+		r.LastSwitch = s.LastSwitch.ID
+		r.CanUndoRestore = s.RestoreStarted
+	}
 	if s.Finalize != "" {
 		r.Message = "上一批已完成，下次操作时将重试清理历史备份的保留标记。"
 	}
@@ -264,6 +276,15 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 }
 
 func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
+	if in.Action == "progress" {
+		if h, ok := m.history.(interface {
+			Progress() codexhistory.StageProgress
+		}); ok {
+			stage := h.Progress()
+			return Result{Progress: &stage}, nil
+		}
+		return Result{}, nil
+	}
 	if in.Action == "cancel" {
 		if ongoing := m.executing.Load(); ongoing != nil && ongoing.token == in.Token {
 			ongoing.cancel()
@@ -288,6 +309,11 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 			return Result{}, err
 		}
 	}
+	if s.RetireSnapshot != "" && in.Action != "status" && in.Action != "progress" {
+		if err := m.retireSnapshot(ctx, &s); err != nil {
+			return Result{}, err
+		}
+	}
 	switch in.Action {
 	case "status":
 		return m.status(ctx, &s, in.Profile)
@@ -307,8 +333,30 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 			return Result{}, err
 		}
 		return m.status(ctx, &s, in.Profile)
+	case "discardBackup":
+		if s.LastSwitch == nil || s.LastSwitch.ID != in.Token || s.Active != nil || s.RestoreStarted && !s.RestoreDone {
+			return Result{}, errors.New("快照已变化或恢复尚未完成")
+		}
+		s.RetireSnapshot = in.Token
+		s.LastSwitch = nil
+		s.RestoredConfig = nil
+		s.RestoreDone, s.RestoreStarted, s.RestoreHistory = false, false, false
+		if err := m.save(&s); err != nil {
+			return Result{}, err
+		}
+		if err := m.retireSnapshot(ctx, &s); err != nil {
+			return Result{}, err
+		}
+		m.last = nil
+		m.lastToken = ""
+		return m.status(ctx, &s, in.Profile)
+	case "previewRestore", "restoreCompleted", "undoRestore":
+		return m.restoreSwitch(ctx, &s, in)
 	case "preview":
-		return m.previewAction(ctx, &s, in)
+		run, cancel := context.WithCancel(ctx)
+		m.executing.Store(&activeCall{in.Token, cancel})
+		defer func() { cancel(); m.executing.Store(nil) }()
+		return m.previewAction(run, &s, in)
 	case "cancel":
 		if m.draft != nil && m.draft.report.Token == in.Token {
 			m.draft = nil
@@ -317,6 +365,9 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 	case "execute", "defer":
 		if in.Token != "" && in.Token == m.lastToken {
 			return m.receipt, nil
+		}
+		if s.RestoreStarted && !s.RestoreDone {
+			return Result{}, errors.New("上一次还原未完成，请先撤回")
 		}
 		if m.draft == nil || in.Token == "" || m.draft.report.Token != in.Token {
 			return Result{}, errors.New("预览已失效，请重新预览")
@@ -400,10 +451,10 @@ func (m *Manager) previewAction(ctx context.Context, s *state, in Input) (Result
 		p.report.Target = "openai"
 		p.intent.Desired.Enabled = true
 	case "disable":
-		p.report.Target = "sinuo1"
+		p.report.Target = "sinuo"
 		p.intent.Desired.Enabled = false
 	case "attach-main":
-		p.report.Target = "sinuo1"
+		p.report.Target = "sinuo"
 	case "detach", "maintain":
 		p.intent.Desired = l.Settings
 	default:
@@ -448,6 +499,9 @@ func (m *Manager) previewAction(ctx context.Context, s *state, in Input) (Result
 			}
 			p.history = &h
 			p.report.History = &h.Report
+			if h.Report.ExcludedIDs > 0 {
+				p.report.Issues = append(p.report.Issues, fmt.Sprintf("%d 个会话不能同步，整批已阻止", h.Report.ExcludedIDs))
+			}
 			if h.Report.State == "needsSelection" {
 				p.report.State = "needsSelection"
 			} else {
@@ -517,9 +571,13 @@ func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
 		return err
 	}
 	p.cfg = cfg
+	p.report.ConfigTOML, err = cfg.publicTOML()
+	if err != nil {
+		return err
+	}
 	p.report.Target = cfg.TargetProvider
 	p.report.Issues = append(p.report.Issues, cfg.Blockers...)
-	if p.report.Target == "sinuo1" && p.intent.Operation != "detach" {
+	if p.report.Target == "sinuo" && p.intent.Operation != "detach" {
 		if err := m.endpoint.MainReady(ctx); err != nil {
 			p.report.Issues = append(p.report.Issues, err.Error())
 		}

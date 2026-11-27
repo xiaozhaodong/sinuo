@@ -209,13 +209,13 @@ func (p *ConfigPlan) planSwitch() {
 	case ConfigEnroll:
 		p.TargetProvider = p.opts.EnrollTarget
 	case ConfigPause:
-		p.TargetProvider = "sinuo1"
+		p.TargetProvider = "sinuo"
 	case ConfigResume:
 		p.TargetProvider = "openai"
 	case ConfigMaintain:
 		p.TargetProvider = p.CurrentProvider
 	}
-	if p.opts.Action != ConfigMaintain && p.TargetProvider != "openai" && p.TargetProvider != "sinuo1" {
+	if p.opts.Action != ConfigMaintain && p.TargetProvider != "openai" && p.TargetProvider != "sinuo" {
 		p.TargetProvider = ""
 		p.Blockers = append(p.Blockers, "请选择订阅入口或主端口")
 		return
@@ -236,6 +236,13 @@ func (p *ConfigPlan) planSwitch() {
 			}
 			p.change(p.selects, p.key, selection, configValue{}, false)
 			return
+		}
+	} else {
+		before := p.stringField(p.main, subscriptionAddress)
+		if before.present {
+			p.next.PausedURL = before.saved(subscriptionAddress, true)
+			p.next.PausedAssignment = p.main.doc.subscriptionLine()
+			p.change(p.main, subscriptionAddress, before, configValue{}, false)
 		}
 	}
 	if len(p.key) != 1 && !selection.present && p.TargetProvider != p.CurrentProvider {
@@ -299,7 +306,11 @@ func (p *ConfigPlan) change(input *configInput, path []string, before, after con
 		p.block(input, path, errors.New("文件身份或上次受管值已变化，请手动核对"))
 		return
 	}
-	input.edits = append(input.edits, configEdit{path: path, after: after})
+	edit := configEdit{path: path, after: after}
+	if !before.present && after.present && configKey(path) == configKey(subscriptionAddress) && after.literal == p.next.PausedURL.Literal {
+		edit.url = p.next.PausedAssignment
+	}
+	input.edits = append(input.edits, edit)
 }
 
 func newConfigChange(path string, key []string, before, after configValue) ConfigChange {
@@ -322,4 +333,66 @@ func (p *ConfigPlan) fingerprint() string {
 	}
 	payload, _ := json.Marshal([]any{p.Home, p.Profile, p.opts.Action, p.CurrentProvider, p.TargetProvider, files, p.Blockers, p.Conflicts})
 	return configHash(payload)
+}
+
+// publicTOML 仅展示受管字段，使用与差异列表相同的脱敏规则。
+func (p *ConfigPlan) publicTOML() (map[string]string, error) {
+	result := map[string]string{}
+	for _, in := range p.inputs {
+		if len(in.edits) == 0 {
+			continue
+		}
+		next, err := in.doc.patch(in.edits, in.createTable, false)
+		if err != nil {
+			return nil, err
+		}
+		var lines []string
+		write := func(path []string) error {
+			value, err := next.field(path)
+			if err != nil {
+				return err
+			}
+			if !value.present {
+				return nil
+			}
+			shown := displayConfigValue(path, value)
+			if strings.HasPrefix(shown, "（") {
+				shown = configScalar(shown).literal
+			}
+			lines = append(lines, path[len(path)-1]+" = "+shown)
+			return nil
+		}
+		if in == p.main {
+			if err := write(subscriptionAddress); err != nil {
+				return nil, err
+			}
+		}
+		if in == p.selects {
+			if len(p.key) > 1 {
+				lines = append(lines, "["+strings.Join(p.key[:len(p.key)-1], ".")+"]")
+			}
+			if err := write(p.key); err != nil {
+				return nil, err
+			}
+		}
+		if in == p.main {
+			if ok, _ := next.table(managedProviderTable); ok {
+				hdr := "[model_providers.sinuo]"
+				if in.createTable {
+					hdr += " # 新增"
+				}
+				if len(lines) > 0 {
+					lines = append(lines, "")
+				}
+				lines = append(lines, hdr)
+				for _, key := range []string{"name", "base_url", "wire_api", "experimental_bearer_token", "requires_openai_auth", "supports_websockets", "stream_max_retries", "model_catalog_url"} {
+					if err := write(configFieldPath(managedProviderTable, key)); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		result[in.file.LogicalPath] = strings.Join(lines, "\n")
+	}
+	return result, nil
 }

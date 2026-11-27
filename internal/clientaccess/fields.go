@@ -16,7 +16,7 @@ var (
 	mainSelection        = []string{"model_provider"}
 	mainProfile          = []string{"profile"}
 	subscriptionAddress  = []string{"openai_base_url"}
-	managedProviderTable = []string{"model_providers", "sinuo1"}
+	managedProviderTable = []string{"model_providers", "sinuo"}
 	localProviderTable   = []string{"model_providers", "local"}
 )
 

@@ -25,7 +25,6 @@ type rolloutLine struct {
 	updated   []byte
 	provider  string
 	paginated bool
-	canGrow   bool
 }
 
 type jsonSpan struct {
@@ -75,9 +74,9 @@ func parseRolloutLine(head []byte, id, target string) (rolloutLine, error) {
 	if id == "" || jsonString(payload, fields["id"]) != id {
 		return line, errRolloutThreadID
 	}
-	historyMode, explicitMode := fields["history_mode"]
+	historyMode := fields["history_mode"]
 	line.paginated = jsonString(payload, historyMode) == "paginated"
-	line.canGrow = !explicitMode || bytes.Equal(payload[historyMode.start:historyMode.end], []byte("null"))
+
 	span, providerExists := fields["model_provider"]
 	if providerExists {
 		raw := payload[span.start:span.end]

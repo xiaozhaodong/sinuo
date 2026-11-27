@@ -75,6 +75,16 @@ func inspectLinkedBatch(ctx context.Context, b *batch) (Report, error) {
 		return Report{State: b.step.State, BatchID: b.step.ID, Message: b.step.Message}, nil
 	}
 	r := batchReport(b, Discovery{Target: b.plan.Target}, -1)
+	if b.plan.Version == 2 {
+		if err := checkSnapshot(ctx, b, &r, nil); err != nil {
+			return Report{State: "conflict", BatchID: b.step.ID, Message: err.Error()}, nil
+		}
+		for i := range r.Stores {
+			r.Stores[i].Updated = r.Stores[i].Expected
+		}
+		r.State = "complete"
+		return r, nil
+	}
 	state, err := inspectBatchDisk(ctx, b)
 	if err != nil {
 		return Report{State: "conflict", BatchID: b.step.ID, Message: err.Error()}, nil
@@ -107,8 +117,8 @@ func (m *Manager) RollbackLinked(ctx context.Context, id string) (Report, error)
 	if b.step.State == "rolledBack" {
 		return Report{State: "rolledBack", BatchID: id}, nil
 	}
-	if b.step.LinkedFinalized {
-		return Report{}, errors.New("客户端接入批次已确认完成")
+	if (b.step.State == "complete" || b.step.State == "applied") && b.plan.Version == 2 {
+		return m.restoreCompleted(ctx, b, true, false)
 	}
 	if err := m.rollback(ctx, b); err != nil {
 		return Report{State: "conflict", BatchID: id, Message: err.Error()}, nil
@@ -140,4 +150,57 @@ func (m *Manager) FinalizeLinked(ctx context.Context, id string) error {
 	}
 	b.step.LinkedFinalized = true
 	return b.save()
+}
+
+// DiscardLinked 由接入事务在新切换已提交或用户确认清理后调用。
+func (m *Manager) DiscardLinked(ctx context.Context, id string) error {
+	return m.discardSnapshot(ctx, id, true)
+}
+
+func (m *Manager) DiscardManual(ctx context.Context, id string) error {
+	return m.discardSnapshot(ctx, id, false)
+}
+
+func (m *Manager) discardSnapshot(ctx context.Context, id string, linked bool) error {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	b, err := m.openOwnedBatch(id, linked)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if b.plan.Version != 2 || !b.step.finished() {
+		return errors.New("仅可清理已完成的快照批次")
+	}
+	return DiscardSnapshotDir(m.root, id)
+}
+
+func DiscardSnapshotDir(dir, id string) error {
+	if !isBatchID(id) {
+		return errors.New("快照批次标识无效")
+	}
+	root, err := privateDir(dir, false)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	child, err := openJournalChild(root, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := child.Close(); err != nil {
+		return err
+	}
+	if err := root.RemoveAll(id); err != nil {
+		return err
+	}
+	return syncHistoryBackupDirectory(root.Name())
 }

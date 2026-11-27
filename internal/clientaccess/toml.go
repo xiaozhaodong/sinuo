@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -28,12 +29,15 @@ type configTable struct {
 }
 
 type configDoc struct {
-	raw     []byte
-	values  map[string]any
-	fields  map[string]configLocation
-	tables  map[string]configTable
-	topEnd  int
-	newline string
+	raw              []byte
+	values           map[string]any
+	fields           map[string]configLocation
+	tables           map[string]configTable
+	topEnd           int
+	lastRoot         int
+	providerEnd      int
+	selectionComment int
+	newline          string
 }
 
 func parseConfigDoc(raw []byte) (*configDoc, error) {
@@ -50,12 +54,19 @@ func parseConfigDoc(raw []byte) (*configDoc, error) {
 		d.newline = "\r\n"
 	}
 	var parser unstable.Parser
+	parser.KeepComments = true
 	parser.Reset(raw)
 	var table []string
 	var tableName string
 	firstTable := true
 	for parser.NextExpression() {
 		node := parser.Expression()
+		if node.Kind == unstable.Comment {
+			if firstTable && commentedSelection.Match(parser.Raw(node.Raw)) {
+				d.selectionComment = d.lineEnd(int(node.Raw.Offset))
+			}
+			continue
+		}
 		keys := configNodeKeys(node)
 		switch node.Kind {
 		case unstable.Table, unstable.ArrayTable:
@@ -70,11 +81,21 @@ func parseConfigDoc(raw []byte) (*configDoc, error) {
 				d.tables[tableName] = prior
 			}
 			table, tableName = keys, ""
+			if len(keys) >= 2 && keys[0] == "model_providers" {
+				d.providerEnd = d.lineEnd(start)
+			}
 			if node.Kind == unstable.Table {
 				tableName = configKey(keys)
 				d.tables[tableName] = configTable{header: configSpan{start, d.lineEnd(start)}, end: len(raw)}
 			}
 		case unstable.KeyValue:
+			end := d.lineEnd(int(node.Raw.Offset+node.Raw.Length) - 1)
+			if len(table) == 0 {
+				d.lastRoot = end
+			}
+			if len(table) >= 2 && table[0] == "model_providers" {
+				d.providerEnd = end
+			}
 			// 仅索引可按作用域编辑的简单字段。语义存在而没有位置时，上层拒绝编辑。
 			if len(keys) != 1 || len(table) != 0 && tableName == "" {
 				continue
@@ -95,6 +116,8 @@ func parseConfigDoc(raw []byte) (*configDoc, error) {
 	}
 	return d, nil
 }
+
+var commentedSelection = regexp.MustCompile(`^#[ \t]*model_provider[ \t]*=`)
 
 func configNodeKeys(node *unstable.Node) []string {
 	var keys []string
@@ -150,7 +173,57 @@ type configPatch struct {
 	text string
 }
 
+// 保存顶层订阅地址的完整赋值及前一行指纹，不把相邻配置或其他凭据写入基线。
+type urlAssignment struct {
+	Line     string
+	Previous string
+	AtStart  bool
+}
+
+func (d *configDoc) subscriptionLine() *urlAssignment {
+	loc, ok := d.fields[configKey(subscriptionAddress)]
+	if !ok {
+		return nil
+	}
+	start := d.lineStart(loc.assignment.start)
+	end := d.lineEnd(loc.assignment.end)
+	saved := &urlAssignment{Line: string(d.raw[start:end]), AtStart: start == 0}
+	if start > 0 {
+		saved.Previous = configHash(d.raw[d.lineStart(start-1):start])
+	}
+	return saved
+}
+func (d *configDoc) insertURL(saved *urlAssignment, after configValue) (int, string, error) {
+	check, err := parseConfigDoc([]byte(saved.Line))
+	if err != nil {
+		return 0, "", err
+	}
+	v, err := check.stringField(subscriptionAddress)
+	if err != nil || len(check.values) != 1 || !v.present || v.literal != after.literal {
+		return 0, "", errors.New("私有订阅地址原文与恢复值不符")
+	}
+	at := d.lastRoot
+	if saved.AtStart {
+		at = 0
+	} else {
+		for pos := 0; pos < d.topEnd; {
+			end := d.lineEnd(pos)
+			if configHash(d.raw[pos:end]) == saved.Previous {
+				at = end
+				break
+			}
+			pos = end
+		}
+	}
+	line := saved.Line
+	if at < len(d.raw) && !strings.HasSuffix(line, "\n") {
+		line += d.newline
+	}
+	return at, line, nil
+}
+
 type configEdit struct {
+	url   *urlAssignment
 	path  []string
 	after configValue
 }
@@ -165,7 +238,11 @@ func (d *configDoc) patch(edits []configEdit, createTable, cleanTable bool) (*co
 			if edit.after.present {
 				patches = append(patches, configPatch{location.value, edit.after.literal})
 			} else {
-				patches = append(patches, configPatch{d.deleteAssignment(location), ""})
+				span := d.deleteAssignment(location)
+				if configKey(edit.path) == configKey(subscriptionAddress) {
+					span = configSpan{d.lineStart(location.assignment.start), d.lineEnd(location.assignment.end)}
+				}
+				patches = append(patches, configPatch{span, ""})
 			}
 			continue
 		}
@@ -175,7 +252,18 @@ func (d *configDoc) patch(edits []configEdit, createTable, cleanTable bool) (*co
 		key := edit.path[len(edit.path)-1]
 		line := key + " = " + edit.after.literal + d.newline
 		if len(edit.path) == 1 {
-			insertions[d.topEnd] = append(insertions[d.topEnd], line)
+			at := d.lastRoot
+			if key == "model_provider" && d.selectionComment > 0 {
+				at = d.selectionComment
+			}
+			if key == "openai_base_url" && edit.url != nil {
+				var err error
+				at, line, err = d.insertURL(edit.url, edit.after)
+				if err != nil {
+					return nil, err
+				}
+			}
+			insertions[at] = append(insertions[at], line)
 			continue
 		}
 		parent := edit.path[:len(edit.path)-1]
@@ -190,8 +278,15 @@ func (d *configDoc) patch(edits []configEdit, createTable, cleanTable bool) (*co
 		insertions[table.header.end] = append(insertions[table.header.end], line)
 	}
 	if len(tableLines) != 0 {
-		insertions[len(d.raw)] = append(insertions[len(d.raw)], configTableGap(d.raw, d.newline)+"[model_providers.sinuo1]"+d.newline)
-		insertions[len(d.raw)] = append(insertions[len(d.raw)], tableLines...)
+		at := d.providerEnd
+		if at == 0 {
+			at = len(d.raw)
+		}
+		insertions[at] = append(insertions[at], configTableGap(d.raw[:at], d.newline)+"[model_providers.sinuo]"+d.newline)
+		insertions[at] = append(insertions[at], tableLines...)
+		if at < len(d.raw) && d.raw[at] != '\n' && d.raw[at] != '\r' {
+			insertions[at] = append(insertions[at], d.newline)
+		}
 	}
 	for offset, lines := range insertions {
 		var prefix string

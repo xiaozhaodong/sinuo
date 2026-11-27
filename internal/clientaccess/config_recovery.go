@@ -216,7 +216,7 @@ func planConfigUndo(input *configInput, record ConfigFileRecord, inMemory map[st
 			addressConflict = addressConflict || isConfigProviderAddress(field.Path)
 			continue
 		}
-		plan.edits = append(plan.edits, configEdit{field.Path, original})
+		plan.edits = append(plan.edits, configEdit{path: field.Path, after: original})
 	}
 	if subscriptionConflict && slices.ContainsFunc(plan.edits, func(edit configEdit) bool { return isConfigSelection(edit.path) }) {
 		plan.selectionConflict = true

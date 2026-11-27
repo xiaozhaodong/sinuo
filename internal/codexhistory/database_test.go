@@ -71,25 +71,25 @@ func TestDatabaseStatusAndBlockedRows(t *testing.T) {
 	if !reflect.DeepEqual(status, want) || before[0].ID != "0001" || before[2330].ID != "2331" {
 		t.Fatalf("初始库状态意外: %+v", status)
 	}
-	_, switched := loadHistoryThreads(t, path, "sinuo1")
+	_, switched := loadHistoryThreads(t, path, "sinuo")
 	if switched.Pending != 2331 {
 		t.Fatalf("切换目标后应有 2331 行待更新: %+v", switched)
 	}
 	blocked := map[string]bool{"0001": true, "2330": true}
-	n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo1", blocked)
+	n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo", blocked)
 	if err != nil || n != 2329 {
 		t.Fatalf("应更新 2329 行, 实际 %d, 错误 %v", n, err)
 	}
-	after, status := loadHistoryThreads(t, path, "sinuo1")
+	after, status := loadHistoryThreads(t, path, "sinuo")
 	want.Pending = 2
-	want.Providers = map[string]int{"openai": 2, "sinuo1": 2329}
-	want.ActiveByProvider = map[string]int{"openai": 1, "sinuo1": 1164}
-	want.ArchivedByProvider = map[string]int{"openai": 1, "sinuo1": 1165}
+	want.Providers = map[string]int{"openai": 2, "sinuo": 2329}
+	want.ActiveByProvider = map[string]int{"openai": 1, "sinuo": 1164}
+	want.ArchivedByProvider = map[string]int{"openai": 1, "sinuo": 1165}
 	if !reflect.DeepEqual(status, want) {
 		t.Fatalf("同步后状态意外: %+v", status)
 	}
 	for i, row := range after {
-		provider := "sinuo1"
+		provider := "sinuo"
 		if blocked[row.ID] {
 			provider = "openai"
 		}
@@ -97,10 +97,10 @@ func TestDatabaseStatusAndBlockedRows(t *testing.T) {
 			t.Fatalf("线程 %q 的 provider 或非 provider 字段意外变化", row.ID)
 		}
 	}
-	if n, err := changeRows(t.Context(), fixtureStore(t, path), after, "sinuo1", blocked); n != 0 || err != nil {
+	if n, err := changeRows(t.Context(), fixtureStore(t, path), after, "sinuo", blocked); n != 0 || err != nil {
 		t.Fatalf("重复执行更新 %d 行, 错误 %v", n, err)
 	}
-	if err := undoRows(t.Context(), fixtureStore(t, path), before, "sinuo1", blocked); err != nil {
+	if err := undoRows(t.Context(), fixtureStore(t, path), before, "sinuo", blocked); err != nil {
 		t.Fatal(err)
 	}
 	undone, _ := loadHistoryThreads(t, path, "openai")
@@ -143,16 +143,16 @@ func TestDatabaseNoThreadsOrNullProvider(t *testing.T) {
 	}
 	defer db.Close()
 	execHistorySQL(t, db, `CREATE TABLE unrelated (id TEXT)`)
-	if _, _, err := readThreads(t.Context(), path, "sinuo1"); err == nil || !strings.Contains(err.Error(), "threads") {
+	if _, _, err := readThreads(t.Context(), path, "sinuo"); err == nil || !strings.Contains(err.Error(), "threads") {
 		t.Fatalf("应报告缺少 threads 表: %v", err)
 	}
 	execHistorySQL(t, db, `CREATE TABLE threads (id TEXT, model_provider TEXT, cwd TEXT, rollout_path TEXT, archived INTEGER)`)
 	execHistorySQL(t, db, `INSERT INTO threads VALUES ('null-provider', NULL, '', '', 0)`)
-	if _, _, err := readThreads(t.Context(), path, "sinuo1"); err == nil || !strings.Contains(err.Error(), "null-provider") {
+	if _, _, err := readThreads(t.Context(), path, "sinuo"); err == nil || !strings.Contains(err.Error(), "null-provider") {
 		t.Fatalf("应报告 schema 不兼容的 NULL provider 行: %v", err)
 	}
 	missing := filepath.Join(t.TempDir(), "missing.sqlite")
-	if _, _, err := readThreads(t.Context(), missing, "sinuo1"); err == nil {
+	if _, _, err := readThreads(t.Context(), missing, "sinuo"); err == nil {
 		t.Fatal("读取不存在的库应报错")
 	}
 	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
@@ -163,21 +163,21 @@ func TestDatabaseNoThreadsOrNullProvider(t *testing.T) {
 func TestDatabaseRejectsStaleRowsAndCommitsNoPartialWrite(t *testing.T) {
 	path, db := newHistoryDatabase(t)
 	execHistorySQL(t, db, `INSERT INTO threads(id, model_provider) VALUES ('a', 'local'), ('b', 'custom')`)
-	before, _ := loadHistoryThreads(t, path, "sinuo1")
+	before, _ := loadHistoryThreads(t, path, "sinuo")
 	execHistorySQL(t, db, `UPDATE threads SET updated_at = 1000 WHERE id = 'b'`)
-	if n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo1", nil); n != 0 || err == nil || !strings.Contains(err.Error(), `"b"`) {
+	if n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo", nil); n != 0 || err == nil || !strings.Contains(err.Error(), `"b"`) {
 		t.Fatalf("应报告 b 行已变化, 更新 %d 行, 错误 %v", n, err)
 	}
-	current, _ := loadHistoryThreads(t, path, "sinuo1")
+	current, _ := loadHistoryThreads(t, path, "sinuo")
 	if current[0].Provider != "local" || current[1].Provider != "custom" {
 		t.Fatalf("并发变更导致事务写入: %+v", current)
 	}
 	t.Run("第二行语句失败", func(t *testing.T) {
 		execHistorySQL(t, db, `CREATE TRIGGER fail_b BEFORE UPDATE OF model_provider ON threads WHEN new.id = 'b' BEGIN SELECT RAISE(ABORT, '故障注入'); END`)
-		if n, err := changeRows(t.Context(), fixtureStore(t, path), current, "sinuo1", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "故障注入") {
+		if n, err := changeRows(t.Context(), fixtureStore(t, path), current, "sinuo", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "故障注入") {
 			t.Fatalf("应回滚首行, 更新 %d 行, 错误 %v", n, err)
 		}
-		unchanged, _ := loadHistoryThreads(t, path, "sinuo1")
+		unchanged, _ := loadHistoryThreads(t, path, "sinuo")
 		if !reflect.DeepEqual(current, unchanged) {
 			t.Fatalf("故障后发生部分写入: %+v", unchanged)
 		}
@@ -185,10 +185,10 @@ func TestDatabaseRejectsStaleRowsAndCommitsNoPartialWrite(t *testing.T) {
 	})
 	t.Run("写入后回读变化", func(t *testing.T) {
 		execHistorySQL(t, db, `CREATE TRIGGER touch AFTER UPDATE OF model_provider ON threads BEGIN UPDATE threads SET title = '变化' WHERE id = new.id; END`)
-		if n, err := changeRows(t.Context(), fixtureStore(t, path), current, "sinuo1", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "回读") {
+		if n, err := changeRows(t.Context(), fixtureStore(t, path), current, "sinuo", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "回读") {
 			t.Fatalf("应发现回读不符, 更新 %d 行, 错误 %v", n, err)
 		}
-		unchanged, _ := loadHistoryThreads(t, path, "sinuo1")
+		unchanged, _ := loadHistoryThreads(t, path, "sinuo")
 		if !reflect.DeepEqual(current, unchanged) {
 			t.Fatalf("回读不符后发生部分写入: %+v", unchanged)
 		}
@@ -197,7 +197,7 @@ func TestDatabaseRejectsStaleRowsAndCommitsNoPartialWrite(t *testing.T) {
 	t.Run("触发器写入其他表", func(t *testing.T) {
 		execHistorySQL(t, db, `CREATE TABLE unexpected (id TEXT)`)
 		execHistorySQL(t, db, `CREATE TRIGGER side_effect AFTER UPDATE OF model_provider ON threads BEGIN INSERT INTO unexpected VALUES (new.id); END`)
-		if n, err := changeRows(t.Context(), fixtureStore(t, path), current, "sinuo1", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "实际改变了") {
+		if n, err := changeRows(t.Context(), fixtureStore(t, path), current, "sinuo", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "实际改变了") {
 			t.Fatalf("应发现触发器的写入, 更新 %d 行, 错误 %v", n, err)
 		}
 		var n int
@@ -210,24 +210,24 @@ func TestDatabaseRejectsStaleRowsAndCommitsNoPartialWrite(t *testing.T) {
 func TestDatabaseUndoRetainsLaterEditsAndRestoresOtherRows(t *testing.T) {
 	path, db := newHistoryDatabase(t)
 	execHistorySQL(t, db, `INSERT INTO threads(id, model_provider) VALUES ('a-restore', 'local'), ('b-edited', 'local'),
-		('c-already-target', 'sinuo1'), ('d-blocked', 'custom'), ('e-deleted', 'other'), ('f-new-provider', 'local')`)
-	before, _ := loadHistoryThreads(t, path, "sinuo1")
+		('c-already-target', 'sinuo'), ('d-blocked', 'custom'), ('e-deleted', 'other'), ('f-new-provider', 'local')`)
+	before, _ := loadHistoryThreads(t, path, "sinuo")
 	blocked := map[string]bool{"d-blocked": true}
-	if n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo1", blocked); n != 4 || err != nil {
+	if n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo", blocked); n != 4 || err != nil {
 		t.Fatalf("更新 %d 行, 错误 %v", n, err)
 	}
 	execHistorySQL(t, db, `UPDATE threads SET updated_at_ms = 1000 WHERE id = 'b-edited'`)
 	execHistorySQL(t, db, `DELETE FROM threads WHERE id = 'e-deleted'`)
 	execHistorySQL(t, db, `UPDATE threads SET model_provider = 'later' WHERE id = 'f-new-provider'`)
-	execHistorySQL(t, db, `INSERT INTO threads(id, model_provider) VALUES ('g-new', 'sinuo1')`)
-	undoErr := undoRows(t.Context(), fixtureStore(t, path), before, "sinuo1", blocked)
+	execHistorySQL(t, db, `INSERT INTO threads(id, model_provider) VALUES ('g-new', 'sinuo')`)
+	undoErr := undoRows(t.Context(), fixtureStore(t, path), before, "sinuo", blocked)
 	for _, id := range []string{"b-edited", "e-deleted", "f-new-provider"} {
 		if undoErr == nil || !strings.Contains(undoErr.Error(), id) {
 			t.Fatalf("未报告 %s 冲突: %v", id, undoErr)
 		}
 	}
-	after, _ := loadHistoryThreads(t, path, "sinuo1")
-	want := map[string]string{"a-restore": "local", "b-edited": "sinuo1", "c-already-target": "sinuo1", "d-blocked": "custom", "f-new-provider": "later", "g-new": "sinuo1"}
+	after, _ := loadHistoryThreads(t, path, "sinuo")
+	want := map[string]string{"a-restore": "local", "b-edited": "sinuo", "c-already-target": "sinuo", "d-blocked": "custom", "f-new-provider": "later", "g-new": "sinuo"}
 	for _, row := range after {
 		if want[row.ID] != row.Provider {
 			t.Fatalf("线程 %q 的 provider 不符: %q", row.ID, row.Provider)
@@ -241,7 +241,7 @@ func TestDatabaseUndoRetainsLaterEditsAndRestoresOtherRows(t *testing.T) {
 func TestDatabaseRejectsWriteAndCommitLocks(t *testing.T) {
 	path, db := newHistoryDatabase(t)
 	execHistorySQL(t, db, `INSERT INTO threads(id, model_provider) VALUES ('example', 'local')`)
-	before, _ := loadHistoryThreads(t, path, "sinuo1")
+	before, _ := loadHistoryThreads(t, path, "sinuo")
 	for _, mode := range []string{"BEGIN IMMEDIATE", "BEGIN"} {
 		t.Run(mode, func(t *testing.T) {
 			conn, err := db.Conn(t.Context())
@@ -258,11 +258,11 @@ func TestDatabaseRejectsWriteAndCommitLocks(t *testing.T) {
 				t.Fatal(err)
 			}
 			// IMMEDIATE 挡住 BEGIN，普通读锁允许更新随后挡住 COMMIT。
-			n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo1", nil)
+			n, err := changeRows(t.Context(), fixtureStore(t, path), before, "sinuo", nil)
 			if n != 0 || !isSQLiteLocked(err) {
 				t.Fatalf("应证实写入未提交, 更新 %d 行, 错误 %v", n, err)
 			}
-			unchanged, _ := loadHistoryThreads(t, path, "sinuo1")
+			unchanged, _ := loadHistoryThreads(t, path, "sinuo")
 			if !reflect.DeepEqual(unchanged, before) {
 				t.Fatalf("锁定时发生写入: %+v", unchanged)
 			}
@@ -288,14 +288,14 @@ func TestDatabaseBackupIncludesOnlyCommittedWAL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.ExecContext(context.Background(), `ROLLBACK`)
-	if _, err := conn.ExecContext(t.Context(), `INSERT INTO threads(id, model_provider) VALUES ('uncommitted', 'sinuo1')`); err != nil {
+	if _, err := conn.ExecContext(t.Context(), `INSERT INTO threads(id, model_provider) VALUES ('uncommitted', 'sinuo')`); err != nil {
 		t.Fatal(err)
 	}
 	backup := filepath.Join(t.TempDir(), "state.sqlite.bak")
 	if err := backupDatabase(t.Context(), path, backup); err != nil {
 		t.Fatal(err)
 	}
-	threads, status := loadHistoryThreads(t, backup, "sinuo1")
+	threads, status := loadHistoryThreads(t, backup, "sinuo")
 	if len(threads) != 1 || threads[0].ID != "committed-to-wal" || status.Pending != 1 {
 		t.Fatalf("备份未隔离 WAL 中已提交和未提交的事务: %+v %+v", threads, status)
 	}
@@ -341,7 +341,7 @@ func TestDatabaseBackfillWaitAndLock(t *testing.T) {
 	if err != nil || !busy[path] {
 		t.Fatalf("持续回填应超时并标为忙: %v %v", busy, err)
 	}
-	if n, err := changeRows(t.Context(), fixtureStore(t, path), nil, "sinuo1", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "正在回填") {
+	if n, err := changeRows(t.Context(), fixtureStore(t, path), nil, "sinuo", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "正在回填") {
 		t.Fatalf("执行的写事务应拒绝正在回填的库: %v %v", n, err)
 	}
 	execHistorySQL(t, db, `PRAGMA journal_mode = WAL`)
@@ -400,7 +400,7 @@ func BenchmarkDatabaseBatch(b *testing.B) {
 			backupDir := b.TempDir()
 			var backupBytes int64
 			for i := 0; b.Loop(); i++ {
-				before, status := loadHistoryThreads(b, path, "sinuo1")
+				before, status := loadHistoryThreads(b, path, "sinuo")
 				if status.Pending != size {
 					b.Fatalf("应有 %d 行待更新, 实际 %d", size, status.Pending)
 				}
@@ -408,10 +408,10 @@ func BenchmarkDatabaseBatch(b *testing.B) {
 				if err := backupDatabase(b.Context(), path, backup); err != nil {
 					b.Fatal(err)
 				}
-				if n, err := changeRows(b.Context(), fixtureStore(b, path), before, "sinuo1", nil); n != size || err != nil {
+				if n, err := changeRows(b.Context(), fixtureStore(b, path), before, "sinuo", nil); n != size || err != nil {
 					b.Fatalf("应更新 %d 行, 实际 %d, 错误 %v", size, n, err)
 				}
-				if _, status := loadHistoryThreads(b, path, "sinuo1"); status.Pending != 0 {
+				if _, status := loadHistoryThreads(b, path, "sinuo"); status.Pending != 0 {
 					b.Fatalf("回读仍有 %d 行待更新", status.Pending)
 				}
 				b.StopTimer()
@@ -420,7 +420,7 @@ func BenchmarkDatabaseBatch(b *testing.B) {
 					b.Fatal(err)
 				}
 				backupBytes = info.Size()
-				if err := undoRows(b.Context(), fixtureStore(b, path), before, "sinuo1", nil); err != nil {
+				if err := undoRows(b.Context(), fixtureStore(b, path), before, "sinuo", nil); err != nil {
 					b.Fatal(err)
 				}
 				b.StartTimer()
@@ -447,8 +447,8 @@ func TestStatusUsesOnlyIndexColumns(t *testing.T) {
 	}
 	defer db.Close()
 	execHistorySQL(t, db, "CREATE TABLE threads(id TEXT PRIMARY KEY,model_provider TEXT NOT NULL,archived INTEGER NOT NULL)")
-	execHistorySQL(t, db, "INSERT INTO threads VALUES('S','openai',1),('K','sinuo1',0)")
-	ids, st, err := readStoreStatus(t.Context(), path, "sinuo1")
+	execHistorySQL(t, db, "INSERT INTO threads VALUES('S','openai',1),('K','sinuo',0)")
+	ids, st, err := readStoreStatus(t.Context(), path, "sinuo")
 	if err != nil || len(ids) != 2 || st.Total != 2 || st.Pending != 1 || st.Active != 1 || st.Archived != 1 {
 		t.Fatal(ids, st, err)
 	}

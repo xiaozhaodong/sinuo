@@ -26,6 +26,7 @@
 
 /**
  * @typedef {Object} ExcludedRow
+ * @property {string} reason
  * @property {string} id
  * @property {string} path
  * @property {string} provider
@@ -41,6 +42,10 @@
 
 /**
  * @typedef {Object} LogSummary
+ * @property {number} tailUpdates
+ * @property {number} riskyRecords
+ * @property {number} extra
+ * @property {number} extraSkipped
  * @property {{ [_ in string]?: number } | null} [byProvider]
  * @property {number} update
  * @property {number} aligned
@@ -50,6 +55,16 @@
 
 /**
  * @typedef {Object} Report
+ * @property {string[] | null} [restoreScope]
+ * @property {BatchInfo[] | null} [completed]
+ * @property {StageProgress | null} [progress]
+ * @property {string} [backupDir]
+ * @property {number} [backupBytes]
+ * @property {{ [_ in string]?: number } | null} [timings]
+ * @property {string} [restoreCase]
+ * @property {number} [newThreads]
+ * @property {string[] | null} [conflicts]
+ * @property {number} [files]
  * @property {string} [token]
  * @property {string} state
  * @property {Discovery} discovery
@@ -69,7 +84,17 @@
  */
 
 /**
+ * @typedef {Object} StageProgress
+ * @property {string} phase
+ * @property {number} done
+ * @property {number} total
+ */
+
+/**
  * @typedef {Object} Store
+ * @property {string} [modifiedAt]
+ * @property {number | null} [threadCount]
+ * @property {boolean} [stale]
  * @property {string} path
  * @property {string} identity
  * @property {string} source
@@ -83,6 +108,9 @@
 
 /**
  * @typedef {Object} StoreReport
+ * @property {string} [modifiedAt]
+ * @property {number | null} [threadCount]
+ * @property {boolean} [stale]
  * @property {string} path
  * @property {string} identity
  * @property {string} source

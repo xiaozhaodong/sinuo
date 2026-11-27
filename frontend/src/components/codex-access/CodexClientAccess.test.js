@@ -36,11 +36,11 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       activeByProvider:{openai:1},archivedByProvider:{openai:1}};
     const listener = {initialized:true,enabled:true,mode:'subscription',state:'running',listenAddr:'127.0.0.1:28088',
       activeRequests:2,activeWebSockets:1,clients:['CLI work']};
-    const history = {state:'preview',discovery:{target:'openai',stores:[store],configPaths:['/tmp/config.toml']},stores:[store],unique:2,
-      logs:{update:1,aligned:0,blocked:1,skipped:{'日志未找到，续聊未验证':1}},excludedIds:1,
+    const history = {state:'preview',discovery:{target:'openai',sqlitePath:store.path,stores:[store],configPaths:['/tmp/config.toml']},stores:[store],unique:2,
+      logs:{update:1,aligned:0,blocked:1,skipped:{'日志未找到，续聊未验证':1}},excludedIds:0,
       activeExclusions:{ids:0,rows:0,files:0},archivedExclusions:{ids:1,rows:1,files:1},
       excluded:[{id:'thread-archive',path:store.path,provider:'openai',archived:true}]};
-    const diff = [{file:'/tmp/config.toml',key:'model_provider',before:'"openai"',after:'"sinuo1"'},
+    const diff = [{file:'/tmp/config.toml',key:'model_provider',before:'"openai"',after:'"sinuo"'},
       {file:'/tmp/config.toml',key:'experimental_bearer_token',after:'<入口令牌>'}];
     const status = () => ({state:'status',linked,managed:true,currentProvider:'openai',listener,pending:waiting,lastResult,generationRequestID,
       notice:suspect?'订阅直通连续返回 403':'',suggestMain:suspect,requestID:suspect?'request-403':''});
@@ -49,22 +49,22 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       switch(input.action) {
         case 'status': return status();
         case 'preview':
-          if(!linked) return {...status(),state:'preview',token:'only-listener',target:'sinuo1'};
+          if(!linked) return {...status(),state:'preview',token:'only-listener',target:'sinuo'};
           if(input.token === 'pending-batch') return {...status(),state:'preview',token:'review-token',target:'openai',history};
           if(scenario === 'scope') {
-            const base = {...status(),state:'preview',token:'scope-token',target:'sinuo1',diff,history};
+            const base = {...status(),state:'preview',token:'scope-token',target:'sinuo',diff,history};
             if(!input.stores?.length) return {...base,state:'needsSelection',history:{...history,state:'needsSelection'}};
             if(input.adopt !== true || input.mainToken !== 'demo-main-token' || input.correctURL !== true) {
               return {...base,issues:['已存在同名表'],canAdopt:true,needsMainToken:true,canCorrectURL:true};
             }
             return {...base,canCorrectURL:true};
           }
-          return {...status(),state:'preview',token:'waiting-token',target:input.operation === 'enable' ? 'openai' : 'sinuo1',diff,history,
+          return {...status(),state:'preview',token:'waiting-token',target:input.operation === 'enable' ? 'openai' : 'sinuo',diff,history,
             running:'Codex 正在使用会话库',canDefer:true};
         case 'execute':
           if(scenario === 'cancel-executing') return new Promise(resolve => { finishExecution = resolve; });
-          waiting=null; return {...status(),state:'partial',target:'sinuo1',diff,
-            history:{...history,state:'partial',stores:[{...store,updated:1,pending:1}]}};
+          waiting=null; return {...status(),state:'partial',target:'sinuo',diff,
+            history:{...history,excludedIds:1,state:'partial',stores:[{...store,updated:1,pending:1}]}};
         case 'cancel':
           if(finishExecution) {
             finishExecution({...status(),state:'rolledBack'});
@@ -91,7 +91,7 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
           waiting=null;
           generationRequestID='completed-response';
           lastResult={state:'partial',batchId:'pending-batch',operation:'enable',target:'openai',listener,
-            history:{...history,state:'partial',stores:[{...store,updated:1,pending:1}]}};
+            history:{...history,excludedIds:1,state:'partial',stores:[{...store,updated:1,pending:1}]}};
           client.refresh();
         }},'模拟检测到退出并完成'),
         React.createElement('button',{onClick:client.refresh},'刷新全局状态'));
@@ -112,8 +112,8 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
     const same = (a,b) => JSON.stringify(a)===JSON.stringify(b);
     (async()=>{
       await wait(()=>has('停用 Codex 独立入口') && has('选择实际使用的库'));
-      check(button('确认所选库并预览').disabled,'需明确选择候选库');
-      checkboxes()[0].click();await when('确认所选库并预览');
+      check(checkboxes()[0].checked,'应预选配置指向的库');
+      await when('确认所选库并预览');
       await wait(()=>has('核对配置冲突与凭据'));
       const field = document.querySelector('#client-access-main-token');
       check(field.type==='password','凭据须遮蔽');

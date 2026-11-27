@@ -24,7 +24,7 @@ func (p *ConfigPlan) planProvider() {
 		return
 	}
 	if registered && !exists || !registered && p.opts.Action == ConfigMaintain {
-		p.block(p.main, managedProviderTable, errors.New("未找到已注册的 sinuo1 表"))
+		p.block(p.main, managedProviderTable, errors.New("未找到已注册的 sinuo 表"))
 		return
 	}
 	if p.opts.MainPort < 1 || p.opts.MainPort > 65535 {
@@ -74,6 +74,9 @@ func (p *ConfigPlan) managedTableRegistration() (registered, stale bool) {
 			continue
 		}
 		if f := baseline.find(p.main.file.LogicalPath); f != nil && f.ProviderRegistered {
+			if f.ProviderName != "" && f.ProviderName != managedProviderTable[1] || f.ProviderName == "" && p.hasTable(p.main, []string{"model_providers", "sinuo1"}) {
+				continue
+			}
 			if !f.matches(p.main.file) {
 				return false, true
 			}
@@ -148,20 +151,20 @@ func (p *ConfigPlan) planAdoption(desired []configProviderField) {
 	p.CanAdopt = compatible && !p.NeedsMainToken && len(p.Blockers) == 0
 	if p.CanAdopt && p.opts.AdoptExisting {
 		p.next.register(p.main.file)
-		p.Notes = append(p.Notes, "采用已有 sinuo1 表并保留原字段")
+		p.Notes = append(p.Notes, "采用已有 sinuo 表并保留原字段")
 		return
 	}
-	p.block(p.main, managedProviderTable, errors.New("已有同名 sinuo1 表，须确认采用兼容配置或手动处理"))
+	p.block(p.main, managedProviderTable, errors.New("已有同名 sinuo 表，须确认采用兼容配置或手动处理"))
 }
 
 func (p *ConfigPlan) checkManagedProvider(desired []configProviderField) {
 	compatible := p.providerCompatibility(desired, false)
 	if p.opts.Action != ConfigMaintain {
 		if !compatible {
-			if p.TargetProvider == "sinuo1" {
+			if p.TargetProvider == "sinuo" {
 				p.block(p.main, managedProviderTable, errors.New("受管 provider 与主端口设置存在差异，请单独预览维护"))
 			} else {
-				p.Notes = append(p.Notes, "sinuo1 的主端口地址或认证存在差异，下次使用前请预览维护")
+				p.Notes = append(p.Notes, "sinuo 的主端口地址或认证存在差异，下次使用前请预览维护")
 			}
 		}
 		return
@@ -182,6 +185,17 @@ func (p *ConfigPlan) checkManagedProvider(desired []configProviderField) {
 
 func (p *ConfigPlan) planSubscriptionURL() {
 	before := p.stringField(p.main, subscriptionAddress)
+	if !before.present && p.next.PausedURL.Present {
+		saved, err := p.next.PausedURL.restore(subscriptionAddress)
+		if err != nil {
+			p.block(p.main, subscriptionAddress, err)
+			return
+		}
+		p.change(p.main, subscriptionAddress, before, saved, false)
+		p.next.PausedURL = ConfigFieldValue{}
+		p.next.PausedAssignment = nil
+		return
+	}
 	if p.verifiesSubscriptionURL(before.stringValue()) {
 		return
 	}

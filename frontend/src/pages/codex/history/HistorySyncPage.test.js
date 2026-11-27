@@ -31,13 +31,13 @@ test('同步会话组件支持预览、取消、确认、分页明细和恢复',
     const base = {discovery,stores:[store],unique:2,logs:{update:1,aligned:0,blocked:1,skipped:{'日志未找到，续聊未验证':1}},
       excludedIds:1,activeExclusions:{ids:0,rows:0,files:0},archivedExclusions:{ids:1,rows:1,files:1},
       excluded:[{id:'thread-archived',path:store.path,provider:'openai',archived:true}]};
-    let recovery = false;
+    let recovery = false, repaired = false;
     async function invoke(input) {
       calls.push(input);
       switch(input.action) {
         case 'pending': return {state:'pending',unfinished:recovery ? [{id:'batch-id'}] : []};
         case 'status': return {...base,state:'status',token:'status-token'};
-        case 'preview': return {...base,state:'preview',token:'preview-token'};
+        case 'preview': return {...base,excludedIds:repaired?0:1,state:'preview',token:'preview-token'};
         case 'execute': return {...base,state:'partial',stores:[{...store,updated:1,pending:1}]};
         case 'cancel': return {};
         case 'inspect':return {state:'recovery',batchId:'batch-id',message:'已核对',canResume:recovery==='resume',canFinish:recovery==='finish'};
@@ -54,7 +54,8 @@ test('同步会话组件支持预览、取消、确认、分页明细和恢复',
     const when = async label => {await wait(()=>button(label) && !button(label).disabled);button(label).click()};
     (async()=>{
       await when('预览同步'); await wait(()=>button('执行同步')); check(button('执行同步').disabled,'须确认');
-      await when('取消');await when('预览同步');await wait(()=>button('执行同步'));
+      document.querySelector('input[type=checkbox]').click();check(button('执行同步').disabled,'有排除项必须拦住整批');
+      repaired=true;await when('取消');await when('预览同步');await wait(()=>button('执行同步'));
       document.querySelector('input[type=checkbox]').click();await when('执行同步');
       await wait(()=>document.body.innerText.includes('部分完成'));
       check(document.body.innerText.includes('thread-archived') && document.body.innerText.includes('归档'),'缺少排除明细');

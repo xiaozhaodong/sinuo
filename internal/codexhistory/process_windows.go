@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -164,6 +165,25 @@ func codexOpenFiles(ctx context.Context, stores []Store) (map[int]codexProcess, 
 }
 
 func openedStoreFiles(ctx context.Context, paths []string) ([]openedFile, error) {
+	var protected []string
+	for _, p := range paths {
+		if filepath.Base(p) == ".sqlite-maintenance.lock" {
+			f, err := os.OpenFile(p, os.O_RDWR, 0)
+			if err != nil {
+				return nil, err
+			}
+			err = acquireJournalFileLock(f)
+			f.Close()
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+				return nil, err
+			}
+		}
+		protected = append(protected, p)
+	}
+	paths = protected
 	users, err := windowsFileUsers(ctx, paths)
 	if err != nil {
 		return nil, err
@@ -173,7 +193,7 @@ func openedStoreFiles(ctx context.Context, paths []string) ([]openedFile, error)
 		files = append(files, openedFile{
 			pid: int(user.PID), command: windows.UTF16ToString(user.Name[:]),
 			// Restart Manager 不报告句柄访问模式。
-			path: paths[0],
+			path: "所选数据库、会话日志或维护锁",
 		})
 	}
 	return files, nil

@@ -117,22 +117,22 @@ func TestCodexHistoryIdleIgnoresSelfAndRefusesWriters(t *testing.T) {
 		}
 		return files, nil
 	}
-	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err != nil {
-		t.Fatalf("own connection and read-only handles should pass: %v", err)
+	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err == nil || !strings.Contains(err.Error(), "sqlite3") {
+		t.Fatalf("外部只读句柄也应阻止同步: %v", err)
 	}
 	files = append(files, openedFile{pid: os.Getpid() + 2, command: "writer", path: wal, access: "w"})
 	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err == nil || !strings.Contains(err.Error(), "writer") {
 		t.Fatalf("foreign writer should block: %v", err)
 	}
-	files = files[:2]
+	files = files[:1]
 	pid := os.Getpid() + 3
 	processes[pid] = codexProcess{pid: pid, executable: "codex", launch: processLaunch{known: true, home: home, appServer: true}}
-	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err == nil || !strings.Contains(err.Error(), "app-server") {
-		t.Fatalf("Codex startup should block: %v", err)
+	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err != nil {
+		t.Fatalf("空闲后台进程应通过: %v", err)
 	}
 	processes[pid] = codexProcess{pid: pid, executable: "codex", launch: processLaunch{known: true, home: codexTempDir(t)}}
-	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err == nil {
-		t.Fatal("另一个 home 的客户端仍在运行，应要求完全退出")
+	if err := checkIdleWithProcesses(t.Context(), stores, inspect, active); err != nil {
+		t.Fatal("其他 home 空闲进程不应阻止")
 	}
 	replacement := codexFixture(t, home, "replacement", "new database identity")
 	if err := os.Rename(replacement, filepath.Join(home, stateDBName)); err != nil {
@@ -183,7 +183,11 @@ func TestCodexHistoryExitInstructions(t *testing.T) {
 					active[pid] = codexProcess{pid: pid, executable: proc.exe, desktop: desktop, launch: readProcessLaunch(append([]string{proc.exe}, proc.args...), nil)}
 				}
 			}
-			err := checkIdleWithProcesses(t.Context(), []Store{{Path: db, Identity: id}}, func(context.Context, []string) ([]openedFile, error) { return nil, nil }, func(context.Context) (map[int]codexProcess, error) { return active, nil })
+			files := []openedFile{}
+			for pid, p := range active {
+				files = append(files, openedFile{pid: pid, command: p.executable, path: db})
+			}
+			err := checkIdleWithProcesses(t.Context(), []Store{{Path: db, Identity: id}}, func(context.Context, []string) ([]openedFile, error) { return files, nil }, func(context.Context) (map[int]codexProcess, error) { return active, nil })
 			if len(tt.want) == 0 {
 				if err != nil {
 					t.Fatal(err)

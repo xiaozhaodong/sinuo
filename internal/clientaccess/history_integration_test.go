@@ -98,6 +98,7 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		t.Helper()
 		path := filepath.Join(sessions, id+".jsonl")
 		body := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"model_provider\":%q,\"history_mode\":\"paginated\"}}\n{\"message\":%q}\n", id, provider, "原消息-"+id)
+		body = strings.Replace(body, "}}\n", "}}"+strings.Repeat(" ", 6-len(provider))+"\n", 1)
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -116,6 +117,7 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"model_provider\":%q,\"history_mode\":\"paginated\"}}\n{\"message\":%q}\n", id, provider, "原消息-"+id)
+		want = strings.Replace(want, "}}\n", "}}"+strings.Repeat(" ", 6-len(provider))+"\n", 1)
 		if string(body) != want {
 			t.Fatalf("会话 %s 的日志与预期不符", id)
 		}
@@ -128,7 +130,7 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		}
 	}
 
-	insertThread("S", "sinuo1", 1)
+	insertThread("S", "sinuo", 1)
 	var started, stopped int
 	endpoint := &historyIntegrationEndpoint{current: Listener{
 		Settings:    Settings{Mode: "subscription", ListenHost: "127.0.0.1", ListenPort: 28088, WSCompression: "auto"},
@@ -138,13 +140,13 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		t.Helper()
 		if next.Enabled {
 			assertProvider("local")
-			assertThread("S", "sinuo1", 1)
+			assertThread("S", "sinuo", 1)
 			started++
 			return
 		}
-		assertProvider("sinuo1")
-		assertThread("S", "sinuo1", 1)
-		assertThread("K", "sinuo1", 0)
+		assertProvider("sinuo")
+		assertThread("S", "sinuo", 1)
+		assertThread("K", "sinuo", 0)
 		stopped++
 	}
 	manager := NewManager(ctx, filepath.Join(appHome, "private-operation"), endpoint, history, nil)
@@ -165,8 +167,8 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 				}
 			} else {
 				assertProvider("openai")
-				assertThread("S", "sinuo1", 1)
-				assertThread("K", "sinuo1", 0)
+				assertThread("S", "sinuo", 1)
+				assertThread("K", "sinuo", 0)
 				if started != 1 || stopped != 0 {
 					t.Fatal("停订仍应保留监听，直至配置写入并回读")
 				}
@@ -213,18 +215,81 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		started != 0 || stopped != 0 || configContents(t, config) != original {
 		t.Fatalf("取消预览后仍能提交或发生写入：%v", err)
 	}
-	assertThread("S", "sinuo1", 1)
+	assertThread("S", "sinuo", 1)
 	run("enable", "openai", 1)
 	assertProvider("openai")
 	assertThread("S", "openai", 1)
 	insertThread("K", "openai", 0)
-	run("disable", "sinuo1", 2)
-	assertProvider("sinuo1")
-	assertThread("S", "sinuo1", 1)
-	assertThread("K", "sinuo1", 0)
+	run("disable", "sinuo", 2)
+	assertProvider("sinuo")
+	assertThread("S", "sinuo", 1)
+	assertThread("K", "sinuo", 0)
 	finalConfig := configContents(t, config)
 	if started != 1 || stopped != 1 || len(byBatch) != 2 || !strings.Contains(finalConfig, "model = 'fixture-model'") ||
 		!strings.Contains(finalConfig, "[model_providers.local]\nname = 'Fixture'\nstream_max_retries = 7\n") {
 		t.Fatal("双向切换的监听次数、批次或非受管字段不符")
+	}
+}
+
+func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
+	for _, used := range []bool{false, true} {
+		t.Run(fmt.Sprint(used), func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			t.Setenv("CODEX_SQLITE_HOME", "")
+			h := codexhistory.NewWithProcessChecks(home, filepath.Join(root, "history"), func(context.Context, string, []codexhistory.Store) ([]codexhistory.StoreUse, error) { return nil, nil }, func(context.Context, []codexhistory.Store) error { return nil })
+			ep := &historyIntegrationEndpoint{current: Listener{Settings: Settings{Enabled: true, Mode: "subscription", ListenHost: "127.0.0.1", ListenPort: 28088, WSCompression: "auto"}, State: "running", Initialized: true, Revision: 1}, check: func(Settings) {}}
+			m := NewManager(t.Context(), filepath.Join(root, "private"), ep, h, nil)
+			defer m.Close()
+			path := filepath.Join(home, "config.toml")
+			// 与本机配置同形，凭据和地址仅使用测试值。
+			urlLine := "  openai_base_url  =  '" + fixtureSubscriptionURL + "' # 订阅原文\n"
+			raw := "# model_provider = 'local'\nmodel = 'example'\n" + urlLine + "project_root_markers = ['.git']\n\n# [model_providers.local]\n[model_providers.deepseek]\nname = 'example'\n\n[[skills.config]]\npath = 'example'\n\n"
+			configFixture(t, path, raw)
+			p := accessPreview(t, m, "disable")
+			if strings.Contains(fmt.Sprint(p.ConfigTOML), fixtureSubscriptionURL) || strings.Contains(fmt.Sprint(p.ConfigTOML), fixtureMainBearer) {
+				t.Fatal("预览泄露凭据")
+			}
+			r := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
+			if r.State != "complete" {
+				t.Fatal(r.State, r.Message)
+			}
+			switched := configContents(t, path)
+			if !strings.HasPrefix(switched, "# model_provider = 'local'\nmodel_provider = \"sinuo\"\n") || strings.Contains(switched, "openai_base_url") || strings.Index(switched, "[model_providers.sinuo]") > strings.Index(switched, "[[skills.config]]") {
+				t.Fatal("配置位置或 URL 删除不符")
+			}
+			edit := "# 用户追加的注释\n"
+			if used {
+				configFixture(t, path, switched+edit)
+			}
+			preview := invokeAccess(t, m, Input{Action: "previewRestore", Token: r.BatchID})
+			if preview.History.RestoreCase != map[bool]string{false: "A", true: "B"}[used] {
+				t.Fatal(preview.History.RestoreCase)
+			}
+			restored := invokeAccess(t, m, Input{Action: "restoreCompleted", Token: r.BatchID})
+			if restored.State != "rolledBack" || !restored.Listener.Enabled || restored.CurrentProvider != "openai" || restored.Managed {
+				t.Fatal(restored.State, restored.Message)
+			}
+			got := configContents(t, path)
+			if !used && got != raw || used && (!strings.HasSuffix(got, edit) || strings.Contains(got, "[model_providers.sinuo]") || !strings.Contains(got, urlLine)) {
+				t.Fatal("配置原文或用户编辑未恢复")
+			}
+			st, err := m.read()
+			if err != nil || len(st.Baselines) != 0 || st.SinceKey != "" || !st.Since.IsZero() || !ep.current.Enabled {
+				t.Fatal("接入记录或监听未还原", err)
+			}
+			invokeAccess(t, m, Input{Action: "undoRestore", Token: r.BatchID})
+			want := switched
+			if used {
+				want += edit
+			}
+			if configContents(t, path) != want || ep.current.Enabled {
+				t.Fatal("还原前状态未恢复")
+			}
+			invokeAccess(t, m, Input{Action: "discardBackup", Token: r.BatchID})
+			st, err = m.read()
+			if err != nil || st.LastSwitch != nil {
+				t.Fatal("清理后仍可还原", err)
+			}
+		})
 	}
 }

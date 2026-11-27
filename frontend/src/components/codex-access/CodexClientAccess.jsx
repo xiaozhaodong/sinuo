@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Cable } from 'lucide-react';
+import { Cable } from 'lucide-react';
 import { FormBlock, FormRow, FormSection } from '@components/desktop/FormSection.jsx';
 import { Button } from '@components/ui';
 import { AlertDialog } from '@components/ui/ConfirmDialog.jsx';
 import { resolveErrorMessage } from '@utils/errors.js';
 import { getWailsMethod, initWails, isWailsEnvironment, subscribeToEvent } from '@utils/wailsApi.js';
+import { SyncProgress, StoreFacts, defaultStoreIDs } from './SyncProgress.jsx';
 import HistoryReport from './HistoryReport.jsx';
 import { subscriptionProxyStateMeta } from './subscriptionProxyViewModel.js';
 
@@ -178,25 +179,31 @@ function ConfigPreview({ report, operation }) {
   const diff = report.diff || [];
   const discovery = report.history?.discovery;
   const configPaths = [...new Set([...(discovery?.configPaths || []), ...diff.map(row => row.file)].filter(Boolean))];
-  return <FormSection title={diff.length ? '客户端配置差异（已脱敏）' : '客户端配置'} description={report.profile ? `Profile ${report.profile}` : undefined}>
-    <FormBlock>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span>当前 provider <code className="font-semibold">{report.currentProvider || '待核对'}</code></span>
-        {report.target && <><ArrowRight size={14} className="text-fg-subtle" />
-          <span>目标 provider <code className="font-semibold text-accent-fg">{report.target}</code></span></>}
-      </div>
-      {discovery?.providerSource && <p className="mt-1 break-all text-xs text-fg-muted">生效层 · {discovery.providerSource}</p>}
-      {configPaths.map(file => <p key={file} className="mt-1 break-all text-xs text-fg-muted">{file}</p>)}
-      {operation === 'detach' && <p className="mt-2 text-xs text-fg-muted">保留 sinuo1 表及其中的入口令牌。会话历史可在恢复配置后手动同步。</p>}
-    </FormBlock>
-    {diff.map(({ file, key, before, after }, index) => <FormBlock key={`${file}:${key}:${index}`}>
-      <div className="break-all font-mono text-xs font-semibold text-fg">{key}</div>
-      <p className="mt-1 break-all text-xs text-fg-muted">{file}</p>
-      <div className="mt-2 space-y-1 font-mono text-xs">
-        <p className="break-all rounded bg-danger-soft px-2 py-1 text-danger"><span aria-label="原值">−</span> {before || '缺省'}</p>
-        <p className="break-all rounded bg-success-soft px-2 py-1 text-success"><span aria-label="新值">+</span> {after || '缺省'}</p>
-      </div>
-    </FormBlock>)}
+  const absent = value => !value || value === '（缺省）';
+  return <FormSection title="客户端配置" description={report.profile && `Profile ${report.profile}`}>
+    {configPaths.map(file => {
+      const rows = diff.filter(row => row.file === file);
+      const replaced = rows.filter(row => !absent(row.before) && !absent(row.after));
+      const removed = rows.filter(row => absent(row.after));
+      const groups = new Map();
+      for (const row of rows.filter(row => !absent(row.after))) {
+        const pieces = row.key.split('.');
+        const key = pieces.pop();
+        const group = pieces.join('.');
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(`${key} = ${row.after.startsWith('（') ? JSON.stringify(row.after) : row.after}`);
+      }
+      const toml = report.configTOML?.[file] || [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([group, lines]) =>
+        [...(group ? [`[${group}]`] : []), ...lines].join('\n')).join('\n\n');
+      return <FormBlock key={file}>
+        <p className="break-all text-xs"><strong>{report.currentProvider || '缺省'}{report.target && ` → ${report.target}`}</strong> · {file}</p>
+        {toml && <pre className="mt-2 overflow-auto rounded bg-pane p-2 text-xs">{toml}</pre>}
+        {replaced.map(row => <p key={row.key} className="mt-1 break-all text-xs">替换 {row.key} · {row.before} → {row.after}</p>)}
+        {removed.map(row => <p key={row.key} className="mt-1 text-xs">{row.key} · {row.key === 'openai_base_url' ? '删除（原文已保存）' : '删除'}</p>)}
+      </FormBlock>;
+    })}
+    {!configPaths.length && <FormBlock>{report.currentProvider}{report.target && ` → ${report.target}`}</FormBlock>}
+    {operation === 'detach' && <FormBlock>保留 sinuo 表及其入口令牌。</FormBlock>}
   </FormSection>;
 }
 
@@ -208,7 +215,7 @@ function StoreSelection({ discovery, selected, onToggle, disabled }) {
         <input type="checkbox" checked={selected.includes(store.identity)} disabled={disabled || store.conflictingAliases}
           onChange={() => onToggle(store.identity)} />
         <span className="min-w-0 break-all">
-          {store.path}<br />{store.source}{store.candidate && ' · 候选库'}{store.conflictingAliases && ' · 库用途冲突'}
+          {store.path}<br />{store.source}<StoreFacts store={store} />{store.candidate && ' · 候选库'}{store.conflictingAliases && ' · 库用途冲突'}
         </span>
       </label>
       {(store.uses || []).map((use, i) => <p key={i} className="ml-5 text-xs text-fg-muted">
@@ -235,8 +242,10 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(intent.result ? '' : 'status');
   const [cancelSent, setCancelSent] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const active = useRef(false);
   const performing = useRef(false);
+  const previewToken = useRef('');
   const seenLiveStatus = useRef(liveStatus);
 
   const updateReport = useCallback((next) => {
@@ -253,8 +262,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
     }
     if (next.state === 'needsSelection') {
       const discovery = next.history?.discovery;
-      setSelected((discovery?.stores || []).filter(store => !store.candidate && !store.conflictingAliases &&
-        (!store.target || store.target === discovery.target)).map(store => store.identity));
+      setSelected(defaultStoreIDs(discovery));
     }
   }, []);
 
@@ -262,6 +270,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
     if (performing.current) return;
     performing.current = true;
     setBusy(input.action);
+    if (input.action === 'preview') previewToken.current = input.token || '';
     setError('');
     setConfirmed(false);
     setCancelSent(false);
@@ -333,9 +342,9 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
   };
   const close = async () => {
     if (busy && busy !== 'preview') return;
-    if (report?.token && ['preview', 'needsSelection'].includes(report.state)) {
+    if (busy === 'preview' || (report?.token && ['preview', 'needsSelection'].includes(report.state))) {
       try {
-        await invoke({ action: 'cancel', token: report.token });
+        await invoke({ action: 'cancel', token: busy === 'preview' ? previewToken.current : report.token });
       } catch (err) {
         if (active.current) setError(resolveErrorMessage(err, '取消预览失败'));
         return;
@@ -393,7 +402,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
   const hasIssues = Boolean(report?.issues?.length || report?.needsSecret || report?.needsMainToken);
   const askAdopt = Boolean(report?.canAdopt && hasIssues);
   const askURL = Boolean(report?.canCorrectURL && hasIssues);
-  const canExecute = isPreview && Boolean(report.token) && !hasIssues && !error;
+  const canExecute = isPreview && Boolean(report.token) && !hasIssues && !report.history?.excludedIds && !error;
   const writesClient = !listenerOnly && Boolean(report?.target || report?.diff?.length);
   const asksExit = (canExecute && writesClient && !report.running) ||
     (pending && !isPreview && pending.state !== 'review');
@@ -406,7 +415,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
     (picker && !selected?.length) || (askAdopt && !adopt) || (askURL && !correctURL);
   const selectionReady = isPreview || picker;
   const canVerifyGeneration = ['complete', 'partial', 'blocked'].includes(state) && writesClient &&
-    ['openai', 'sinuo1'].includes(report.target) && !['detach', 'maintain'].includes(operation);
+    ['openai', 'sinuo'].includes(report.target) && !['detach', 'maintain'].includes(operation);
 
   const changeProfile = (value) => {
     setProfile(value);
@@ -431,7 +440,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
       <h2 className="text-sm font-semibold text-fg">{title}</h2>
       {results[state] && <span role="status" className="ml-auto rounded border border-line px-2 py-0.5 text-xs text-fg-body">{results[state]}</span>}
     </div>
-    {busy && <p role="status" className="mt-3 text-xs text-fg-muted">{working[busy]}</p>}
+    {busy && <SyncProgress key={busy} action={busy} invoke={invoke} fallback={working[busy] || '正在核对还原状态…'} />}
     {error && <p role="alert" className={errorClass}>{error}
       {intent.settings && error.includes('入口版本已变化') && ' 请关闭本窗口，回到接入卡刷新设置后重新预览。'}
     </p>}
@@ -461,8 +470,8 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
       <p className="mt-3 text-xs text-fg-muted">启停会影响使用同一独立入口的客户端。</p>}
     {picker && <StoreSelection discovery={picker} selected={selected || []} disabled={Boolean(busy)} onToggle={changeSelection} />}
 
-    {isPreview && report.target === 'sinuo1' && report.history?.state === 'preview' &&
-      <p className={noteClass}>同步范围包含官方 Codex 原有历史及其他 provider 的本地会话。分页首行无空间的线程保留原归属。</p>}
+    {isPreview && report.target === 'sinuo' && report.history?.state === 'preview' &&
+      <p className={noteClass}>同步范围包含官方 Codex 原有历史及其他 provider 的本地会话。遇到无法同步的索引日志时，整批停止。</p>}
     <HistoryReport report={report?.history} showMessage={report?.message !== report?.history?.message} />
     {report?.issues?.length > 0 && <ul role="alert" className={errorClass}>
       {report.issues.map((issue, index) => <li key={index}>{issue}</li>)}
@@ -473,7 +482,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
         {askAdopt && <FormBlock>
           <label className="flex items-start gap-2 text-xs">
             <input type="checkbox" checked={adopt} disabled={Boolean(busy)} onChange={e => setAdopt(e.target.checked)} />
-            采用现有同名 sinuo1 配置并重新核对
+            采用现有同名 sinuo 配置并重新核对
           </label>
         </FormBlock>}
         {askURL && <FormBlock>
@@ -502,7 +511,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
 
     {isPreview && report.running && <p className={noteClass}>{report.running}<br />
       请退出使用这些库的 Codex CLI、App 和 app-server，再重新预览。
-      {report.canDefer && report.target === 'sinuo1' && ' 如先停用，仍指向独立入口的 Codex 可能暂时无法请求。'}
+      {report.canDefer && report.target === 'sinuo' && ' 如先停用，仍指向独立入口的 Codex 可能暂时无法请求。'}
     </p>}
     {asksExit && <label className="mt-4 flex items-start gap-2 text-xs text-fg-body">
       <input type="checkbox" checked={confirmed} disabled={Boolean(busy)} onChange={e => setConfirmed(e.target.checked)} />
@@ -525,6 +534,14 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
 
     <div className="sticky bottom-0 -mx-5 -mb-5 mt-5 flex flex-wrap justify-end gap-2 border-t border-line bg-surface px-5 py-3">
       <Button variant="secondary" size="sm" disabled={Boolean(busy && busy !== 'preview')} onClick={close}>{selectionReady || busy === 'preview' ? '取消' : '关闭'}</Button>
+      {state === 'status' && !pending && report?.lastSwitch && <Button size="sm" variant="secondary" disabled={Boolean(busy)}
+        onClick={() => cleaning ? run({ action: 'discardBackup', token: report.lastSwitch }) : setCleaning(true)}>
+        {cleaning ? '确认永久清理本批备份' : '清理本批备份…'}</Button>}
+      {!busy && !pending && report?.lastSwitch && state !== 'restorePreview' && <Button size="sm" variant="secondary"
+        onClick={() => run({ action: report.canUndoRestore ? 'undoRestore' : 'previewRestore', token: report.lastSwitch })}>
+        {report.canUndoRestore ? '撤回上一次还原' : '预览还原'}</Button>}
+      {state === 'restorePreview' && <Button size="sm" disabled={Boolean(busy)}
+        onClick={() => run({ action: 'restoreCompleted', token: report.batchId })}>确认还原</Button>}
       {busy === 'execute' && report?.token && <Button size="sm" variant="secondary" disabled={cancelSent}
         onClick={cancelExecution}>{cancelSent ? '已请求取消' : '取消执行'}</Button>}
       {!report && error && <Button size="sm" disabled={Boolean(busy)} onClick={refreshProfile}>刷新状态</Button>}
@@ -543,6 +560,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
       </>}
       {canExecute && report.canDefer && report.running && <Button variant="secondary" size="sm" disabled={Boolean(busy) || profileChanged}
         onClick={() => run({ action: 'defer', token: report.token })}>先启停入口，退出后切换</Button>}
+      {isPreview && report.history?.excludedIds > 0 && <Button size="sm" disabled>确认执行</Button>}
       {canExecute && !report.running && <Button size="sm" disabled={Boolean(busy) || profileChanged || (asksExit && !confirmed)}
         onClick={() => run({ action: 'execute', token: report.token })}>确认执行</Button>}
     </div>

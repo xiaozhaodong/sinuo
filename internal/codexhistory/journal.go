@@ -26,6 +26,7 @@ type BatchInfo struct {
 type progress struct {
 	BatchInfo
 	// 清单按确定顺序执行。游标只指向已落盘意图，文件还须查其专属写入凭证。
+	SnapshotVersion   int `json:",omitempty"`
 	LastLog           int
 	LastDB            int
 	CommittedDB       int
@@ -297,8 +298,8 @@ func (m *Manager) newBatchWithLink(p *plan, id, fingerprint string) (*batch, err
 	}
 	defer os.RemoveAll(tmp)
 	b := &batch{tmp, p, progress{
-		BatchInfo: BatchInfo{id, "pending", time.Now().UTC(), ""},
-		LastLog:   -1, LastDB: -1, CommittedDB: -1, LinkedFingerprint: fingerprint,
+		BatchInfo:       BatchInfo{id, "pending", time.Now().UTC(), ""},
+		SnapshotVersion: p.Version, LastLog: -1, LastDB: -1, CommittedDB: -1, LinkedFingerprint: fingerprint,
 	}}
 	for i, store := range p.Stores {
 		for j, use := range store.Store.Uses {
@@ -467,7 +468,7 @@ func (m *Manager) prune() error {
 }
 
 func (p progress) expired() bool {
-	return p.finished() && !p.FinishedAt.IsZero() && time.Since(p.FinishedAt) >= journalRetention
+	return p.SnapshotVersion < 2 && p.finished() && !p.FinishedAt.IsZero() && time.Since(p.FinishedAt) >= journalRetention
 }
 
 func pruneJournalTomb(root *os.Root, name, id string) error {
@@ -542,7 +543,7 @@ func (m *Manager) openOwnedBatch(id string, linked bool) (*batch, error) {
 	if b.step.linked() != linked {
 		return nil, errors.New("批次不属于该操作入口")
 	}
-	if !linked && b.step.finished() {
+	if !linked && b.step.finished() && b.step.SnapshotVersion < 2 {
 		return nil, errors.New("批次已结束或记录不一致")
 	}
 	if err = readJournalJSON(dir, "manifest.json", b.plan); err != nil {
@@ -585,6 +586,23 @@ func (m *Manager) InspectRecovery(ctx context.Context, id string) (Report, error
 	b, err := m.openBatch(id)
 	if err != nil {
 		return Report{}, err
+	}
+	if b.plan.Version == 2 {
+		if b.step.State == "complete" {
+			r, err := m.restoreCompleted(ctx, b, false, false)
+			r.State = "recovery"
+			r.Message = fmt.Sprintf("情况 %s · %d 个会话文件 · %d 个索引行", r.RestoreCase, r.Files, r.Unique)
+			return r, err
+		}
+		if b.step.State == "rolledBack" {
+			return Report{}, errors.New("该批已经还原")
+		}
+		canFinish := false
+		if b.step.State == "writing" || b.step.State == "applied" {
+			r := batchReport(b, Discovery{Target: b.plan.Target}, -1)
+			canFinish = checkSnapshot(ctx, b, &r, nil) == nil
+		}
+		return Report{State: "recovery", BatchID: id, CanFinish: canFinish, Message: "本批保有完整快照。可在退出相关客户端后核对并还原。"}, nil
 	}
 	_, issues := auditUndo(ctx, b)
 	msg := "已核对批次记录。退出相关客户端后可确认撤回本批改动。"

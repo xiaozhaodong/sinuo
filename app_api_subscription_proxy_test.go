@@ -350,7 +350,7 @@ func TestCodexClientAccessFirstSubscription(t *testing.T) {
 			d := do(clientaccess.Input{Action: "preview", Operation: "detach"})
 			d = do(clientaccess.Input{Action: "execute", Token: d.Token})
 			actual, err = os.ReadFile(path)
-			if err != nil || d.State != "complete" || d.CurrentProvider != "local" || !d.Listener.Enabled || !strings.HasPrefix(string(actual), initial) || strings.Contains(string(actual), "openai_base_url") || !strings.Contains(string(actual), "[model_providers.sinuo1]") {
+			if err != nil || d.State != "complete" || d.CurrentProvider != "local" || !d.Listener.Enabled || !strings.HasPrefix(string(actual), initial) || strings.Contains(string(actual), "openai_base_url") || !strings.Contains(string(actual), "[model_providers.sinuo]") {
 				t.Fatalf("解除接入结果异常：%s %s %v", d.State, d.Message, err)
 			}
 		})

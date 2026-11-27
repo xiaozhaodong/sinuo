@@ -52,7 +52,7 @@ func TestHistoryReopensBetweenRollouts(t *testing.T) {
 					}
 					return nil
 				}
-				out := executeHistory(t, f.Manager, prepareHistory(t, f.Manager, false))
+				out := interruptedLegacyBatch(t, f.Manager, prepareHistory(t, f.Manager, false))
 				if out.State != "interrupted" {
 					t.Fatal(out.State, out.Message)
 				}
@@ -71,7 +71,11 @@ func TestHistoryReopensBetweenRollouts(t *testing.T) {
 					// 两种中断都停在 a 已同步、b 尚未同步的状态。
 					want := before[i]
 					if i == 0 {
-						want = bytes.Replace(want, []byte(`"model_provider":"`+provider+`"`), []byte(`"model_provider":"sinuo1"`), 1)
+						l, err := parseRolloutLine(before[i][:bytes.IndexByte(before[i], '\n')+1], []string{"a", "b"}[i], "sinuo")
+						if err != nil {
+							t.Fatal(err)
+						}
+						want = append(bytes.Clone(l.updated), before[i][len(l.original):]...)
 					}
 					if err != nil || !bytes.Equal(raw, want) {
 						t.Fatalf("中断后的日志 %s: %s, %v", log, raw, err)

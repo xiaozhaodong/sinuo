@@ -1,6 +1,7 @@
 package codexhistory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -68,12 +69,17 @@ func (m *Manager) executePlan(ctx context.Context, old *plan, scope Discovery, e
 	if err != nil {
 		return Report{}, err
 	}
-	p, r, err := buildPlanForTarget(ctx, d, old.Profile, old.selected(), explicitTarget)
+	p, r, err := buildPlanForTarget(m.scanContext(ctx), d, old.Profile, old.selected(), explicitTarget)
 	if err != nil {
 		return Report{}, err
 	}
 	if p.snapshotKey() != old.snapshotKey() {
 		return Report{}, errors.New("预览后库、日志或目标已变化，请重新预览")
+	}
+	if len(p.Blocked) > 0 {
+		r.State = "blocked"
+		r.Message = "存在无法等长同步的会话，整批未执行"
+		return r, nil
 	}
 	for i := range p.Logs {
 		p.Logs[i].Atime = old.Logs[i].Atime
@@ -92,13 +98,18 @@ func (m *Manager) executePlan(ctx context.Context, old *plan, scope Discovery, e
 		return Report{}, err
 	}
 	r.BatchID = b.step.ID
-	err = m.watchClients(ctx, p, func(ctx context.Context) error { return m.apply(ctx, b, &r, recheck) })
+	r.BackupDir = b.dir
+	err = m.applySnapshot(ctx, b, &r)
+	r.State = "complete"
 	if err == nil {
 		// 完成标志落盘失败需保留核验过的后态，下一次只对账。
-		b.step.State = "complete"
-		if e := m.fault("before-complete"); e != nil {
-			err = e
-		} else {
+		b.step.State = "applied"
+		err = b.save()
+		if err == nil {
+			err = m.fault("before-complete")
+		}
+		if err == nil {
+			b.step.State = "complete"
 			err = b.save()
 		}
 		if err == nil {
@@ -193,71 +204,6 @@ func checkStamps(p *plan, stamps []string) error {
 		}
 	}
 	return nil
-}
-
-func (m *Manager) apply(ctx context.Context, b *batch, r *Report, recheck scopeCheck) error {
-	p := b.plan
-	stamps := make([]string, len(p.Stores))
-	for i, db := range p.Stores {
-		stamps[i] = db.Stamp
-		if !db.Selected {
-			continue
-		}
-		if err := backupDatabase(ctx, db.Store.Path, backupPath(b.dir, "db", i)); err != nil {
-			return err
-		}
-	}
-	for i, l := range p.Logs {
-		if l.Action == "update" {
-			if err := backupRollout(ctx, l, backupPath(b.dir, "log", i)); err != nil {
-				return fmt.Errorf("备份日志 %s：%w", l.ID, err)
-			}
-		}
-	}
-	if err := m.guard(ctx, p); err != nil {
-		return err
-	}
-	if err := checkStamps(p, stamps); err != nil {
-		return err
-	}
-	if err := checkReferences(p, false); err != nil {
-		return err
-	}
-	d, err := recheck(ctx)
-	if err != nil {
-		return err
-	}
-	if d.ConfigFingerprint != p.ConfigHash {
-		return errors.New("目标配置已变化")
-	}
-	for i, l := range p.Logs {
-		if err := context.Cause(ctx); err != nil {
-			return err
-		}
-		if l.Action != "update" {
-			continue
-		}
-		b.step.LastLog = i
-		if err := b.save(); err != nil {
-			return err
-		}
-		if err := applyRollout(ctx, l, backupPath(b.dir, "log", i)); err != nil {
-			return fmt.Errorf("写入日志 %s：%w", l.ID, err)
-		}
-		if err := m.fault("after-log"); err != nil {
-			return err
-		}
-	}
-	if err := m.commitStores(ctx, b, r, stamps); err != nil {
-		return err
-	}
-	if err := verifySync(ctx, b, r, stamps); err != nil {
-		return err
-	}
-	if _, err := recheck(ctx); err != nil {
-		return err
-	}
-	return m.guard(ctx, p)
 }
 
 func (m *Manager) commitStores(ctx context.Context, b *batch, r *Report, stamps []string) error {
@@ -380,6 +326,33 @@ func (m *Manager) Recover(ctx context.Context, id string) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	if b.plan.Version == 2 && b.step.State == "restoring" {
+		err := m.undoRestoreBatch(ctx, b)
+		return Report{State: b.step.State, BatchID: id, Message: "已恢复到还原操作开始前的快照"}, err
+	}
+	if b.plan.Version == 2 && (b.step.State == "complete" || b.step.State == "applied") {
+		return m.restoreCompleted(ctx, b, true, false)
+	}
+	if b.plan.Version == 2 && b.step.State == "rolledBack" {
+		return Report{}, errors.New("该批已经还原")
+	}
+	if b.plan.Version == 2 && b.step.State == "writing" {
+		// 完成标志前中断时日志清单可能已全部落盘。按现态还原，保留退出后追加的会话。
+		allWritten := true
+		err := visitChanges(b, func(c logChange, l Rollout) error {
+			head, e := readHead(ctx, l.Path, l.Format == "jsonl.zst")
+			if e != nil {
+				return e
+			}
+			if !bytes.Equal(head, c.After) {
+				allWritten = false
+			}
+			return nil
+		})
+		if err == nil && allWritten {
+			return m.restoreCompleted(ctx, b, true, false)
+		}
+	}
 	if err = m.rollback(ctx, b); err != nil {
 		return Report{State: "conflict", BatchID: id, Message: err.Error()}, nil
 	}
@@ -388,6 +361,13 @@ func (m *Manager) Recover(ctx context.Context, id string) (Report, error) {
 
 func (m *Manager) rollback(ctx context.Context, b *batch) error {
 	p := b.plan
+	if p.Version == 2 {
+		defer m.invalidateLogs(p.Logs)
+		if err := m.idle(ctx, p.allStores()); err != nil {
+			return err
+		}
+		return rollbackSnapshot(ctx, b)
+	}
 	m.bindLogGuards(p)
 	if err := m.guard(ctx, p); err != nil {
 		return err

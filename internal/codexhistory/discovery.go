@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 type Discovery struct {
@@ -28,6 +29,9 @@ type Discovery struct {
 }
 
 type Store struct {
+	ModifiedAt         time.Time  `json:"modifiedAt,omitzero"`
+	ThreadCount        *int       `json:"threadCount,omitempty"`
+	Stale              bool       `json:"stale,omitempty"`
 	Path               string     `json:"path"`
 	Identity           string     `json:"identity"`
 	Source             string     `json:"source"`
@@ -87,7 +91,7 @@ func discoverWithProcesses(ctx context.Context, home, profile string, inspect fu
 		i := len(result.Stores)
 		byIdentity[identity] = i
 		result.Stores = append(result.Stores, Store{
-			Home: home, Path: path, Identity: identity, Source: source,
+			Home: home, Path: path, Identity: identity, Source: source, ModifiedAt: info.ModTime(), Stale: time.Since(info.ModTime()) > 90*24*time.Hour,
 			Target: result.Target, Candidate: true,
 		})
 		return i, nil
@@ -144,6 +148,14 @@ func discoverWithProcesses(ctx context.Context, home, profile string, inspect fu
 	var targets []string
 	for i := range result.Stores {
 		store := &result.Stores[i]
+		// 某些候选可能来自旧版本，无法识别时展示未知数量。
+		if conn, err := openHistoryDB(store.Path, "ro"); err == nil {
+			var n int
+			if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM threads").Scan(&n); err == nil {
+				store.ThreadCount = &n
+			}
+			conn.Close()
+		}
 		sort.Slice(store.Uses, func(a, b int) bool { return useOrder(store.Uses[a]) < useOrder(store.Uses[b]) })
 		sort.Strings(store.Aliases)
 		if len(store.Uses) == 0 {

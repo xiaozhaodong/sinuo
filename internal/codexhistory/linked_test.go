@@ -53,10 +53,10 @@ func TestLinkedHistoryRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	switchTo("openai", "sinuo1", 1)
-	k := f.log(t, "K", "sinuo1", false)
-	execHistorySQL(t, f.db, "INSERT INTO threads (id,model_provider,rollout_path,archived) VALUES ('K','sinuo1',?,0)", k)
-	switchTo("sinuo1", "openai", 2)
+	switchTo("openai", "sinuo", 1)
+	k := f.log(t, "K", "sinuo", false)
+	execHistorySQL(t, f.db, "INSERT INTO threads (id,model_provider,rollout_path,archived) VALUES ('K','sinuo',?,0)", k)
+	switchTo("sinuo", "openai", 2)
 	threads, _ := loadHistoryThreads(t, f.path, "openai")
 	if len(threads) != 2 || threads[0].ID != "K" || threads[0].Provider != "openai" || threads[0].Archived ||
 		threads[1].ID != "S" || threads[1].Provider != "openai" || !threads[1].Archived {
@@ -78,7 +78,7 @@ func TestLinkedBatchOwnershipRecoveryAndPagination(t *testing.T) {
 		blocked bool
 	}{
 		{"complete", true, false},
-		{"partial", true, true},
+		{"blocked", true, true},
 		{"blocked", false, true},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
@@ -90,10 +90,10 @@ func TestLinkedBatchOwnershipRecoveryAndPagination(t *testing.T) {
 				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('movable','openai',?)", movablePath)
 			}
 			if tc.blocked {
-				blocked := f.log(t, "blocked", "local", true)
+				blocked := f.log(t, "blocked", "x", true)
 				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path,archived) VALUES('blocked','openai',?,1)", blocked)
 			}
-			p, err := f.PreviewLinked(ctx, "", "sinuo1", nil)
+			p, err := f.PreviewLinked(ctx, "", "sinuo", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,6 +103,13 @@ func TestLinkedBatchOwnershipRecoveryAndPagination(t *testing.T) {
 			}
 			id := uuid.NewString()
 			r, err := f.ExecuteLinked(ctx, id, p)
+			if tc.blocked {
+				if err != nil || r.State != "blocked" || r.BatchID != "" || p.Report.ExcludedIDs != 1 {
+					t.Fatal(r.State, r.BatchID, p.Report.ExcludedIDs, err)
+				}
+				assertHistoryCount(t, f.db, "openai", len(p.Report.Excluded)+btoi(tc.updated))
+				return
+			}
 			if err != nil || r.State != tc.state || r.BatchID != id {
 				t.Fatalf("联动批次: %+v，错误: %v", r, err)
 			}
@@ -216,11 +223,18 @@ func TestLinkedPreviewRecheckAndInterruptedBatch(t *testing.T) {
 	}
 	restarted := newManager(f.home, f.root)
 	restarted.find, restarted.idle = f.find, f.idle
-	if r, err = restarted.InspectLinked(ctx, id); err != nil || r.State != "pending" {
+	if r, err = restarted.InspectLinked(ctx, id); err != nil || r.State != "applied" {
 		t.Fatalf("重启后找不到同一批次: %+v，错误: %v", r, err)
+	}
+	appended := []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n")
+	if err := os.WriteFile(log, append(readTestRollout(t, log), appended...), 0600); err != nil {
+		t.Fatal(err)
 	}
 	if r, err = restarted.RollbackLinked(ctx, id); err != nil || r.State != "rolledBack" {
 		t.Fatalf("重启后撤回: %+v，错误: %v", r, err)
+	}
+	if !bytes.HasSuffix(readTestRollout(t, log), appended) {
+		t.Fatal("完成标志丢失后撤回覆盖了后续消息")
 	}
 }
 
@@ -230,7 +244,7 @@ func TestLinkedRollbackPreservesChangedThread(t *testing.T) {
 	changed := f.log(t, "changed", "openai", true)
 	unchanged := f.log(t, "unchanged", "openai", true)
 	execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES ('changed','openai',?), ('unchanged','openai',?)", changed, unchanged)
-	p, err := f.PreviewLinked(ctx, "", "sinuo1", nil)
+	p, err := f.PreviewLinked(ctx, "", "sinuo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,14 +255,14 @@ func TestLinkedRollbackPreservesChangedThread(t *testing.T) {
 	}
 	execHistorySQL(t, f.db, "UPDATE threads SET cwd='/new-project' WHERE id='changed'")
 	r, err = f.RollbackLinked(ctx, id)
-	if err != nil || r.State != "conflict" || !strings.Contains(r.Message, "changed") {
+	if err != nil || r.State != "rolledBack" || r.RestoreCase != "B" {
 		t.Fatalf("撤回未报告冲突: %+v，错误: %v", r, err)
 	}
 	rows, _ := loadHistoryThreads(t, f.path, "openai")
-	if rows[0].Provider != "sinuo1" || rows[0].Project != "/new-project" || rows[1].Provider != "openai" {
+	if rows[0].Provider != "openai" || rows[0].Project != "/new-project" || rows[1].Provider != "openai" {
 		t.Fatalf("条件撤回结果: %+v", rows)
 	}
-	for path, provider := range map[string]string{changed: "sinuo1", unchanged: "openai"} {
+	for path, provider := range map[string]string{changed: "openai", unchanged: "openai"} {
 		data, err := os.ReadFile(path)
 		if err != nil || !bytes.Contains(data, []byte(`"model_provider":"`+provider+`"`)) {
 			t.Fatalf("条件撤回错误修改日志 %s: %v", path, err)
@@ -271,7 +285,7 @@ func TestLinkedRetainsObservedStoreAfterExit(t *testing.T) {
 			if !active {
 				return nil, nil
 			}
-			use := StoreUse{Client: "Codex CLI", Target: "sinuo1", Profile: "sync", ProviderSource: filepath.Join(home, "sync.config.toml")}
+			use := StoreUse{Client: "Codex CLI", Target: "sinuo", Profile: "sync", ProviderSource: filepath.Join(home, "sync.config.toml")}
 			found := []processStore{{path: other, evidence: use}}
 			if both {
 				found = append(found, processStore{path: f.path, evidence: use})
@@ -364,13 +378,13 @@ func TestLinkedGuardAndConfigOnly(t *testing.T) {
 				return nil, nil
 			})
 	}
-	p, err := m.PreviewLinked(ctx, "", "sinuo1", nil)
+	p, err := m.PreviewLinked(ctx, "", "sinuo", nil)
 	if err != nil || p.Report.State != "preview" || len(p.StoreIDs) != 0 {
 		t.Fatalf("零库预览: %+v，错误: %v", p, err)
 	}
 	id := uuid.NewString()
-	if _, err := m.ExecuteLinked(ctx, id, p); err == nil || !strings.Contains(err.Error(), "后台 app-server 守护进程") {
-		t.Fatalf("配置-only 执行未检查后台进程: %v", err)
+	if _, err := m.ExecuteLinked(ctx, id, p); err != nil {
+		t.Fatalf("配置-only 不应被未持有文件的后台进程阻止: %v", err)
 	}
 	running = false
 	r, err := m.ExecuteLinked(ctx, id, p)
@@ -383,4 +397,11 @@ func TestLinkedGuardAndConfigOnly(t *testing.T) {
 	if _, err := m.InspectLinked(ctx, id); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("未产生批次的对账返回: %v", err)
 	}
+}
+
+func btoi(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }

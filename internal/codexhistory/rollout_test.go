@@ -85,7 +85,7 @@ func TestRolloutClassifiesIndexedFiles(t *testing.T) {
 		{"旧值较长", rolloutTestHead("some-provider", paged, ""), "update", "", 0},
 		{"传统日志足够旧", rolloutTestHead("local", "", ""), "update", "", time.Hour},
 		{"传统日志仍新", rolloutTestHead("local", "", ""), "skip", "文件最近修改或时间不可确认，跳过增长改写", 0},
-		{"首行已对齐", rolloutTestHead("sinuo1", "", ""), "aligned", "", time.Hour},
+		{"首行已对齐", rolloutTestHead("legacy", "", ""), "aligned", "", time.Hour},
 		{"会话身份不符", strings.Replace(rolloutTestHead("local", "", ""), testRolloutID, "different", 1), "skip", errRolloutThreadID.Error(), time.Hour},
 		{"重复字段", rolloutTestHead("local", `,"model_provider":"openai"`, ""), "skip", errRolloutMetadata.Error(), time.Hour},
 		{"未知存储模式", rolloutTestHead("local", `,"history_mode":"other"`, ""), "skip", "无法确认日志是否使用字节偏移，跳过增长改写", time.Hour},
@@ -100,7 +100,7 @@ func TestRolloutClassifiesIndexedFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := testInspectRollout(t, home, rel, "sinuo1")
+			r := testInspectRollout(t, home, rel, "legacy")
 			if r.Action != tc.action || r.Reason != tc.reason {
 				t.Fatalf("want %s (%s), got %s (%s)", tc.action, tc.reason, r.Action, r.Reason)
 			}
@@ -136,7 +136,7 @@ func TestRolloutApplyAndUndo(t *testing.T) {
 				raw = compressTestRollout(t, plain)
 			}
 			writeTestRollout(t, home, filepath.Join("archived_sessions", filepath.Base(path)), raw, time.Hour)
-			r := testInspectRollout(t, home, indexed, "sinuo1")
+			r := testInspectRollout(t, home, indexed, "legacy")
 			if r.Action != "update" || r.Rewrite != tc.rewrite {
 				t.Fatalf("want update (rewrite %t), got %s (rewrite %t)", tc.rewrite, r.Action, r.Rewrite)
 			}
@@ -167,12 +167,12 @@ func TestRolloutApplyAndUndo(t *testing.T) {
 			if tc.name != "atomic-growth" && newHeadLen != len(head) {
 				t.Fatalf("record offset moved from %d to %d", len(head), newHeadLen)
 			}
-			expect := rolloutTestHead("sinuo1", tc.fields, tc.padding) + "\r\n"
+			expect := rolloutTestHead("legacy", tc.fields, tc.padding) + "\r\n"
 			if tc.name == "in-place" && string(data[:newHeadLen]) != expect {
 				t.Fatalf("unexpected metadata changes: %s", data[:newHeadLen])
 			}
-			line, err := parseRolloutLine(data[:newHeadLen], r.ID, "sinuo1")
-			if err != nil || line.provider != "sinuo1" || line.updated != nil {
+			line, err := parseRolloutLine(data[:newHeadLen], r.ID, "legacy")
+			if err != nil || line.provider != "legacy" || line.updated != nil {
 				t.Fatal("provider did not update")
 			}
 			// 用磁盘批次记录模拟重启，不依赖原进程持有的句柄或内存身份。
@@ -221,7 +221,7 @@ func TestRolloutUndoRejectsUserChanges(t *testing.T) {
 				old = "local"
 			}
 			path := writeTestRollout(t, home, "sessions/rollout.jsonl", []byte(rolloutTestHead(old, "", "")+"\nmessage\n"), time.Hour)
-			r := testInspectRollout(t, home, path, "sinuo1")
+			r := testInspectRollout(t, home, path, "legacy")
 			backup := testRolloutBackupPath(t)
 			if err := backupRollout(ctx, r, backup); err != nil {
 				t.Fatal(err)
@@ -261,7 +261,7 @@ func TestRolloutReconcilesInterruptedInPlaceWrite(t *testing.T) {
 	home := t.TempDir()
 	before := []byte(rolloutTestHead("openai", `,"history_mode":"paginated"`, "") + "\nuser message\n")
 	path := writeTestRollout(t, home, "sessions/rollout.jsonl", before, time.Hour)
-	r := testInspectRollout(t, home, path, "sinuo1")
+	r := testInspectRollout(t, home, path, "legacy")
 	backup := testRolloutBackupPath(t)
 	if err := backupRollout(ctx, r, backup); err != nil {
 		t.Fatal(err)
@@ -342,7 +342,7 @@ func TestRolloutSkipsUnsafePathsAndCompression(t *testing.T) {
 		{multiple, errRolloutCompression.Error()},
 		{filepath.Join(home, "sessions", "missing.jsonl"), "日志未找到，续聊未验证"},
 	} {
-		r := testInspectRollout(t, home, tc.path, "sinuo1")
+		r := testInspectRollout(t, home, tc.path, "legacy")
 		if r.Action != "skip" || r.Reason != tc.reason {
 			t.Fatalf("%s: want skip (%s), got %s (%s)", tc.path, tc.reason, r.Action, r.Reason)
 		}
@@ -361,7 +361,7 @@ func TestRolloutAcceptsCanonicalHomeAndIndexedAlias(t *testing.T) {
 	rel := "sessions/2026/11/rollout.jsonl"
 	data := []byte(rolloutTestHead("openai", `,"history_mode":"paginated"`, "") + "\r\nmessage\n")
 	actual := writeTestRollout(t, home, rel+".zst", compressTestRollout(t, data), time.Hour)
-	resolved := testInspectRollout(t, home, filepath.Join(alias, rel), "sinuo1")
+	resolved := testInspectRollout(t, home, filepath.Join(alias, rel), "legacy")
 	if resolved.Action != "update" || resolved.Path != actual || resolved.Format != "jsonl.zst" {
 		t.Fatalf("home alias with missing plain file: %+v", resolved)
 	}
@@ -378,7 +378,7 @@ func TestRolloutAcceptsCanonicalHomeAndIndexedAlias(t *testing.T) {
 	if err := os.Symlink(actual, malicious); err != nil {
 		t.Fatal(err)
 	}
-	link := testInspectRollout(t, home, filepath.Join(alias, "sessions", "escape.jsonl"), "sinuo1")
+	link := testInspectRollout(t, home, filepath.Join(alias, "sessions", "escape.jsonl"), "legacy")
 	if link.Action != "skip" || link.Reason != errUnsafeRolloutFile.Error() {
 		t.Fatalf("rollout symlink accepted through home alias: %+v", link)
 	}
@@ -388,7 +388,7 @@ func TestRolloutRejectsUnsafeOrChangedBackups(t *testing.T) {
 	home := t.TempDir()
 	data := []byte(rolloutTestHead("openai", "", "") + "\nuser message\n")
 	path := writeTestRollout(t, home, "sessions/rollout.jsonl", data, time.Hour)
-	r := testInspectRollout(t, home, path, "sinuo1")
+	r := testInspectRollout(t, home, path, "legacy")
 	backup := testRolloutBackupPath(t)
 	config := filepath.Join(filepath.Dir(backup), "config.toml")
 	if err := os.WriteFile(config, []byte("original config"), 0600); err != nil {

@@ -20,30 +20,32 @@ import (
 	"unicode/utf8"
 )
 
-const rolloutGrowthMinAge = time.Minute
-
 // Rollout 存放预检和批次恢复所需的元数据。原首行或消息只保存在私有备份文件中。
 type Rollout struct {
-	Path        string
-	Identity    string
-	ID          string
-	OldProvider string
-	Action      string
-	Reason      string
-	BeforeHash  string
-	AfterHash   string
-	Format      string
-	Home        string
-	Target      string
-	Atime       time.Time
-	Mtime       time.Time
-	Mode        os.FileMode
-	Size        int64
-	AfterSize   int64
-	HeadSize    int
-	HeadHash    string
-	TailHash    string
-	Rewrite     bool
+	Patches                   []bytePatch `json:",omitempty"`
+	PlainSize                 int64       `json:",omitempty"`
+	TailUpdates, RiskyRecords int
+	Extra                     bool `json:",omitempty"`
+	Path                      string
+	Identity                  string
+	ID                        string
+	OldProvider               string
+	Action                    string
+	Reason                    string
+	BeforeHash                string `json:",omitempty"`
+	AfterHash                 string `json:",omitempty"`
+	Format                    string
+	Home                      string
+	Target                    string
+	Atime                     time.Time
+	Mtime                     time.Time
+	Mode                      os.FileMode
+	Size                      int64
+	AfterSize                 int64 `json:",omitempty"`
+	HeadSize                  int
+	HeadHash                  string `json:",omitempty"`
+	TailHash                  string `json:",omitempty"`
+	Rewrite                   bool   `json:",omitempty"`
 
 	run   *rolloutRun
 	guard func(context.Context) error // 执行或恢复时绑定，不存入批次。
@@ -80,104 +82,6 @@ type rolloutContent struct {
 	tail []byte // 解压后的首行之后的字节。
 }
 
-func inspectRollout(ctx context.Context, home, threadID, indexedPath, target string, now time.Time) (r Rollout, err error) {
-	r = Rollout{Path: indexedPath, ID: threadID, Target: target, Action: "skip", run: &rolloutRun{}}
-	if err := ctx.Err(); err != nil {
-		return r, err
-	}
-	if target == "" || !utf8.ValidString(target) || len(target) > maxRolloutHead/4 {
-		return r, errors.New("无效的目标 provider")
-	}
-	disk, metadata, err := locateRolloutRef(home, indexedPath)
-	if disk != nil {
-		r.Home, r.Path = disk.home, disk.path()
-		defer disk.root.Close()
-	}
-	if metadata.info != nil {
-		r.Identity, r.Atime = metadata.identity, metadata.atime
-		r.Mtime, r.Mode, r.Size = metadata.info.ModTime(), metadata.info.Mode().Perm(), metadata.info.Size()
-	}
-	if err != nil {
-		r.Reason = rolloutOpenReason(err)
-		return r, nil
-	}
-	r.Format = "jsonl"
-	if strings.HasSuffix(disk.name, ".zst") {
-		r.Format = "jsonl.zst"
-	}
-	file, err := disk.open(os.O_RDONLY)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errRolloutChanged) || errors.Is(err, errUnsafeRolloutFile) {
-			return r, errors.Join(errRolloutChanged, err)
-		}
-		r.Reason = rolloutOpenReason(err)
-		return r, nil
-	}
-	if file.identity != metadata.identity || !sameRolloutState(file.info, metadata.info) {
-		file.Close()
-		return r, errRolloutChanged
-	}
-	defer func() {
-		err = errors.Join(err, file.finishRead())
-	}()
-	reader := bufio.NewReader(rolloutReader{ctx, file})
-	content, err := readRolloutContent(ctx, reader, r)
-	if ctx.Err() != nil {
-		return r, ctx.Err()
-	}
-	if err != nil {
-		switch {
-		case errors.Is(err, errRolloutThreadID), errors.Is(err, errRolloutCompression):
-			r.Reason = err.Error()
-		default:
-			r.Reason = errRolloutMetadata.Error()
-		}
-		return r, nil
-	}
-	r.OldProvider = content.line.provider
-	r.HeadSize = len(content.line.original)
-	r.HeadHash = rolloutBytesHash(content.line.original)
-	r.Action, r.Reason = rolloutDecision(content.line, now, r.Mtime)
-	r.Rewrite = r.Action == "update" && (r.Format == "jsonl.zst" || len(content.line.updated) != r.HeadSize)
-	if r.Format == "jsonl.zst" {
-		r.BeforeHash = rolloutBytesHash(content.raw)
-		if r.Action == "update" {
-			replacement, err := encodeRollout(ctx, content.line.updated, content.tail)
-			if errors.Is(err, errRolloutCompression) {
-				r.Action, r.Reason, r.Rewrite = "skip", errRolloutCompression.Error(), false
-				return r, nil
-			}
-			if err != nil {
-				return r, err
-			}
-			r.AfterHash = rolloutBytesHash(replacement)
-			r.AfterSize = int64(len(replacement))
-		}
-		return r, nil
-	}
-	err = inspectPlainRollout(reader, &r, content.line)
-	return r, err
-}
-
-func rolloutDecision(line rolloutLine, now, modified time.Time) (action, reason string) {
-	switch {
-	case line.updated == nil:
-		return "aligned", ""
-	case len(line.updated) == len(line.original):
-		return "update", ""
-	case line.paginated:
-		return "block", "分页首行无空间，未迁移"
-	case len(line.updated) > maxRolloutHead:
-		return "skip", "改写首行超过安全读取上限"
-	case !line.canGrow:
-		return "skip", "无法确认日志是否使用字节偏移，跳过增长改写"
-	case modified.IsZero() || now.Sub(modified) < rolloutGrowthMinAge:
-		return "skip", "文件最近修改或时间不可确认，跳过增长改写"
-	default:
-		return "update", ""
-	}
-}
-
 func readRolloutContent(ctx context.Context, reader *bufio.Reader, r Rollout) (rolloutContent, error) {
 	var content rolloutContent
 	if r.Format == "jsonl.zst" {
@@ -207,27 +111,6 @@ func readRolloutContent(ctx context.Context, reader *bufio.Reader, r Rollout) (r
 	}
 	content.line, err = parseRolloutLine(head, r.ID, r.Target)
 	return content, err
-}
-
-func inspectPlainRollout(reader io.Reader, r *Rollout, line rolloutLine) error {
-	before := sha256.New()
-	_, _ = before.Write(line.original)
-	dest := []io.Writer{before}
-	var after, tail hash.Hash
-	if r.Action == "update" {
-		after, tail = sha256.New(), sha256.New()
-		_, _ = after.Write(line.updated)
-		dest = append(dest, after, tail)
-	}
-	if _, err := io.Copy(io.MultiWriter(dest...), reader); err != nil {
-		return err
-	}
-	r.BeforeHash = rolloutHash(before)
-	if after != nil {
-		r.AfterHash, r.TailHash = rolloutHash(after), rolloutHash(tail)
-		r.AfterSize = r.Size + int64(len(line.updated)-len(line.original))
-	}
-	return nil
 }
 
 func rolloutHash(h hash.Hash) string {

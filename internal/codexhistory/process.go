@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -348,6 +349,9 @@ func statePathForHandle(path string) string {
 func storeResources(stores []Store) ([]string, error) {
 	var paths []string
 	for _, store := range stores {
+		if store.Path == "" {
+			continue
+		}
 		for _, path := range append([]string{store.Path}, store.Aliases...) {
 			for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 				resource := path + suffix
@@ -368,6 +372,46 @@ func storeResources(stores []Store) ([]string, error) {
 	return paths, nil
 }
 
+// 既检查 SQLite 及旁文件，也检查选定 home 中的会话日志和维护锁。
+func protectedResources(stores []Store) ([]string, error) {
+	paths, err := storeResources(stores)
+	if err != nil {
+		return nil, err
+	}
+	homes := map[string]bool{}
+	for _, s := range stores {
+		if s.Home == "" || homes[s.Home] {
+			continue
+		}
+		homes[s.Home] = true
+		for _, name := range []string{"sessions", "archived_sessions"} {
+			root := filepath.Join(s.Home, name)
+			err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+				if path == root && errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if entry.Type().IsRegular() && (strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".jsonl.zst")) {
+					paths = append(paths, path)
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		lock := filepath.Join(s.Home, ".sqlite-maintenance.lock")
+		if _, err := os.Stat(lock); err == nil {
+			paths = append(paths, lock)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return paths, nil
+}
+
 func checkIdle(ctx context.Context, stores []Store) error {
 	return checkIdleWithProcesses(ctx, stores, openedStoreFiles, activeCodexProcesses)
 }
@@ -377,6 +421,9 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 		return err
 	}
 	for _, store := range stores {
+		if store.Path == "" {
+			continue
+		}
 		for _, path := range append([]string{store.Path}, store.Aliases...) {
 			identity, _, _, err := fileMetadata(path)
 			if err != nil {
@@ -387,7 +434,7 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 			}
 		}
 	}
-	resources, err := storeResources(stores)
+	resources, err := protectedResources(stores)
 	if err != nil {
 		return fmt.Errorf("无法核对数据库旁文件: %w", err)
 	}
@@ -396,7 +443,7 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 		files, err = inspectFiles(ctx, resources)
 		if err != nil && ctx.Err() == nil {
 			// 本进程关闭 SQLite 连接时可能恰好移除 WAL/SHM。主库身份依旧必须匹配。
-			if latest, statErr := storeResources(stores); statErr == nil && !slices.Equal(latest, resources) {
+			if latest, statErr := protectedResources(stores); statErr == nil && !slices.Equal(latest, resources) {
 				files, err = inspectFiles(ctx, latest)
 			}
 		}
@@ -409,16 +456,15 @@ func checkIdleWithProcesses(ctx context.Context, stores []Store, inspectFiles fu
 	if err != nil {
 		probeErr = errors.Join(probeErr, fmt.Errorf("无法核对 Codex 进程状态: %w", err))
 	}
-	// 已启动的客户端即使暂未打开库，也可能在同步期间重新打开会话。
-	blockers := make(map[int]codexProcess, len(active))
-	for pid, p := range active {
-		if pid != os.Getpid() {
-			blockers[pid] = p
-		}
-	}
+	blockers := make(map[int]codexProcess)
 	for _, f := range files {
-		if _, found := blockers[f.pid]; !found && f.pid != os.Getpid() && (f.access != "r" || isCodexExecutable(f.command)) {
-			blockers[f.pid] = codexProcess{pid: f.pid, executable: f.command, unverified: "仍持有数据库或旁文件 " + f.path}
+		if f.pid == os.Getpid() {
+			continue
+		}
+		if p, ok := active[f.pid]; ok {
+			blockers[f.pid] = p
+		} else {
+			blockers[f.pid] = codexProcess{pid: f.pid, executable: f.command, unverified: "持有会话资源 " + f.path}
 		}
 	}
 	return errors.Join(exitInstructions(blockers), probeErr)
@@ -468,8 +514,8 @@ func exitInstructions(blockers map[int]codexProcess) error {
 	hints := [...]string{
 		"终端 / IDE 里的 CLI：在交互会话输入 /quit；前台命令可按 Ctrl+C。IDE 中请停用启动 Codex 或 app-server 的扩展，或退出 IDE。",
 		"桌面 App：" + appHint + "，仅关闭窗口可能保留后台进程。",
-		"后台 app-server 守护进程：退出连接它的客户端后，在相同 CODEX_HOME 的终端运行 codex app-server daemon stop。",
-		"无法确认已退出：请核对下列 PID，退出对应程序或关闭占用数据库的连接后重试。",
+		"后台 app-server 守护进程：退出连接它的客户端后，在相同 CODEX_HOME 的终端运行 codex app-server daemon stop。若 pid-update-loop 仍持有文件，停止启动它的终端或服务，并结束所列 PID 后重新检查。",
+		"无法确认已退出：请核对下列 PID，退出对应程序或关闭文件后重试。codex-cleaner 请停止清理任务，Chrome 扩展宿主请关闭相关扩展及其后台进程。",
 	}
 	var lines []string
 	for i, members := range groups {

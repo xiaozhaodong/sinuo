@@ -252,7 +252,7 @@ func TestClientAccessGenerationOnlyCountsExpectedRoute(t *testing.T) {
 		t.Fatal("真实订阅生成被排除")
 	}
 	base.UpstreamType, base.RequestSource, base.RequestKind = "account", tracking.RequestSourceLegacyProxy, tracking.RequestKindLegacy
-	mainPort := clientaccess.Result{CurrentProvider: "sinuo1"}
+	mainPort := clientaccess.Result{CurrentProvider: "sinuo"}
 	upstream, source := accessGenerationRoute(&mainPort)
 	if !accessGenerationMatches(base, upstream, source) {
 		t.Fatal("主端口实际生成被排除")

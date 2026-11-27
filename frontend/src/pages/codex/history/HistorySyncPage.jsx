@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FormBlock, FormRow, FormSection } from '@components/desktop/FormSection.jsx';
 import { initWails, getWailsMethod } from '@utils/wailsApi.js';
 import { useCodexClientAccess } from '@components/codex-access/CodexClientAccess.jsx';
+import { SyncProgress, StoreFacts, defaultStoreIDs } from '@components/codex-access/SyncProgress.jsx';
 import HistoryReport from '@components/codex-access/HistoryReport.jsx';
 
 const button = 'rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-fg hover:bg-pane disabled:opacity-50';
@@ -19,6 +20,7 @@ export default function HistorySyncPage({ invoke = callHistory }) {
   const [selected, setSelected] = useState([]);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState('');
+  const [discardID, setDiscardID] = useState('');
   const [error, setError] = useState('');
   const [cancelSent, setCancelSent] = useState(false);
   const sequence = useRef(null);
@@ -27,6 +29,7 @@ export default function HistorySyncPage({ invoke = callHistory }) {
   const run = async (action, fn) => {
     const id = Symbol(action);
     sequence.current = id;
+    setDiscardID('');
     setBusy(action); setError(''); setConfirmed(false); setCancelSent(false);
     try {
       const next = await fn();
@@ -35,7 +38,7 @@ export default function HistorySyncPage({ invoke = callHistory }) {
       if (['pending', 'status'].includes(next.state)) setPending(next.unfinished || []);
       if (['complete', 'partial', 'blocked', 'verified', 'rolledBack'].includes(next.state)) setPending([]);
       if (next.state === 'status') {
-        setSelected((next.discovery.stores || []).filter(s => !s.candidate && s.target === next.discovery.target && !s.conflictingAliases).map(s => s.identity));
+        setSelected(defaultStoreIDs(next.discovery));
       }
     } catch (err) {
       if (sequence.current === id) {
@@ -87,7 +90,10 @@ export default function HistorySyncPage({ invoke = callHistory }) {
         {(d.configPaths || []).map(path => <p key={path} className="break-all text-xs text-fg-muted">{path}</p>)}
       </FormBlock>}
     </FormSection>
-    {busy && <p role="status" className="mt-3 text-xs">{({ status: '正在读取状态…', preview: '正在检查库与日志…', execute: '正在备份、同步并核验…', inspect: '正在核对批次…', rollback: '正在撤回本批改动…', finish: '正在核验最终状态…', resume: '正在同步余下的库…' })[busy]}</p>}
+    {busy && <SyncProgress key={busy} action={busy} invoke={invoke} fallback="正在核对会话同步状态…" />}
+    {clientAccess?.status?.lastSwitch && <FormSection title="上次客户端切换"><FormRow label={clientAccess.status.lastSwitch}>
+      <button className={button} onClick={() => clientAccess.open({ result: clientAccess.status })}>查看还原选项</button>
+    </FormRow></FormSection>}
     {error && <p role="alert" className="mt-3 whitespace-pre-line break-words text-danger">{error}</p>}
     {pending.length > 0 && !['rolledBack','verified'].includes(state) && <FormSection title="未完成的批次">
       {pending.map(batch => <FormRow key={batch.id} label={batch.id} description={batch.message || batch.created}>
@@ -101,7 +107,7 @@ export default function HistorySyncPage({ invoke = callHistory }) {
           <input type="checkbox" aria-label={s.path} checked={selected.includes(s.identity)}
             disabled={Boolean(busy) || s.conflictingAliases}
             onChange={() => toggle(s)} />
-          <span className="min-w-0 break-all text-xs">{s.path}<br />{s.source} · {s.target || '目标待核实'}{s.candidate && ' · 候选库，请核实用途'}</span>
+          <span className="min-w-0 break-all text-xs">{s.path}<br />{s.source}<StoreFacts store={s} /> · {s.target || '目标待核实'}{s.candidate && ' · 候选库，请核实用途'}</span>
         </label>
         {(s.uses || []).map((u, i) => <p key={i} className="ml-5 text-xs text-fg-muted">{u.client} · {u.uncertain || u.providerSource}</p>)}
       </FormBlock>)}
@@ -111,6 +117,21 @@ export default function HistorySyncPage({ invoke = callHistory }) {
     {(error || report?.message || '').includes('codex app-server daemon stop') &&
       <a className="text-xs text-accent underline" href="https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-daemon/README.md#commands"
         target="_blank" rel="noreferrer">Codex 官方守护进程停止说明</a>}
+    {state === 'status' && report.completed?.length > 0 && <FormSection title="已完成的同步批次">
+      {report.completed.map(batch => <FormRow key={batch.id} label={new Date(batch.created).toLocaleString()} description={batch.id}>
+        <button className={button} disabled={Boolean(busy)} onClick={() => {
+          const action = batch.state === 'rolledBack' ? 'undoRestore' : 'inspect';
+          run(action, () => invoke({ action, id: batch.id }));
+        }}>{batch.state === 'rolledBack' ? '撤回上一次还原' : '预览还原'}</button>
+        <button className={button} disabled={Boolean(busy)} onClick={() => discardID === batch.id
+          ? run('discardBackup', () => invoke({ action: 'discardBackup', id: batch.id, profile: profile.trim() }))
+          : setDiscardID(batch.id)}>{discardID === batch.id ? '确认永久清理本批备份' : '清理备份…'}</button>
+      </FormRow>)}
+    </FormSection>}
+    {['complete','verified'].includes(state) && report.batchId && <button className={button} disabled={Boolean(busy)}
+      onClick={() => run('inspect', () => invoke({ action: 'inspect', id: report.batchId }))}>预览还原</button>}
+    {state === 'rolledBack' && report.restoreCase && <button className={button} disabled={Boolean(busy)}
+      onClick={() => run('undoRestore', () => invoke({ action: 'undoRestore', id: report.batchId }))}>撤回上一次还原</button>}
     {state === 'status' && <p className="mt-4 text-xs text-fg-muted">同步期间请勿打开 Codex</p>}
     {state === 'status' && <button className={primary + ' mt-2'} onClick={preview} disabled={!selected.length || Boolean(busy) || pending.length > 0}>预览同步</button>}
     {busy === 'preview' && <button className={button + ' ml-2'} onClick={cancel} disabled={cancelSent}>取消预览</button>}
@@ -125,7 +146,7 @@ export default function HistorySyncPage({ invoke = callHistory }) {
             onClick={() => run('resume', () => invoke({ action: 'resume', id: report.batchId }))}>继续同步余下的库</button>}
           {state === 'recovery' && report.canFinish && <button className={primary} disabled={!confirmed || Boolean(busy)}
             onClick={() => run('finish', () => invoke({ action: 'finish', id: report.batchId }))}>核验并完成</button>}
-          <button className={primary} disabled={!confirmed || Boolean(busy)} onClick={state === 'recovery'
+          <button className={primary} disabled={!confirmed || Boolean(busy) || (state === 'preview' && report.excludedIds > 0)} onClick={state === 'recovery'
             ? () => run('rollback', () => invoke({ action: 'rollback', id: report.batchId }))
             : execute}>{state === 'recovery' ? '撤回本批写入' : '执行同步'}</button>
           {state === 'preview' && <button className={button} disabled={cancelSent} onClick={cancel}>{cancelSent ? '已请求取消' : '取消'}</button>}

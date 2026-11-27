@@ -29,6 +29,10 @@ import * as $models from "./models.js";
  */
 
 /**
+ * @typedef {$models.StageProgress} StageProgress
+ */
+
+/**
  * @typedef {$models.Store} Store
  */
 

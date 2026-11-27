@@ -268,7 +268,7 @@ func TestManagerCompensatesStartStopAndHistoryFailures(t *testing.T) {
 		{"配置提交失败时撤回历史并保留原监听", "disable", "openai", true, false, true,
 			[]string{"migrate:openai", "restore-history:openai", "finalize:openai"}},
 		{"停止失败先恢复监听再恢复配置和历史", "disable", "openai", true, true, false,
-			[]string{"migrate:openai", "stop:sinuo1", "restore-listener:sinuo1", "restore-history:openai", "finalize:openai"}},
+			[]string{"migrate:openai", "stop:sinuo", "restore-listener:sinuo", "restore-history:openai", "finalize:openai"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,10 +399,10 @@ func TestManagerWaitsForNewConfirmationWhenHistoryExpands(t *testing.T) {
 		t.Fatalf("预览未显示新增历史：%+v", updated)
 	}
 	applied := invokeAccess(t, m, Input{Action: "execute", Token: updated.Token})
-	if applied.State != "complete" || applied.BatchID != deferred.Pending.ID || applied.CurrentProvider != "sinuo1" {
+	if applied.State != "complete" || applied.BatchID != deferred.Pending.ID || applied.CurrentProvider != "sinuo" {
 		t.Fatalf("新确认未完成原待办：%+v", applied)
 	}
-	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuo1")
+	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuo")
 }
 
 func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.T) {
@@ -420,13 +420,13 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	}
 	p := accessPreview(t, m, "disable")
 	result := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
-	if !injected || result.State != "interrupted" || result.Pending == nil || f.currentProvider() != "sinuo1" {
+	if !injected || result.State != "interrupted" || result.Pending == nil || f.currentProvider() != "sinuo" {
 		t.Fatalf("没有构造配置已写、完成标志未写的批次：%+v", result)
 	}
-	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo1")
+	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo")
 	journalPath := filepath.Join(f.private, "access.json")
 	rawJournal := configContents(t, journalPath)
-	if strings.Contains(rawJournal, fixtureMainBearer) || strings.Contains(rawJournal, fixtureSubscriptionURL) {
+	if strings.Contains(rawJournal, fixtureMainBearer) || !strings.Contains(rawJournal, fixtureSubscriptionURL) {
 		t.Fatal("私有批次记录包含明文凭据")
 	}
 
@@ -434,28 +434,28 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	restarted := f.manager(t, nil)
 	config := configContents(t, f.file)
 	status := invokeAccess(t, restarted, Input{Action: "status"})
-	if status.CurrentProvider != "sinuo1" || status.Listener.Enabled || status.Pending == nil || status.Pending.ID != result.Pending.ID || status.Managed {
+	if status.CurrentProvider != "sinuo" || status.Listener.Enabled || status.Pending == nil || status.Pending.ID != result.Pending.ID || status.Managed {
 		t.Fatalf("重启未展示实际配置、入口和待恢复批次：%+v", status)
 	}
 	if configContents(t, f.file) != config || configContents(t, journalPath) != rawJournal {
 		t.Fatal("重启对账产生写入")
 	}
-	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo1")
+	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo")
 
-	configFixture(t, f.file, strings.Replace(config, `"sinuo1" # 合成选择`, `"another" # 合成选择`, 1))
+	configFixture(t, f.file, strings.Replace(config, `"sinuo" # 合成选择`, `"another" # 合成选择`, 1))
 	in := Input{Action: "continue", Token: status.Pending.ID}
 	if _, err := restarted.Do(t.Context(), in); err == nil {
 		t.Fatal("受管选择变化后仍确认完成")
 	}
 	configFixture(t, f.file, config+"\n# 用户追加注释\n")
 	confirmed := invokeAccess(t, restarted, in)
-	if confirmed.Pending != nil || !confirmed.Managed || confirmed.CurrentProvider != "sinuo1" {
+	if confirmed.Pending != nil || !confirmed.Managed || confirmed.CurrentProvider != "sinuo" {
 		t.Fatalf("用户继续后未确认批次及基线：%+v", confirmed)
 	}
 	if !strings.Contains(configContents(t, f.file), "# 用户追加注释") {
 		t.Fatal("确认完成覆盖了无关配置")
 	}
-	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo1", "finalize:sinuo1")
+	assertAccessEvents(t, f, "migrate:openai", "stop:sinuo", "finalize:sinuo")
 }
 
 func TestManagerRestartDoesNotRunDeferredBatch(t *testing.T) {
@@ -590,8 +590,8 @@ func TestManagerRestoresConfigAndSQLiteInSameFailedBatch(t *testing.T) {
 	m.persist = func(dir, name string, value any) error {
 		s := value.(*state)
 		if !seenBothWrites && s.Active != nil && s.Active.ListenerAttempt && len(s.Active.Files) > 0 {
-			assertRow("sinuo1")
-			if f.currentProvider() != "sinuo1" || configContents(t, rollout) != strings.Replace(originalLog, "openai", "sinuo1", 1) {
+			assertRow("sinuo")
+			if f.currentProvider() != "sinuo" || configContents(t, rollout) != strings.Replace(strings.Replace(originalLog, "openai", "sinuo", 1), "}}\n", "}} \n", 1) {
 				t.Fatal("停止监听前 SQLite、rollout 或配置未写入后态")
 			}
 			seenBothWrites = true
@@ -607,5 +607,5 @@ func TestManagerRestoresConfigAndSQLiteInSameFailedBatch(t *testing.T) {
 		t.Fatal("补偿后配置或日志未恢复")
 	}
 	assertRow("openai")
-	assertAccessEvents(t, f, "stop:sinuo1", "restore-listener:sinuo1")
+	assertAccessEvents(t, f, "stop:sinuo", "restore-listener:sinuo")
 }

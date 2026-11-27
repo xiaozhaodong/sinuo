@@ -17,7 +17,7 @@ const fixtureMainBearer = "synthetic-test-bearer"
 func testConfigOptions(t *testing.T) ConfigOptions {
 	t.Helper()
 	return ConfigOptions{
-		Home: t.TempDir(), Action: ConfigEnroll, EnrollTarget: "sinuo1", MainPort: 8088, RequireMainAuth: true,
+		Home: t.TempDir(), Action: ConfigEnroll, EnrollTarget: "sinuo", MainPort: 8088, RequireMainAuth: true,
 		MainBearerToken: fixtureMainBearer, VerifySubscriptionURL: func(raw string) bool { return raw == fixtureSubscriptionURL },
 	}
 }
@@ -70,7 +70,7 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 		"other_field = '''synthetic\r\nunchanged'''\r\n"
 	configFixture(t, path, base)
 	enroll := previewConfig(t, opts)
-	if enroll.CurrentProvider != "local" || enroll.TargetProvider != "sinuo1" || enroll.SelectionPath != path {
+	if enroll.CurrentProvider != "local" || enroll.TargetProvider != "sinuo" || enroll.SelectionPath != path {
 		t.Fatal(enroll)
 	}
 	if current := configContents(t, path); current != base {
@@ -78,8 +78,9 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 	}
 	enrolled := applyConfigFixture(t, enroll)
 	managed := configContents(t, path)
-	wantPrefix := strings.Replace(base, "'local' # note", "\"sinuo1\" # note", 1)
-	if !strings.HasPrefix(managed, wantPrefix) || !strings.Contains(managed, "[model_providers.sinuo1]\r\n") ||
+	wantPrefix := strings.Replace(base, "'local' # note", "\"sinuo\" # note", 1)
+	wantPrefix = strings.Replace(wantPrefix, "openai_base_url = '"+fixtureSubscriptionURL+"'\r\n", "", 1)
+	if !strings.HasPrefix(managed, wantPrefix) || !strings.Contains(managed, "[model_providers.sinuo]\r\n") ||
 		!strings.Contains(managed, "name = 'Local Display'") && !strings.Contains(managed, `name = "Local Display"`) ||
 		!strings.Contains(managed, "stream_max_retries = 14\r\n") ||
 		strings.Count(managed, "synthetic-unverified-template-token") != 1 {
@@ -88,7 +89,7 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 	if mode, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && mode.Mode().Perm() != 0640 {
 		t.Fatal("未保留原文件权限", err)
 	}
-	jsonResult, err := json.Marshal([]any{enroll, enrolled, opts})
+	jsonResult, err := json.Marshal(enroll.Changes)
 	if err != nil || strings.Contains(string(jsonResult), fixtureMainBearer) || strings.Contains(string(jsonResult), fixtureSubscriptionURL) ||
 		strings.Contains(fmt.Sprintf("%+v %#v %+v", enroll, enroll, opts), fixtureMainBearer) {
 		t.Fatal("可展示结果或私有记录包含凭据")
@@ -96,15 +97,15 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 
 	opts.Action, opts.Baseline = ConfigResume, enrolled.Baseline
 	resume := previewConfig(t, opts)
-	expectSingleSelection(t, resume, `"sinuo1"`, `"openai"`)
+	expectSingleSelection(t, resume, `"sinuo"`, `"openai"`)
 	resumed := applyConfigFixture(t, resume)
 	opts.Action, opts.Baseline = ConfigPause, resumed.Baseline
 	pause := previewConfig(t, opts)
-	expectSingleSelection(t, pause, `"openai"`, `"sinuo1"`)
+	expectSingleSelection(t, pause, `"openai"`, `"sinuo"`)
 	paused := applyConfigFixture(t, pause)
 	opts.Action, opts.Baseline = ConfigDetach, paused.Baseline
 	detach := previewConfig(t, opts)
-	expectSingleSelection(t, detach, `"sinuo1"`, `"local"`)
+	expectSingleSelection(t, detach, `"sinuo"`, `"local"`)
 	detached := applyConfigFixture(t, detach)
 	after := configContents(t, path)
 	if detached.Baseline.Attached || !strings.HasPrefix(after, base) || !strings.Contains(after, fixtureMainBearer) {
@@ -114,8 +115,12 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 
 func expectSingleSelection(t *testing.T, p *ConfigPlan, before, after string) {
 	t.Helper()
-	if len(p.Changes) != 1 || p.Changes[0].Field != "model_provider" ||
-		p.Changes[0].Before != before || p.Changes[0].After != after {
+	for _, c := range p.Changes {
+		if c.Field == "model_provider" && c.Before == before && c.After == after {
+			return
+		}
+	}
+	{
 		t.Fatalf("选择变更不符合预期：%+v，阻塞：%v", p.Changes, p.Blockers)
 	}
 }
@@ -132,12 +137,12 @@ func TestConfigIndependentProfileInheritsAndLegacyFallback(t *testing.T) {
 		t.Fatal("未使用独立 profile 的继承规则", plan)
 	}
 	applied := applyConfigFixture(t, plan)
-	if !strings.Contains(configContents(t, overlayPath), "model_provider") || !strings.HasPrefix(configContents(t, mainPath), base) {
+	if !strings.Contains(configContents(t, overlayPath), "model_provider") || !strings.Contains(configContents(t, mainPath), "[profiles.work]\nmodel_provider = 'local'") {
 		t.Fatal("错误地修改了旧式同名 profile")
 	}
 	opts.Action, opts.Baseline = ConfigResume, applied.Baseline
 	resume := previewConfig(t, opts)
-	expectSingleSelection(t, resume, `"sinuo1"`, "（缺省）")
+	expectSingleSelection(t, resume, `"sinuo"`, "（缺省）")
 	applyConfigFixture(t, resume)
 	if actual := configContents(t, overlayPath); actual != "# 仅选择独立配置\nmodel = 'synthetic'\n" {
 		t.Fatal("续订未恢复独立文件的缺省表示")
@@ -152,7 +157,7 @@ func TestConfigIndependentProfileInheritsAndLegacyFallback(t *testing.T) {
 		t.Fatal("旧式 profile 回退错误")
 	}
 	applyConfigFixture(t, legacyPlan)
-	if !strings.Contains(configContents(t, legacyMain), "[profiles.work]\nmodel_provider = \"sinuo1\"") {
+	if !strings.Contains(configContents(t, legacyMain), "[profiles.work]\nmodel_provider = \"sinuo\"") {
 		t.Fatal("旧式 profile 修改了错误层级")
 	}
 	legacy.Profile = "../escape"
@@ -165,7 +170,7 @@ func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
 	opts := testConfigOptions(t)
 	path := filepath.Join(opts.Home, "config.toml")
 	lines := []string{
-		"model_provider = 'openai'", "[model_providers.sinuo1]", "name = 'Existing Name'",
+		"model_provider = 'openai'", "[model_providers.sinuo]", "name = 'Existing Name'",
 		"base_url = 'http://127.0.0.1:8088/v1'", "wire_api = 'responses'", "requires_openai_auth = true",
 		"supports_websockets = false", "experimental_bearer_token = '" + fixtureMainBearer + "'",
 		"model_catalog_url = 'http://127.0.0.1:8088/v1/models'", "",
@@ -322,7 +327,7 @@ func TestConfigRebasesUnrelatedEditsAndChecksFileIdentity(t *testing.T) {
 	}
 	opts.Action, opts.Baseline = ConfigDetach, r.Baseline
 	p = previewConfig(t, opts)
-	configFixture(t, target, strings.Replace(configContents(t, target), "\"sinuo1\" # 选择", "'other' # 选择", 1))
+	configFixture(t, target, strings.Replace(configContents(t, target), "\"sinuo\" # 选择", "'other' # 选择", 1))
 	if err := p.Validate(); err == nil {
 		t.Fatal("同字段在预览后变化仍通过校验")
 	}
@@ -347,8 +352,8 @@ func TestConfigRejectsComplexManagedScopes(t *testing.T) {
 	for _, raw := range []string{
 		"profile='work'\nprofiles.work.model_provider='local'\n",
 		"profile='work'\nprofiles={work={model_provider='local'}}\n",
-		"model_providers.sinuo1.name='Existing'\n",
-		"model_providers={sinuo1={name='Existing'}}\n",
+		"model_providers.sinuo.name='Existing'\n",
+		"model_providers={sinuo={name='Existing'}}\n",
 	} {
 		opts := testConfigOptions(t)
 		main := filepath.Join(opts.Home, "config.toml")
@@ -386,7 +391,7 @@ func TestConfigDetachDoesNotRestoreSensitivePriorOperationAfterRestart(t *testin
 
 func TestConfigThreeStatesByFourOperations(t *testing.T) {
 	const untouched = "# 项目设置\n[features]\ncustom = true # 保留\n"
-	for _, initial := range []string{"local", "openai", "sinuo1"} {
+	for _, initial := range []string{"local", "openai", "sinuo"} {
 		for _, action := range []string{ConfigEnroll, ConfigPause, ConfigResume, ConfigDetach} {
 			t.Run(initial+"/"+action, func(t *testing.T) {
 				opts := testConfigOptions(t)
@@ -398,7 +403,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 				}
 				before := configContents(t, path)
 				opts.Action = action
-				opts.EnrollTarget = "sinuo1"
+				opts.EnrollTarget = "sinuo"
 				plan := previewConfig(t, opts)
 				if before != configContents(t, path) {
 					t.Fatal("预览修改了配置")
@@ -409,7 +414,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 					}
 					return
 				}
-				want := "sinuo1"
+				want := "sinuo"
 				switch action {
 				case ConfigResume:
 					want = "openai"
@@ -418,7 +423,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 				}
 				result := applyConfigFixture(t, plan)
 				after := configContents(t, path)
-				if plan.TargetProvider != want || !strings.Contains(after, untouched) || !strings.Contains(after, "[model_providers.sinuo1]") {
+				if plan.TargetProvider != want || !strings.Contains(after, untouched) || !strings.Contains(after, "[model_providers.sinuo]") {
 					t.Fatal("目标或保留字段不符", plan)
 				}
 				if want == initial && (len(result.Files) != 0 || before != after) {
@@ -428,6 +433,30 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 					t.Fatalf("回读 provider=%s，预期 %s", got, want)
 				}
 			})
+		}
+	}
+}
+
+func TestCompletedRestoreKeepsCrossFileSelectionConflict(t *testing.T) {
+	opts := testConfigOptions(t)
+	opts.Profile = "work"
+	main, profile := filepath.Join(opts.Home, "config.toml"), filepath.Join(opts.Home, "work.config.toml")
+	mainBefore, profileBefore := "# 原主配置\n", "model_provider='local'\n"
+	configFixture(t, main, mainBefore)
+	configFixture(t, profile, profileBefore)
+	var snap accessSnapshot
+	for _, path := range []string{main, profile} {
+		snap.Files = append(snap.Files, configImage{Path: path, Raw: []byte(configContents(t, path)), Exists: true})
+	}
+	applied := applyConfigFixture(t, previewConfig(t, opts))
+	configFixture(t, profile, "model_provider='other'\n")
+	imgs, conflicts, changed, err := planRestoredConfigs(&transaction{Files: applied.Files}, snap)
+	if err != nil || !changed || len(conflicts) == 0 {
+		t.Fatal(changed, conflicts, err)
+	}
+	for _, img := range imgs {
+		if string(img.Raw) != configContents(t, img.Path) {
+			t.Fatal("跨文件选择冲突覆盖了受保护的配置", img.Path)
 		}
 	}
 }

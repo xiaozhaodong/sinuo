@@ -32,6 +32,7 @@ type StoreReport struct {
 }
 
 type ExcludedRow struct {
+	Reason   string `json:"reason"`
 	ID       string `json:"id"`
 	Path     string `json:"path"`
 	Provider string `json:"provider"`
@@ -39,11 +40,15 @@ type ExcludedRow struct {
 }
 
 type LogSummary struct {
-	ByProvider map[string]int `json:"byProvider,omitempty"`
-	Update     int            `json:"update"`
-	Aligned    int            `json:"aligned"`
-	Skipped    map[string]int `json:"skipped"`
-	Blocked    int            `json:"blocked"`
+	TailUpdates  int            `json:"tailUpdates"`
+	RiskyRecords int            `json:"riskyRecords"`
+	Extra        int            `json:"extra"`
+	ExtraSkipped int            `json:"extraSkipped"`
+	ByProvider   map[string]int `json:"byProvider,omitempty"`
+	Update       int            `json:"update"`
+	Aligned      int            `json:"aligned"`
+	Skipped      map[string]int `json:"skipped"`
+	Blocked      int            `json:"blocked"`
 }
 
 type ExclusionCounts struct {
@@ -53,22 +58,32 @@ type ExclusionCounts struct {
 }
 
 type Report struct {
-	Token              string          `json:"token,omitempty"`
-	State              string          `json:"state"`
-	Discovery          Discovery       `json:"discovery"`
-	Stores             []StoreReport   `json:"stores"`
-	Unique             int             `json:"unique"`
-	Logs               LogSummary      `json:"logs"`
-	Excluded           []ExcludedRow   `json:"excluded,omitempty"`
-	ExcludedIDs        int             `json:"excludedIds"`
-	ActiveExclusions   ExclusionCounts `json:"activeExclusions"`
-	ArchivedExclusions ExclusionCounts `json:"archivedExclusions"`
-	BatchID            string          `json:"batchId,omitempty"`
-	CanFinish          bool            `json:"canFinish,omitempty"`
-	CanResume          bool            `json:"canResume,omitempty"`
-	Unfinished         []BatchInfo     `json:"unfinished,omitempty"`
-	Message            string          `json:"message,omitempty"`
-	Notice             string          `json:"notice,omitempty"`
+	RestoreScope       []string         `json:"restoreScope,omitempty"`
+	Completed          []BatchInfo      `json:"completed,omitempty"`
+	Progress           *StageProgress   `json:"progress,omitempty"`
+	BackupDir          string           `json:"backupDir,omitempty"`
+	BackupBytes        int64            `json:"backupBytes,omitempty"`
+	Timings            map[string]int64 `json:"timings,omitempty"`
+	RestoreCase        string           `json:"restoreCase,omitempty"`
+	NewThreads         int              `json:"newThreads,omitempty"`
+	Conflicts          []string         `json:"conflicts,omitempty"`
+	Files              int              `json:"files,omitempty"`
+	Token              string           `json:"token,omitempty"`
+	State              string           `json:"state"`
+	Discovery          Discovery        `json:"discovery"`
+	Stores             []StoreReport    `json:"stores"`
+	Unique             int              `json:"unique"`
+	Logs               LogSummary       `json:"logs"`
+	Excluded           []ExcludedRow    `json:"excluded,omitempty"`
+	ExcludedIDs        int              `json:"excludedIds"`
+	ActiveExclusions   ExclusionCounts  `json:"activeExclusions"`
+	ArchivedExclusions ExclusionCounts  `json:"archivedExclusions"`
+	BatchID            string           `json:"batchId,omitempty"`
+	CanFinish          bool             `json:"canFinish,omitempty"`
+	CanResume          bool             `json:"canResume,omitempty"`
+	Unfinished         []BatchInfo      `json:"unfinished,omitempty"`
+	Message            string           `json:"message,omitempty"`
+	Notice             string           `json:"notice,omitempty"`
 }
 
 type storePlan struct {
@@ -79,13 +94,16 @@ type storePlan struct {
 }
 
 type plan struct {
-	Profile    string
-	Target     string
-	ConfigHash string
-	Stores     []storePlan
-	Logs       []Rollout
-	Refs       []logReference
-	Blocked    map[string]bool
+	Version          int      `json:",omitempty"`
+	OriginalProvider string   `json:",omitempty"`
+	ConfigPaths      []string `json:",omitempty"`
+	Profile          string
+	Target           string
+	ConfigHash       string
+	Stores           []storePlan
+	Logs             []Rollout
+	Refs             []logReference
+	Blocked          map[string]bool
 }
 type logReference struct {
 	Home, Path, ID, Resolved, Reason string
@@ -93,10 +111,13 @@ type logReference struct {
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	cancelMu sync.Mutex
-	cancel   context.CancelFunc
-	running  string
+	scans      scanSession
+	progressMu sync.Mutex
+	progress   StageProgress
+	mu         sync.Mutex
+	cancelMu   sync.Mutex
+	cancel     context.CancelFunc
+	running    string
 
 	home, root string
 	find       func(context.Context, string, string) (Discovery, error)
@@ -204,6 +225,25 @@ func (m *Manager) Status(ctx context.Context, profile string) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	if err := m.batchInfo(func(step progress) error {
+		if step.linked() || step.SnapshotVersion != 2 {
+			return nil
+		}
+		if step.State == "rolledBack" {
+			if _, err := os.Stat(filepath.Join(m.root, step.ID, "before-restore", "restore.json")); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				return err
+			}
+		}
+		if step.State == "complete" || step.State == "rolledBack" {
+			r.Completed = append(r.Completed, step.BatchInfo)
+		}
+		return nil
+	}); err != nil {
+		return Report{}, err
+	}
 	ids := map[string]bool{}
 	for _, s := range d.Stores {
 		if s.Candidate {
@@ -288,11 +328,12 @@ func (m *Manager) Preview(ctx context.Context, statusID string, ids []string) (R
 	if err != nil {
 		return Report{}, err
 	}
-	p, r, err := buildPlan(ctx, d, m.profile, ids)
+	p, r, err := buildPlan(m.scanContext(ctx), d, m.profile, ids)
 	if err != nil {
 		return Report{}, err
 	}
 	m.preview, m.previewToken = p, uuid.NewString()
+	r.BackupDir = m.root
 	r.Token = m.previewToken
 	return r, nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,12 +81,17 @@ func openedStoreFiles(ctx context.Context, paths []string) ([]openedFile, error)
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	files, _, err := lsofFiles(ctx, append([]string{"--"}, paths...))
-	return files, err
+	// 一次查询所有可见句柄，避免数千条路径超过系统命令行上限。
+	files, _, err := lsofFiles(ctx, nil)
+	wanted := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		wanted[p] = true
+	}
+	return slices.DeleteFunc(files, func(f openedFile) bool { return !wanted[strings.TrimSuffix(f.path, " (deleted)")] }), err
 }
 
 func lsofFiles(ctx context.Context, selectors []string) ([]openedFile, map[int]string, error) {
-	args := append([]string{"-nP", "-F0pcfatn"}, selectors...)
+	args := append([]string{"-nP", "-F0pcfatln"}, selectors...)
 	cmd := exec.CommandContext(ctx, "/usr/sbin/lsof", args...)
 	out, err := cmd.Output()
 	if err != nil {
@@ -106,7 +112,7 @@ func parseLsofFiles(out []byte) ([]openedFile, map[int]string) {
 	var files []openedFile
 	dirs := make(map[int]string)
 	var pid int
-	var command, fileKind, access, fileType string
+	var command, fileKind, access, fileType, lock string
 	for _, field := range bytes.Split(out, []byte{0}) {
 		field = bytes.TrimLeft(field, "\n")
 		if len(field) == 0 {
@@ -120,15 +126,17 @@ func parseLsofFiles(out []byte) ([]openedFile, map[int]string) {
 		case 'c':
 			command = value
 		case 'f':
-			fileKind, access, fileType = value, "", ""
+			fileKind, access, fileType, lock = value, "", "", ""
 		case 'a':
 			access = value
+		case 'l':
+			lock = strings.TrimSpace(value)
 		case 't':
 			fileType = value
 		case 'n':
 			if fileKind == "cwd" {
 				dirs[pid] = value
-			} else if pid > 0 && fileType == "REG" {
+			} else if pid > 0 && fileType == "REG" && (filepath.Base(value) != ".sqlite-maintenance.lock" || lock != "") {
 				files = append(files, openedFile{pid: pid, command: command, path: value, access: access})
 			}
 		}

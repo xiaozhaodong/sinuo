@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 )
 
 // 同时观察主库与 WAL。新提交可能只改变 WAL，而主库文件维持原样。
@@ -58,6 +59,7 @@ func buildPlan(ctx context.Context, d Discovery, profile string, selection []str
 }
 
 func buildPlanForTarget(ctx context.Context, d Discovery, profile string, selection []string, explicitTarget string) (*plan, Report, error) {
+	original := d.Target
 	selectedTarget := ""
 	var source string
 	if explicitTarget == "" {
@@ -81,7 +83,7 @@ func buildPlanForTarget(ctx context.Context, d Discovery, profile string, select
 		d.Target, d.ProviderSource = selectedTarget, source
 	}
 	r := Report{State: "preview", Discovery: d, Logs: LogSummary{Skipped: map[string]int{}}}
-	p := &plan{Profile: profile, Target: d.Target, ConfigHash: d.ConfigFingerprint, Blocked: map[string]bool{}}
+	p := &plan{Version: 2, OriginalProvider: original, ConfigPaths: d.ConfigPaths, Profile: profile, Target: d.Target, ConfigHash: d.ConfigFingerprint, Blocked: map[string]bool{}}
 	want := map[string]bool{}
 	for _, id := range selection {
 		want[id] = true
@@ -140,6 +142,24 @@ func buildPlanForTarget(ctx context.Context, d Discovery, profile string, select
 		return nil, r, err
 	}
 	summarize(p, &r)
+	for _, db := range p.Stores {
+		if db.Selected {
+			if st, err := os.Stat(db.Store.Path); err == nil {
+				r.BackupBytes += st.Size()
+			}
+		}
+	}
+	for _, path := range p.ConfigPaths {
+		if st, err := os.Stat(path); err == nil {
+			r.BackupBytes += st.Size()
+		}
+	}
+	if len(p.Blocked) > 0 {
+		for i := range r.Stores {
+			r.Stores[i].Expected = 0
+			r.Stores[i].ChangesByProvider = nil
+		}
+	}
 	return p, r, nil
 }
 
@@ -157,7 +177,14 @@ func collectLogs(ctx context.Context, d Discovery, p *plan) error {
 	type reference struct{ home, path, id string }
 	seen := map[reference]bool{}
 	files := map[string]int{}
-	now := time.Now()
+	total, done := 0, 0
+	for _, db := range p.Stores {
+		if db.Selected {
+			total += len(db.Rows)
+		}
+	}
+	scans := scanFrom(ctx)
+	homes := map[string]map[string]bool{}
 	for _, db := range p.Stores {
 		if !db.Selected {
 			continue
@@ -170,19 +197,25 @@ func collectLogs(ctx context.Context, d Discovery, p *plan) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			done++
+			if scans != nil {
+				scans.progress("扫描会话日志", done, total)
+			}
+			if homes[home] == nil {
+				homes[home] = map[string]bool{}
+			}
+			homes[home][row.ID] = true
 			ref := reference{home, row.RolloutPath, row.ID}
 			if seen[ref] {
 				continue
 			}
 			seen[ref] = true
-			l, err := inspectRollout(ctx, home, row.ID, row.RolloutPath, d.Target, now)
+			l, err := inspectFixed(ctx, home, row.ID, row.RolloutPath, d.Target)
 			if err != nil {
 				return err
 			}
 			key := logKey(l)
-			if l.Action == "block" {
-				p.Blocked[row.ID] = true
-			}
+
 			index, exists := files[key]
 			if !exists {
 				index = len(p.Logs)
@@ -194,18 +227,63 @@ func collectLogs(ctx context.Context, d Discovery, p *plan) error {
 			p.Refs = append(p.Refs, logReference{home, row.RolloutPath, row.ID, l.Path, locationReason, index})
 			if i, ok := files[key]; ok {
 				if p.Logs[i].ID != row.ID {
-					if l.Action == "block" || p.Logs[i].BeforeHash == "" && l.BeforeHash != "" {
-						p.Logs[i] = l
-					}
-					if p.Logs[i].Action != "block" {
-						p.Logs[i].Action = "skip"
-						p.Logs[i].Reason = "同一文件被不同线程 ID 引用"
-					}
+					p.Logs[i].Action = "block"
+					p.Logs[i].Reason = "同一文件被不同线程 ID 引用"
 				}
 				continue
 			}
 			files[key] = len(p.Logs)
 			p.Logs = append(p.Logs, l)
+		}
+	}
+	for _, home := range slices.Sorted(maps.Keys(homes)) {
+		ids := homes[home]
+		for _, name := range []string{"sessions", "archived_sessions"} {
+			root := filepath.Join(home, name)
+			err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+				if errors.Is(err, os.ErrNotExist) && path == root {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if !entry.Type().IsRegular() || !(strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".jsonl.zst")) {
+					return nil
+				}
+				identity, _, _, err := fileMetadata(path)
+				if err != nil {
+					return err
+				}
+				if _, known := files["file:"+identity]; known {
+					return nil
+				}
+				l, err := inspectFixed(ctx, home, "", path, d.Target)
+				if err != nil {
+					return err
+				}
+				if l.ID == "" && l.Action != "aligned" && l.Action != "update" {
+					base := strings.TrimSuffix(strings.TrimSuffix(entry.Name(), ".zst"), ".jsonl")
+					if len(base) >= 36 {
+						suffix := base[len(base)-36:]
+						if ids[suffix] {
+							l.ID = suffix
+						}
+					}
+				}
+				if !ids[l.ID] {
+					return nil
+				}
+				l.Extra = true
+				files[logKey(l)] = len(p.Logs)
+				p.Logs = append(p.Logs, l)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
 		}
 	}
 	// 范围外仅核对索引的文件身份。只将确有共享文件的库带入执行和回填检查。
@@ -245,8 +323,18 @@ func collectLogs(ctx context.Context, d Discovery, p *plan) error {
 		l := &p.Logs[i]
 		if paths := outside[logKey(*l)]; len(paths) > 0 && l.Action == "update" {
 			l.Action, l.Reason = "skip", "与范围外在用库共享日志："+strings.Join(paths, "、")
-		} else if l.Action == "update" && p.Blocked[l.ID] {
-			l.Action, l.Reason = "skip", "同一线程有分页首行无空间，保留日志"
+		}
+	}
+	for _, ref := range p.Refs {
+		l := p.Logs[ref.Index]
+		if l.Action != "aligned" && l.Action != "update" {
+			p.Blocked[ref.ID] = true
+		}
+	}
+	for i := range p.Logs {
+		l := &p.Logs[i]
+		if p.Blocked[l.ID] && l.Action == "update" {
+			l.Action, l.Reason = "block", "同一会话的索引日志无法同步"
 		}
 	}
 	return nil
@@ -282,6 +370,12 @@ func checkReference(p *plan, ref logReference, applied bool) error {
 }
 
 func summarize(p *plan, r *Report) {
+	reasons := map[string]string{}
+	for _, ref := range p.Refs {
+		if reason := p.Logs[ref.Index].Reason; reason != "" {
+			reasons[ref.ID] = reason
+		}
+	}
 	unique := map[string]bool{}
 	active, archived := map[string]bool{}, map[string]bool{}
 	for _, db := range p.Stores {
@@ -302,7 +396,7 @@ func summarize(p *plan, r *Report) {
 				if !p.Blocked[row.ID] {
 					continue
 				}
-				r.Excluded = append(r.Excluded, ExcludedRow{row.ID, s.Path, row.Provider, row.Archived})
+				r.Excluded = append(r.Excluded, ExcludedRow{reasons[row.ID], row.ID, s.Path, row.Provider, row.Archived})
 				if row.Provider != p.Target {
 					s.Excluded++
 				}
@@ -318,6 +412,17 @@ func summarize(p *plan, r *Report) {
 		}
 	}
 	for _, l := range p.Logs {
+		r.Logs.TailUpdates += l.TailUpdates
+		r.Logs.RiskyRecords += l.RiskyRecords
+		if l.Extra {
+			r.Logs.Extra++
+			if l.Action != "aligned" && l.Action != "update" {
+				r.Logs.ExtraSkipped++
+			}
+		}
+		if l.Action == "update" {
+			r.BackupBytes += l.Size
+		}
 		switch l.Action {
 		case "update":
 			if r.Logs.ByProvider == nil {

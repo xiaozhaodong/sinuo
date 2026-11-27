@@ -126,6 +126,9 @@ func linuxOpenResources(ctx context.Context, root string, paths []string) ([]ope
 			comm, _ := os.ReadFile(filepath.Join(base, "comm"))
 			var access string
 			if raw, err := os.ReadFile(filepath.Join(base, "fdinfo", fd.Name())); err == nil {
+				if filepath.Base(resource) == ".sqlite-maintenance.lock" && !strings.Contains(string(raw), "lock:") {
+					continue
+				}
 				access = linuxAccessMode(string(raw))
 			}
 			files = append(files, openedFile{pid: pid, command: strings.TrimSpace(string(comm)), path: resource, access: access})

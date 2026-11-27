@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // LinkedPreview 保留待办复核所需的作用域，展示数据每次都从同一历史内核重新计算。
@@ -23,17 +24,21 @@ var ErrLinkedPreviewChanged = errors.New("Codex 会话范围、清单或目标�
 // NewWithProcessChecks 为隔离环境注入进程探针，继续使用同一套配置、会话和批次处理。
 func NewWithProcessChecks(home, root string, inspect func(context.Context, string, []Store) ([]StoreUse, error), idle func(context.Context, []Store) error) *Manager {
 	m := newManager(home, root)
-	m.find = func(ctx context.Context, home, profile string) (Discovery, error) {
-		return discoverWithProcesses(ctx, home, profile, func(ctx context.Context, home string, stores []Store) ([]processStore, error) {
-			uses, err := inspect(ctx, home, stores)
-			var opened []processStore
-			for _, use := range uses {
-				opened = append(opened, processStore{path: use.Path, evidence: use})
-			}
-			return opened, err
-		})
+	if inspect != nil {
+		m.find = func(ctx context.Context, home, profile string) (Discovery, error) {
+			return discoverWithProcesses(ctx, home, profile, func(ctx context.Context, home string, stores []Store) ([]processStore, error) {
+				uses, err := inspect(ctx, home, stores)
+				var opened []processStore
+				for _, use := range uses {
+					opened = append(opened, processStore{path: use.Path, evidence: use})
+				}
+				return opened, err
+			})
+		}
 	}
-	m.idle = idle
+	if idle != nil {
+		m.idle = idle
+	}
 	return m
 }
 
@@ -49,7 +54,16 @@ func (m *Manager) ResolveLinkedConfig(profile string) (Discovery, error) {
 func ValidProfileName(name string) bool { return validCodexProfile(name) }
 
 // Guard 复用历史同步的退出检查。没有会话库时仍检查 CLI、App 和后台进程。
-func (m *Manager) Guard(ctx context.Context, stores []Store) error { return m.idle(ctx, stores) }
+func (m *Manager) Guard(ctx context.Context, stores []Store) error {
+	if len(stores) == 0 {
+		home, err := m.codexHome()
+		if err != nil {
+			return err
+		}
+		stores = []Store{{Home: home}}
+	}
+	return m.idle(ctx, stores)
+}
 
 func (m *Manager) PreviewLinked(ctx context.Context, profile, target string, storeIDs []string) (LinkedPreview, error) {
 	ctx, done, err := m.start(ctx, "")
@@ -80,7 +94,8 @@ func (m *Manager) PreviewLinked(ctx context.Context, profile, target string, sto
 			storeIDs = observed
 		}
 	}
-	preview, _, err := buildLinkedPreview(ctx, d, profile, target, storeIDs)
+	preview, _, err := buildLinkedPreview(m.scanContext(ctx), d, profile, target, storeIDs)
+	preview.Report.BackupDir = m.root
 	return preview, err
 }
 
@@ -105,7 +120,7 @@ func (m *Manager) prepareLinked(ctx context.Context, previous LinkedPreview) (Li
 	if err != nil {
 		return LinkedPreview{}, nil, err
 	}
-	current, p, err := buildLinkedPreview(ctx, d, previous.Profile, previous.Target, previous.StoreIDs)
+	current, p, err := buildLinkedPreview(m.scanContext(ctx), d, previous.Profile, previous.Target, previous.StoreIDs)
 	if err != nil {
 		return current, nil, err
 	}
@@ -135,8 +150,8 @@ func (m *Manager) recheckLinkedScope(ctx context.Context, previous LinkedPreview
 }
 
 func buildLinkedPreview(ctx context.Context, d Discovery, profile, target string, storeIDs []string) (LinkedPreview, *plan, error) {
-	if target != "openai" && target != "sinuo1" {
-		return LinkedPreview{}, nil, errors.New("客户端接入的目标 provider 只支持 openai 或 sinuo1")
+	if target != "openai" && target != "sinuo" {
+		return LinkedPreview{}, nil, errors.New("客户端接入的目标 provider 只支持 openai 或 sinuo")
 	}
 	preview := LinkedPreview{Profile: profile, Target: target, StoreIDs: slices.Clone(storeIDs), Scope: linkedEvidence(d)}
 	if len(storeIDs) == 0 && len(d.Stores) != 0 {
@@ -173,6 +188,11 @@ func linkedConfigKey(d Discovery) string {
 
 func linkedScopeKey(d Discovery) string {
 	stores := slices.Clone(d.Stores)
+	for i := range stores {
+		stores[i].ModifiedAt = time.Time{}
+		stores[i].ThreadCount = nil
+		stores[i].Stale = false
+	}
 	slices.SortFunc(stores, func(a, b Store) int { return strings.Compare(a.Path, b.Path) })
 	return digest([]any{linkedConfigKey(d), stores})
 }

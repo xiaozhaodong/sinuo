@@ -58,6 +58,10 @@ import * as codexhistory$0 from "../codexhistory/models.js";
 
 /**
  * @typedef {Object} Result
+ * @property {{ [_ in string]?: string } | null} [configTOML]
+ * @property {string} [lastSwitch]
+ * @property {boolean} [canUndoRestore]
+ * @property {codexhistory$0.StageProgress | null} [progress]
  * @property {string} [batchId]
  * @property {string} [operation]
  * @property {Result | null} [lastResult]

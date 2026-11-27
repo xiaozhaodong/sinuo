@@ -6,6 +6,8 @@ import (
 )
 
 type ConfigBaseline struct {
+	PausedAssignment     *urlAssignment       `json:"pausedAssignment,omitempty"`
+	PausedURL            ConfigFieldValue     `json:"pausedUrl,omitzero"`
 	Home                 string               `json:"home"`
 	Profile              string               `json:"profile"`
 	Attached             bool                 `json:"attached"`
@@ -17,6 +19,7 @@ type ConfigBaselineFile struct {
 	LogicalPath        string              `json:"logicalPath"`
 	Path               string              `json:"path"`
 	Identity           string              `json:"identity"`
+	ProviderName       string              `json:"providerName,omitempty"`
 	ProviderRegistered bool                `json:"providerRegistered,omitempty"`
 	Fields             []ConfigFieldRecord `json:"fields"`
 }
@@ -64,6 +67,7 @@ func (b *ConfigBaseline) file(file configFile) *ConfigBaselineFile {
 func (b *ConfigBaseline) register(file configFile) {
 	if f := b.file(file); f != nil {
 		f.ProviderRegistered = true
+		f.ProviderName = managedProviderTable[1]
 	}
 }
 
@@ -154,7 +158,7 @@ func (p *ConfigPlan) planDetach() {
 	}
 	p.next.Attached = len(p.Conflicts) != 0
 	if _, exists, _ := p.main.doc.lookup(managedProviderTable); exists {
-		p.Notes = append(p.Notes, "保留 sinuo1 表供已有会话使用，已有入口令牌继续留在该表内")
+		p.Notes = append(p.Notes, "保留 sinuo 表供已有会话使用，已有入口令牌继续留在该表内")
 	}
 }
 
@@ -217,7 +221,7 @@ func checkRecordedField(path []string) error {
 	if slices.Equal(path, subscriptionAddress) || isConfigSelection(path) {
 		return nil
 	}
-	if len(path) == 3 && slices.Equal(path[:2], managedProviderTable) &&
+	if len(path) == 3 && (slices.Equal(path[:2], managedProviderTable) || path[0] == "model_providers" && path[1] == "sinuo1") &&
 		slices.Contains([]string{"name", "base_url", "wire_api", "experimental_bearer_token", "requires_openai_auth", "supports_websockets", "stream_max_retries", "model_catalog_url"}, path[2]) {
 		return nil
 	}

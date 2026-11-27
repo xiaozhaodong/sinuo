@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -125,6 +127,11 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	if t == nil {
 		t = &transaction{Pending: Pending{ID: uuid.NewString(), Operation: p.intent.Operation, Target: p.report.Target, State: "recovery", OriginalEnabled: p.before.Enabled}, Original: p.before, ExpectedRevision: p.before.Revision, BaselineKey: baselineKey(p.intent.Home, p.intent.Profile)}
 	}
+	if !deferSwitch {
+		if err := m.beforeSwitch(p, t, s); err != nil {
+			return Result{}, err
+		}
+	}
 	t.Intent = p.intent
 	t.History = p.history
 	if p.history == nil && p.report.History != nil {
@@ -182,12 +189,9 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 		if err != nil {
 			return m.failed(ctx, s, t, r, err)
 		}
-		if h.State != "complete" && h.State != "partial" && h.State != "blocked" {
+		if h.State != "complete" {
 			return m.failed(ctx, s, t, r, fmt.Errorf("会话同步未通过核验（%s）：%s", h.State, h.Message))
 		}
-	}
-	if err := m.verifyHistory(ctx, t); err != nil {
-		return m.failed(ctx, s, t, r, err)
 	}
 	if err := m.validateFiles(ctx, s, p); err != nil {
 		return m.failed(ctx, s, t, r, err)
@@ -197,10 +201,13 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	if err := m.save(s); err != nil {
 		return m.failed(ctx, s, t, r, err)
 	}
+	m.configProgress("写配置", 0, len(p.cfg.inputs))
+	configStart := time.Now()
 	result, err := p.cfg.Apply(ctx, ConfigApplyOptions{
 		Guard: func() error { return m.guard(ctx, p) },
 		BeforeWrite: func(f ConfigFileRecord) error {
 			t.Files = append(t.Files, f)
+			m.configProgress("写配置", len(t.Files), len(p.cfg.inputs))
 			t.Next = p.cfg.NextBaseline(t.Files)
 			return m.save(s)
 		},
@@ -208,9 +215,10 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	if err != nil {
 		return m.failed(ctx, s, t, r, err)
 	}
+	recordAccessStage(r.History, "写配置", configStart)
 	t.Next = result.Baseline
 	if !p.intent.Desired.Enabled && p.writesListener() {
-		if p.report.Target == "sinuo1" {
+		if p.report.Target == "sinuo" {
 			if err := m.endpoint.MainReady(ctx); err != nil {
 				return m.failed(ctx, s, t, r, err)
 			}
@@ -230,8 +238,15 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 		return m.failed(ctx, s, t, r, errors.New("提交期间入口状态或版本已变化"))
 	}
 	r.Listener = l
+	checkStart := time.Now()
+	m.configProgress("检查", 0, 1)
 	if err := m.verifyApplied(ctx, t); err != nil {
 		return m.failed(ctx, s, t, r, err)
+	}
+	m.configProgress("检查", 1, 1)
+	recordAccessStage(r.History, "检查", checkStart)
+	if t.Operation != "maintain" && t.Operation != "detach" {
+		r.LastSwitch = t.ID
 	}
 	r.CurrentProvider = t.Target
 	t.Verified = true
@@ -303,6 +318,23 @@ func (m *Manager) verifyApplied(ctx context.Context, t *transaction) error {
 	return nil
 }
 
+func (m *Manager) configProgress(phase string, done, total int) {
+	if h, ok := m.history.(interface{ ConfigProgress(string, int, int) }); ok {
+		h.ConfigProgress(phase, done, total)
+	}
+}
+
+func recordAccessStage(r *codexhistory.Report, phase string, start time.Time) {
+	elapsed := time.Since(start)
+	log.Printf("Codex 会话同步 %s 耗时 %s", phase, elapsed)
+	if r != nil {
+		if r.Timings == nil {
+			r.Timings = map[string]int64{}
+		}
+		r.Timings[phase] += elapsed.Milliseconds()
+	}
+}
+
 func accessURL(want Settings, secret string) string {
 	return service.BuildCodexSubscriptionProxyAccessURL(service.CodexSubscriptionProxyConfig{ListenHost: want.ListenHost, ListenPort: want.ListenPort}, secret)
 }
@@ -337,9 +369,25 @@ func (m *Manager) finish(ctx context.Context, s *state, t *transaction) error {
 		}
 		s.Baselines[t.BaselineKey] = next
 	}
+	if t.Operation != "maintain" && t.Operation != "detach" {
+		if s.LastSwitch != nil && s.LastSwitch.ID != t.ID {
+			s.RetireSnapshot = s.LastSwitch.ID
+		}
+		s.LastSwitch = t
+		s.RestoreStarted, s.RestoreDone, s.RestoreHistory = false, false, false
+		s.RestoredConfig = nil
+	}
 	return m.end(ctx, s, t)
 }
 func (m *Manager) end(ctx context.Context, s *state, t *transaction) error {
+	if s.RetireSnapshot == "" && (s.LastSwitch == nil || s.LastSwitch.ID != t.ID) {
+		// 维护、解除接入或失败补偿完成后，其临时原文快照已无恢复用途。
+		if _, err := os.Stat(filepath.Join(m.snapshotDir(t), "before.json")); err == nil {
+			s.RetireSnapshot = t.ID
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	s.Active = nil
 	if t.HistoryAttempt {
 		s.Finalize = t.ID
@@ -359,6 +407,11 @@ func (m *Manager) end(ctx context.Context, s *state, t *transaction) error {
 			}
 		}
 		// 外层已持久提交，清理失败由下一次用户操作重试。
+	}
+	if s.RetireSnapshot != "" && s.Finalize == "" {
+		if err := m.retireSnapshot(ctx, s); err != nil {
+			log.Printf("Codex 会话旧快照待清理：%v", err)
+		}
 	}
 	return nil
 }
@@ -431,7 +484,18 @@ func (m *Manager) compensate(ctx context.Context, s *state, t *transaction) erro
 			return err
 		}
 	}
+	restored := false
 	if len(t.Files) > 0 {
+		if err := m.history.Guard(ctx, scope(t)); err != nil {
+			return err
+		}
+		var err error
+		restored, err = m.restoreFailedConfig(ctx, t, s)
+		if err != nil {
+			return err
+		}
+	}
+	if len(t.Files) > 0 && !restored {
 		guard := func() error { return m.history.Guard(ctx, scope(t)) }
 		if err := guard(); err != nil {
 			return err
