@@ -926,6 +926,11 @@ input[type="number"]::-webkit-outer-spin-button {
   .desk-table.desk-dense :is(th, td):first-child { padding-left: 12px; }
   .desk-table.desk-dense :is(th, td):last-child { padding-right: 12px; }
 
+  /* 请求追踪表默认 12 列：单侧再收紧 1px（共省约 24px），在默认 1280px 窗口下保住模型列与最右侧成本列 */
+  .desk-table.desk-dense.requests-table :is(th, td) { padding: 0 5px; }
+  .desk-table.desk-dense.requests-table :is(th, td):first-child { padding-left: 10px; }
+  .desk-table.desk-dense.requests-table :is(th, td):last-child { padding-right: 10px; }
+
   /* 请求追踪表使用按行身份绑定的稳定斑马纹（data-zebra），避免实时插入顶部行时全屏奇偶反色 */
   .desk-table:not(.requests-table) tbody tr:nth-child(even of :not(.desk-group)) > td {
     background-color: var(--app-zebra);

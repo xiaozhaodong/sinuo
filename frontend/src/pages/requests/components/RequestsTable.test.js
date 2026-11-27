@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { normalizeRequest } from '../utils/normalizeRequest.js';
-import { TABLE_COLUMNS } from '../utils/constants.js';
+import { DEFAULT_VISIBLE_COLUMNS, TABLE_COLUMNS } from '../utils/constants.js';
 
 // 编译真实表格与计时组件；仅替换时区配置和费用API，避免启动桌面运行时。
 const require = createRequire(import.meta.url);
@@ -94,6 +95,23 @@ test('动态列只在模型列启用行内尺寸隔离，并保留长模型名�
   assert.match(withModel, /class="min-w-0 truncate">claude-opus-4-6-20260401</);
   assert.match(withModel, /data-model-alert="mismatch"/);
   assert.doesNotMatch(markup(['requestFamily']), /contain:inline-size|claude-opus-4-6-20260401|data-model-alert/);
+});
+
+test('默认12列在1280px窗口下抬高模型列保底宽，并收紧请求表边距与上游最小宽避免成本列滚出视口', () => {
+  const html = renderToStaticMarkup(createElement(RequestsTable, {
+    requests: [{ requestId: 'req-57b4970a', model: 'gpt-6.2-astra', upstreamName: '订阅直通', status: 'completed' }],
+    visibleColumns: DEFAULT_VISIBLE_COLUMNS,
+    columnConfigs: TABLE_COLUMNS
+  }));
+  assert.match(html, /<th class="w-\[162px\] min-w-\[148px\]">模型<\/th>/);
+  assert.match(html, /<th class="min-w-\[68px\]">上游<\/th>/);
+  assert.match(html, /<th class="min-w-\[114px\]">请求ID<\/th>/);
+  assert.match(html, /<th class="text-right min-w-\[62px\]">成本<\/th>/);
+
+  const cssSource = readFileSync(new URL('../../../index.css', import.meta.url), 'utf8');
+  assert.match(cssSource, /\.desk-table\.desk-dense\.requests-table :is\(th, td\) \{\s*padding: 0 5px;\s*\}/);
+  assert.match(cssSource, /\.desk-table\.desk-dense\.requests-table :is\(th, td\):first-child \{\s*padding-left: 10px;\s*\}/);
+  assert.match(cssSource, /\.desk-table\.desk-dense\.requests-table :is\(th, td\):last-child \{\s*padding-right: 10px;\s*\}/);
 });
 
 test('0ms 结束记录显示带颜色和说明的 21 格满宽轨道，挂起显示占位与空槽', () => {

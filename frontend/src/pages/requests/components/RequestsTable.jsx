@@ -34,12 +34,17 @@ const ROW_ENTER_SHIFT_LEAD_MS = 65;
 const MAX_ROW_SHIFT_PX = 320;
 
 // 自动表格布局下，为内容宽度容易变化的列保留最小宽度。
+// 默认 1280px 窗口（展开 220px 侧边栏，列表区 1060px）需要同时装下 12 列与完整模型名：
+// - model：w-[162px] 对齐 ModelTag 的 max-w-[152px] + 10px 单元格内边距；
+//   min-w-[148px] 保底给标签留 138px（完整显示 gpt-6.2-astra / claude-opus-4-7 等常见模型名），
+//   避免右侧数值列变宽时把模型列压成截断短串。
+// - upstreamName / cost / requestId：按收紧后的 5px 内边距与常见内容校准最小宽，腾出余量保住最右侧成本列。
 const COLUMN_MIN_WIDTH = {
-  requestId: 'min-w-[116px]',
-  model: 'w-[152px] min-w-[116px]',
-  upstreamName: 'min-w-[88px]',
+  requestId: 'min-w-[114px]',
+  model: 'w-[162px] min-w-[148px]',
+  upstreamName: 'min-w-[68px]',
   duration: 'min-w-[132px]',
-  cost: 'min-w-[68px]'
+  cost: 'min-w-[62px]'
 };
 
 const RequestStreamIcon = ({ request }) => {
