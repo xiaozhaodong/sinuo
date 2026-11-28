@@ -49,6 +49,9 @@ func TestLegacyBaselineKeepsUserManagedNameTable(t *testing.T) {
 	if !strings.Contains(got, "[model_providers.sinuoo]\nname = 'Mine'") {
 		t.Fatal("误删了用户自建的 sinuoo 表\n" + got)
 	}
+	if strings.Contains(got, "[model_providers.sinuo]") {
+		t.Fatal("旧版登记的 sinuo 表未删除\n" + got)
+	}
 }
 
 // 仍选用旧名的接入直接维护原表，不报缺表，也不新建现用名表。

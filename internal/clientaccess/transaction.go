@@ -209,7 +209,8 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	m.configProgress("写配置", 0, len(p.cfg.inputs))
 	configStart := time.Now()
 	result, err := p.cfg.Apply(ctx, ConfigApplyOptions{
-		Guard: func() error { return m.guard(ctx, p) },
+		snapshotBacked: true,
+		Guard:          func() error { return m.guard(ctx, p) },
 		BeforeWrite: func(f ConfigFileRecord) error {
 			t.Files = append(t.Files, f)
 			m.configProgress("写配置", len(t.Files), len(p.cfg.inputs))
@@ -242,7 +243,7 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	}
 	r.CurrentProvider = t.Target
 	t.Verified = true
-	t.Message = "各项已核验；可确认完成或按字段撤回。"
+	t.Message = "各项已核验，可确认完成或从备份撤回。"
 	if err := m.save(s); err != nil {
 		return m.failed(ctx, s, t, r, err)
 	}
@@ -303,8 +304,11 @@ func (m *Manager) verifyApplied(ctx context.Context, t *transaction) error {
 	if t.Verified && (d.SQLitePath != t.VerifiedScope.SQLitePath || d.ProviderSource != t.VerifiedScope.ProviderSource || !slices.Equal(d.ConfigPaths, t.VerifiedScope.ConfigPaths)) {
 		return errors.New("生效配置层或会话库已变化，请核对本批次")
 	}
-	if err := VerifyConfigWritten(t.Files); err != nil {
-		return err
+	// 正常提交已在原子写入后回读。中断后继续完成时才需重新确认落盘结果。
+	if t.Verified {
+		if err := VerifyConfigWritten(t.Files); err != nil {
+			return err
+		}
 	}
 	t.VerifiedScope = codexhistory.Discovery{ProviderSource: d.ProviderSource, SQLitePath: d.SQLitePath, ConfigPaths: d.ConfigPaths}
 	return nil
@@ -368,7 +372,6 @@ func (m *Manager) finish(ctx context.Context, s *state, t *transaction) error {
 		}
 		s.LastSwitch = t
 		s.RestoreStarted, s.RestoreDone, s.RestoreHistory = false, false, false
-		s.RestoredConfig = nil
 	}
 	return m.end(ctx, s, t)
 }

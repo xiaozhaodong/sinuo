@@ -178,13 +178,12 @@ func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
 	original := strings.Join(lines, "\n")
 	configFixture(t, path, original)
 	first := previewConfig(t, opts)
-	if !first.CanAdopt || len(first.Blockers) == 0 {
-		t.Fatal("同名表未要求确认", first)
+	if len(first.Blockers) != 0 {
+		t.Fatal("已有 sinuo 表应直接整段覆盖", first.Blockers)
 	}
-	opts.AdoptExisting = true
-	applied := applyConfigFixture(t, previewConfig(t, opts))
-	if actual := configContents(t, path); !strings.Contains(actual, original[strings.Index(original, "[model_providers"):]) {
-		t.Fatal("采用已有表时改动用户表")
+	applied := applyConfigFixture(t, first)
+	if actual := configContents(t, path); strings.Contains(actual, "Existing Name") || !strings.Contains(actual, "[model_providers.sinuoo]") {
+		t.Fatal("已有 sinuo 表未被覆盖为主端口配置", actual)
 	}
 	opts.Action, opts.MainPort, opts.Baseline = ConfigMaintain, 9090, applied.Baseline
 	maintain := previewConfig(t, opts)
@@ -194,8 +193,8 @@ func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
 	maintained := applyConfigFixture(t, maintain)
 	opts.MainBearerToken, opts.Baseline = "synthetic-new-bearer", maintained.Baseline
 	rotation := previewConfig(t, opts)
-	if len(rotation.Blockers) == 0 {
-		t.Fatal("允许了无法恢复旧值的主端口令牌替换")
+	if len(rotation.Blockers) != 0 {
+		t.Fatal("sinuo 表切回时整段删除，主端口令牌替换不应拦截", rotation.Blockers)
 	}
 
 	conflict := testConfigOptions(t)
@@ -307,7 +306,7 @@ func TestConfigCrossFileFailureAndRestartRecovery(t *testing.T) {
 	}
 }
 
-func TestConfigRebasesUnrelatedEditsAndChecksFileIdentity(t *testing.T) {
+func TestConfigRebasesUnrelatedEditsAndIgnoresFileIdentity(t *testing.T) {
 	opts := testConfigOptions(t)
 	main, target, moved := filepath.Join(opts.Home, "config.toml"), filepath.Join(opts.Home, "real.toml"), filepath.Join(opts.Home, "moved.toml")
 	raw := "model_provider = 'local' # 选择\nother.top = 'before'\n"
@@ -343,8 +342,8 @@ func TestConfigRebasesUnrelatedEditsAndChecksFileIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	configFixture(t, target, configContents(t, moved))
-	if err := p.Validate(); err == nil {
-		t.Fatal("相同内容的新目标文件仍通过身份校验")
+	if err := p.Validate(); err != nil {
+		t.Fatal("内容相同、仅被原样重写的配置文件不应拦截", err)
 	}
 }
 
@@ -423,7 +422,10 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 				}
 				result := applyConfigFixture(t, plan)
 				after := configContents(t, path)
-				if plan.TargetProvider != want || !strings.Contains(strings.Replace(after, "api_key_model_discovery = true\n", "", 1), untouched) || !strings.Contains(after, "[model_providers.sinuoo]") {
+				// 切到主端口时有 sinuo 表；切回订阅入口时整段删除；解除接入保留已有的表。
+				wantTable := want == "sinuoo" || action == ConfigDetach && initial == "sinuoo"
+				if plan.TargetProvider != want || !strings.Contains(strings.Replace(after, "api_key_model_discovery = true\n", "", 1), untouched) ||
+					strings.Contains(after, "[model_providers.sinuoo]") != wantTable || want == "openai" && strings.Contains(after, "api_key_model_discovery") {
 					t.Fatal("目标或保留字段不符", plan)
 				}
 				if want == initial && (len(result.Files) != 0 || before != after) {
@@ -437,7 +439,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 	}
 }
 
-func TestCompletedRestoreKeepsCrossFileSelectionConflict(t *testing.T) {
+func TestCompletedRestoreReplacesBothEditedConfigs(t *testing.T) {
 	opts := testConfigOptions(t)
 	opts.Profile = "work"
 	main, profile := filepath.Join(opts.Home, "config.toml"), filepath.Join(opts.Home, "work.config.toml")
@@ -450,14 +452,17 @@ func TestCompletedRestoreKeepsCrossFileSelectionConflict(t *testing.T) {
 	}
 	applied := applyConfigFixture(t, previewConfig(t, opts))
 	configFixture(t, profile, "model_provider='other'\n")
-	imgs, conflicts, changed, err := planRestoredConfigs(&transaction{Files: applied.Files}, snap)
-	if err != nil || !changed || len(conflicts) == 0 {
-		t.Fatal(changed, conflicts, err)
+	images, err := snap.restoreFiles(&transaction{Files: applied.Files})
+	if err != nil || len(images) != 2 {
+		t.Fatal(len(images), err)
 	}
-	for _, img := range imgs {
-		if string(img.Raw) != configContents(t, img.Path) {
-			t.Fatal("跨文件选择冲突覆盖了受保护的配置", img.Path)
+	for _, img := range images {
+		if err := putConfigImage(t.Context(), img); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if configContents(t, main) != mainBefore || configContents(t, profile) != profileBefore {
+		t.Fatal("主配置或 profile 未恢复为原文件")
 	}
 }
 
@@ -504,25 +509,92 @@ func TestDiscoveryFlagOwnership(t *testing.T) {
 	}
 }
 
-func TestMergedRestoreTableSpacing(t *testing.T) {
-	base := "model_provider = 'local'\n[model_providers.local]\nname='fixture'\n"
-	next := "[features]\napi_key_model_discovery=true\n"
-	for _, original := range []string{base + next, base + "\n" + next, base + "\n\n" + next, "model='fixture'"} {
-		for _, legacy := range []bool{false, true} {
-			opts := testConfigOptions(t)
-			file := filepath.Join(opts.Home, "config.toml")
-			configFixture(t, file, original)
-			result := applyConfigFixture(t, previewConfig(t, opts))
-			if legacy {
-				// 上一版批次只有 CreatedTable，缺少表边界记录。
-				result.Files[0].Tables.Provider = nil
-			}
-			configFixture(t, file, strings.Replace(configContents(t, file), "'fixture'", "'edited'", 1))
-			img := configImage{Path: file, Raw: []byte(original), Exists: true}
-			restored, conflicts, changed, err := planRestoredConfigs(&transaction{Files: result.Files}, accessSnapshot{Files: []configImage{img}})
-			if err != nil || len(conflicts) > 0 || !changed || len(restored) != 1 || string(restored[0].Raw) != strings.Replace(original, "'fixture'", "'edited'", 1) {
-				t.Fatalf("原文=%q legacy=%t：撤回分隔符时改动了原文，conflicts=%v err=%v", original, legacy, conflicts, err)
-			}
-		}
+func TestSnapshotRestoreKeepsSymlinkTarget(t *testing.T) {
+	opts := testConfigOptions(t)
+	path := filepath.Join(opts.Home, "config.toml")
+	first, other := filepath.Join(opts.Home, "a.toml"), filepath.Join(opts.Home, "b.toml")
+	configFixture(t, first, "openai_base_url='"+fixtureSubscriptionURL+"'\n")
+	configFixture(t, other, "# 另一份配置\n")
+	if err := os.Symlink(first, path); err != nil {
+		t.Fatal(err)
+	}
+	plan := previewConfig(t, opts)
+	img := configImage{Path: path, Target: plan.main.file.Path, Raw: plan.main.doc.raw, Exists: true}
+	applied := applyConfigFixture(t, plan)
+	link := filepath.Join(opts.Home, "replacement")
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, path); err != nil {
+		t.Fatal(err)
+	}
+	opts.Action, opts.Baseline = ConfigResume, applied.Baseline
+	if len(previewConfig(t, opts).Blockers) == 0 {
+		t.Fatal("切回时沿用了旧文件的地址")
+	}
+	if _, err := (accessSnapshot{Files: []configImage{img}}).restoreFiles(&transaction{Files: applied.Files}); err == nil {
+		t.Fatal("还原预览接受了新目标")
+	}
+	if err := putConfigImage(t.Context(), img); err == nil || configContents(t, other) != "# 另一份配置\n" {
+		t.Fatal("还原写入了软链接的新目标", err)
+	}
+}
+
+// Codex App 启动时会把 config.toml 原样重写（临时文件改名替换），还可能追加无关段落。
+// 这不应影响切回订阅入口。
+func TestConfigSwitchBackAfterExternalRewrite(t *testing.T) {
+	opts := testConfigOptions(t)
+	path := filepath.Join(opts.Home, "config.toml")
+	base := "model = 'synthetic-model'\nopenai_base_url = '" + fixtureSubscriptionURL + "'\n\n[mcp_servers.test]\ncommand = 'synthetic'\n"
+	configFixture(t, path, base)
+	enrolled := applyConfigFixture(t, previewConfig(t, opts))
+	if strings.Contains(configContents(t, path), "openai_base_url") {
+		t.Fatal("切到主端口后仍保留 openai_base_url")
+	}
+
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated := "\n[projects.\"/synthetic/project\"]\ntrust_level = \"trusted\"\n"
+	tmp := path + ".tmp"
+	configFixture(t, tmp, configContents(t, path)+unrelated)
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(path); err != nil || os.SameFile(before, after) {
+		t.Fatal("未能模拟文件替换", err)
+	}
+
+	opts.Action, opts.Baseline = ConfigResume, enrolled.Baseline
+	resume := previewConfig(t, opts)
+	if len(resume.Blockers) != 0 || len(resume.Conflicts) != 0 {
+		t.Fatal("外部原样重写后切回被拦截", resume.Blockers, resume.Conflicts)
+	}
+	// 预览后再被重写一次，确认时也不应要求重新预览。
+	configFixture(t, tmp, configContents(t, path))
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	resumed := applyConfigFixture(t, resume)
+	got := configContents(t, path)
+	if !strings.Contains(got, "openai_base_url = '"+fixtureSubscriptionURL+"'") || !strings.Contains(got, unrelated) ||
+		strings.Contains(got, `model_provider = "sinuoo"`) {
+		t.Fatal("切回未恢复订阅地址或丢失了无关改动", got)
+	}
+
+	// 再切一次主端口，同样不受影响。
+	opts.Action, opts.Baseline = ConfigPause, resumed.Baseline
+	configFixture(t, tmp, configContents(t, path))
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	pause := previewConfig(t, opts)
+	if len(pause.Blockers) != 0 {
+		t.Fatal("再次切到主端口被拦截", pause.Blockers)
+	}
+	applyConfigFixture(t, pause)
+	if got := configContents(t, path); strings.Contains(got, "openai_base_url") || !strings.Contains(got, `model_provider = "sinuoo"`) {
+		t.Fatal("再次切到主端口结果不对", got)
 	}
 }

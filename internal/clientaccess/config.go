@@ -123,8 +123,13 @@ func PlanConfig(opts ConfigOptions) (*ConfigPlan, error) {
 		patched, err := input.doc.patch(input.edits, input.createTable, input.remove)
 		if err != nil {
 			p.block(input, nil, err)
-		} else if patched.created.Features != nil {
-			p.next.file(input.file).FeatureTable = patched.created.Features
+		} else {
+			if patched.created.Features != nil {
+				p.next.file(input.file).FeatureTable = patched.created.Features
+			}
+			if patched.created.Provider != nil {
+				p.next.file(input.file).ProviderTable = patched.created.Provider
+			}
 		}
 	}
 	p.Fingerprint = p.fingerprint()
@@ -228,7 +233,21 @@ func (p *ConfigPlan) planSwitch() {
 		p.Blockers = append(p.Blockers, "请选择订阅入口或主端口")
 		return
 	}
-	p.planProvider()
+	for _, in := range p.inputs {
+		if f := p.next.find(in.file.LogicalPath); f == nil || f.matches(in.file) {
+			continue
+		}
+		if p.opts.Action != ConfigEnroll {
+			p.block(in, nil, errors.New("配置链接已改指其他文件，请在新配置上重新接入"))
+			return
+		}
+		p.next = &ConfigBaseline{Home: p.Home, Profile: p.Profile}
+		p.Notes = append(p.Notes, "配置目标已变化，本次按新配置接入。")
+		break
+	}
+	if IsManagedProvider(p.TargetProvider) || p.opts.Action == ConfigMaintain {
+		p.planProvider()
+	}
 	if IsManagedProvider(p.TargetProvider) {
 		input := p.main
 		if p.selects != p.main {
@@ -239,8 +258,6 @@ func (p *ConfigPlan) planSwitch() {
 		before := p.field(input, discoveryFlag)
 		if _, ok := before.value.(bool); before.present && !ok {
 			p.block(input, discoveryFlag, errors.New("字段应为布尔值"))
-		} else if p.next.file(input.file) == nil {
-			p.block(input, discoveryFlag, errors.New("配置文件身份已变化"))
 		} else {
 			p.next.DiscoveryFile = input.file.LogicalPath
 			p.change(input, discoveryFlag, before, configScalar(true), false)
@@ -253,12 +270,15 @@ func (p *ConfigPlan) planSwitch() {
 		p.next.ImplicitSubscription = p.CurrentProvider == "openai" && !selection.present
 	}
 	p.next.Attached = true
+	p.next.file(p.main.file) // 记下主配置，供共用地址判断接手者。
 	if p.TargetProvider == "openai" {
 		p.planSubscriptionURL()
-		if p.next.ImplicitSubscription {
-			if p.effectiveProvider(configValue{}) != "openai" {
-				p.block(p.selects, p.key, errors.New("删除选择键后无法继承 openai，请手动处理"))
-			}
+		p.planDropProvider()
+		p.restoreDiscovery()
+		// 订阅入口就是 Codex 默认的 openai。接入前本来没有选择键时直接删除，不写多余的 model_provider。
+		// 用户原本显式写过选择键时写 "openai"，保证解除接入能逐字节还原用户原文；
+		// 删除后会继承到别的 provider 时同样写 "openai"，不再拦截。
+		if p.next.ImplicitSubscription && p.effectiveProvider(configValue{}) == "openai" {
 			p.change(p.selects, p.key, selection, configValue{}, false)
 			return
 		}
@@ -269,10 +289,6 @@ func (p *ConfigPlan) planSwitch() {
 			p.next.PausedAssignment = p.main.doc.subscriptionLine()
 			p.change(p.main, subscriptionAddress, before, configValue{}, false)
 		}
-	}
-	if len(p.key) != 1 && !selection.present && p.TargetProvider != p.CurrentProvider {
-		p.block(p.selects, p.key, errors.New("旧式 profile 未提供选择键，请手动确认生效位置"))
-		return
 	}
 	p.change(p.selects, p.key, selection, configScalar(p.TargetProvider), false)
 }
@@ -328,7 +344,7 @@ func (p *ConfigPlan) change(input *configInput, path []string, before, after con
 		return
 	}
 	if !p.next.update(input.file, ConfigFieldRecord{Path: path, Before: beforeSaved, After: afterSaved}, detach) {
-		p.block(input, path, errors.New("文件身份或上次受管值已变化，请手动核对"))
+		p.block(input, path, errors.New("配置文件的实际路径已变化，请手动核对"))
 		return
 	}
 	edit := configEdit{path: path, after: after}
@@ -339,18 +355,23 @@ func (p *ConfigPlan) change(input *configInput, path []string, before, after con
 }
 
 func newConfigChange(path string, key []string, before, after configValue) ConfigChange {
-	return ConfigChange{Path: path, Field: strings.Join(key, "."), Before: displayConfigValue(key, before), After: displayConfigValue(key, after)}
+	change := ConfigChange{Path: path, Field: strings.Join(key, "."), Before: displayConfigValue(key, before), After: displayConfigValue(key, after)}
+	if isManagedProviderPath(key) && checkRecordedField(key) != nil && before.present {
+		change.Before = "（值已隐藏）"
+	}
+	return change
 }
 
 func (p *ConfigPlan) fingerprint() string {
+	// 只覆盖路径和受管字段：文件被原样重写或无关段落变化时，预览仍然有效。
 	type stamp struct {
-		Path, Identity string
-		Fields         map[string]string
-		Edits          []ConfigFieldValue
+		Path   string
+		Fields map[string]string
+		Edits  []ConfigFieldValue
 	}
 	files := make([]stamp, 0, len(p.inputs))
 	for _, input := range p.inputs {
-		x := stamp{Path: input.file.Path, Identity: input.file.Identity, Fields: input.guards}
+		x := stamp{Path: input.file.Path, Fields: input.guards}
 		for _, edit := range input.edits {
 			x.Edits = append(x.Edits, edit.after.saved(edit.path, false))
 		}

@@ -9,22 +9,22 @@ import (
 	"slices"
 )
 
-// VerifyConfigWritten 核对每份记录对应的实际文件及受管字段后态。
+// VerifyConfigWritten 供中断后确认完成时核验落盘结果；原子替换产生的新 inode 不影响核验。
 func VerifyConfigWritten(records []ConfigFileRecord) error {
 	for _, record := range records {
 		if record.Undo {
 			return errors.New("批次含补偿记录，不能认定配置已提交")
 		}
-		input, err := recoveryInput(record)
+		input, err := readConfigInput(record.LogicalPath)
 		if err != nil {
 			return err
 		}
-		if input.file.Identity != record.AfterIdentity {
-			return fmt.Errorf("配置 %s 未达到本次写入的文件身份", record.LogicalPath)
+		if input.file.Path != record.Path || input.file.Identity == "" {
+			return fmt.Errorf("配置 %s 的实际目标已变化", record.LogicalPath)
 		}
 		for _, field := range record.Fields {
-			current, err := input.doc.field(field.Path)
-			if err != nil || !field.After.equal(current.saved(field.Path, false)) {
+			value, err := input.doc.field(field.Path)
+			if err != nil || !field.After.equal(value.saved(field.Path, false)) {
 				return fmt.Errorf("配置 %s 的受管字段未达到本次写入值", record.LogicalPath)
 			}
 		}

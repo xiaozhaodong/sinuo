@@ -2,7 +2,7 @@ package clientaccess
 
 import (
 	"errors"
-	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -19,20 +19,15 @@ type configProviderField struct {
 }
 
 func (p *ConfigPlan) planProvider() {
+	p.provider = managedProviderTable
 	if p.opts.Action == ConfigMaintain && IsManagedProvider(p.CurrentProvider) {
+		// 旧版接入仍选用旧名时维护原表，下次切换再改用现用名。
 		p.provider = []string{"model_providers", p.CurrentProvider}
-	} else if p.TargetProvider == "openai" || p.opts.Action == ConfigMaintain {
-		// 切回订阅或维护时继续使用登记过的表，避免认领用户的同名新表。
-		p.provider = p.ownedProvider(p.next.find(p.main.file.LogicalPath))
 	}
 	exists := p.hasTable(p.main, p.providerTable())
-	registered, stale := p.managedTableRegistration()
-	if stale {
-		p.block(p.main, p.providerTable(), errors.New("已注册 provider 的文件身份变化，请手动核对"))
-		return
-	}
-	if registered && !exists || !registered && p.opts.Action == ConfigMaintain {
-		p.block(p.main, p.providerTable(), errors.New("未找到已注册的 "+p.providerTable()[1]+" 表"))
+	// 表被删掉时切换照常重建；只有维护动作需要现成的表。
+	if p.opts.Action == ConfigMaintain && !exists {
+		p.block(p.main, p.providerTable(), errors.New("未找到 "+p.providerTable()[1]+" 表"))
 		return
 	}
 	if p.opts.MainPort < 1 || p.opts.MainPort > 65535 {
@@ -61,60 +56,15 @@ func (p *ConfigPlan) planProvider() {
 	if validMainBearer(p.opts.MainBearerToken) {
 		desired[3].value = configScalar(p.opts.MainBearerToken)
 	}
-	switch {
-	case !exists:
-		p.main.createTable = true
-		p.next.register(p.main.file, p.providerTable()[1])
-		for _, field := range desired {
-			p.change(p.main, configFieldPath(p.providerTable(), field.name), configValue{}, field.value, false)
-		}
-	case !registered:
-		p.planAdoption(desired)
-	default:
-		p.next.register(p.main.file, p.providerTable()[1])
-		p.checkManagedProvider(desired)
+	p.next.register(p.main.file, p.providerTable()[1])
+	if exists {
+		p.overwriteProvider(desired)
+		return
 	}
-}
-
-// ownedProvider 返回基线登记、由 Sinuo 写入的 provider 表；没有登记或无法确认时返回 nil。
-// 旧记录优先按受管字段确定表名；缺少字段且存在 sinuo1 表时无法确认归属。
-// 不能按现用名推断，否则会把用户自己建的同名表当成 Sinuo 的表删掉。
-func (p *ConfigPlan) ownedProvider(f *ConfigBaselineFile) []string {
-	if f == nil || !f.ProviderRegistered {
-		return nil
+	p.main.createTable = true
+	for _, field := range desired {
+		p.change(p.main, configFieldPath(p.providerTable(), field.name), configValue{}, field.value, false)
 	}
-	name := f.ProviderName
-	if name == "" {
-		name = legacyTableName(f.Fields)
-	}
-	if name == "" {
-		if p.hasTable(p.main, []string{"model_providers", "sinuo1"}) {
-			return nil
-		}
-		name = codexhistory.LegacyManagedProviders[0]
-	}
-	if !IsManagedProvider(name) {
-		return nil
-	}
-	return []string{"model_providers", name}
-}
-
-func (p *ConfigPlan) managedTableRegistration() (registered, stale bool) {
-	for _, baseline := range []*ConfigBaseline{p.opts.Baseline, p.opts.SharedBaseline} {
-		if baseline == nil || baseline.Home != p.Home {
-			continue
-		}
-		if f := baseline.find(p.main.file.LogicalPath); f != nil && f.ProviderRegistered {
-			if !slices.Equal(p.ownedProvider(f), p.providerTable()) {
-				continue
-			}
-			if !f.matches(p.main.file) {
-				return false, true
-			}
-			return true, false
-		}
-	}
-	return false, false
 }
 
 func (p *ConfigPlan) applyLocalTemplate(desired []configProviderField) {
@@ -135,80 +85,6 @@ func (p *ConfigPlan) applyLocalTemplate(desired []configProviderField) {
 				desired[i].value = configScalar(n)
 			} else if current.present {
 				p.block(p.main, path, errors.New("流重试次数应为非负整数"))
-			}
-		}
-	}
-}
-
-func (p *ConfigPlan) providerCompatibility(desired []configProviderField, compareTemplate bool) bool {
-	compatible := true
-	for _, field := range desired {
-		path := configFieldPath(p.providerTable(), field.name)
-		current := p.field(p.main, path)
-		switch field.name {
-		case "name":
-			if _, ok := current.value.(string); current.present && !ok {
-				p.block(p.main, path, errors.New("provider 名称应为字符串"))
-				compatible = false
-			}
-		case "stream_max_retries":
-			if n, ok := current.value.(int64); current.present && (!ok || n < 0) {
-				p.block(p.main, path, errors.New("流重试次数应为非负整数"))
-				compatible = false
-			}
-		default:
-			if !current.saved(path, false).equal(field.value.saved(path, false)) {
-				compatible = false
-			}
-		}
-		if compareTemplate && !current.saved(path, false).equal(field.value.saved(path, false)) {
-			p.Changes = append(p.Changes, newConfigChange(p.main.file.LogicalPath, path, current, field.value))
-		}
-	}
-	for _, name := range []string{"env_key", "http_headers", "env_http_headers", "query_params", "auth"} {
-		path := configFieldPath(p.providerTable(), name)
-		_, exists, err := p.main.doc.lookup(path)
-		p.main.guards[configKey(path)+"#override"] = fmt.Sprint(exists)
-		if exists || err != nil {
-			p.block(p.main, path, errors.New("现有 provider 带有额外的地址或认证覆盖，请手动核对"))
-			compatible = false
-		}
-	}
-	return compatible
-}
-
-func (p *ConfigPlan) planAdoption(desired []configProviderField) {
-	compatible := p.providerCompatibility(desired, !p.opts.AdoptExisting)
-	p.CanAdopt = compatible && !p.NeedsMainToken && len(p.Blockers) == 0
-	if p.CanAdopt && p.opts.AdoptExisting {
-		p.next.register(p.main.file, p.providerTable()[1])
-		p.Notes = append(p.Notes, "采用已有 "+p.providerTable()[1]+" 表并保留原字段")
-		return
-	}
-	p.block(p.main, p.providerTable(), errors.New("已有同名 "+p.providerTable()[1]+" 表，须确认采用兼容配置或手动处理"))
-}
-
-func (p *ConfigPlan) checkManagedProvider(desired []configProviderField) {
-	compatible := p.providerCompatibility(desired, false)
-	if p.opts.Action != ConfigMaintain {
-		if !compatible {
-			if IsManagedProvider(p.TargetProvider) {
-				p.block(p.main, p.providerTable(), errors.New("受管 provider 与主端口设置存在差异，请单独预览维护"))
-			} else {
-				p.Notes = append(p.Notes, p.providerTable()[1]+" 的主端口地址或认证存在差异，下次使用前请预览维护")
-			}
-		}
-		return
-	}
-	for _, field := range desired {
-		path := configFieldPath(p.providerTable(), field.name)
-		current := p.field(p.main, path)
-		switch field.name {
-		case "base_url", "model_catalog_url", "experimental_bearer_token":
-			p.change(p.main, path, current, field.value, false)
-		case "wire_api", "requires_openai_auth", "supports_websockets":
-			if !current.saved(path, false).equal(field.value.saved(path, false)) {
-				p.block(p.main, path, errors.New("provider 协议或能力字段已变化，请手动核对"))
 			}
 		}
 	}
@@ -259,4 +135,192 @@ func (p *ConfigPlan) verifiesSubscriptionURL(raw string) bool {
 	key, prefix := strings.CutPrefix(u.Path, service.CodexSubscriptionProxyCapabilityPrefix)
 	key, suffix := strings.CutSuffix(key, service.CodexSubscriptionProxyCapabilitySuffix)
 	return prefix && suffix && key != "" && !strings.Contains(key, "/") && p.opts.VerifySubscriptionURL(raw)
+}
+
+// overwriteProvider 把已有 sinuo 表整段改写成主端口配置：受管字段写成期望值，其余键删除。
+// 没有提供新令牌时保留表内已有的入口令牌。
+func (p *ConfigPlan) overwriteProvider(desired []configProviderField) {
+	keys, clean := p.providerKeys()
+	want := make(map[string]bool, len(desired))
+	for _, field := range desired {
+		want[field.name] = true
+		path := configFieldPath(p.providerTable(), field.name)
+		current := p.field(p.main, path)
+		if field.name == "experimental_bearer_token" && !field.value.present && current.present && p.opts.Action != ConfigMaintain {
+			continue
+		}
+		p.change(p.main, path, current, field.value, true)
+	}
+	for _, key := range keys {
+		if !want[key] {
+			path := configFieldPath(p.providerTable(), key)
+			p.change(p.main, path, p.field(p.main, path), configValue{}, true)
+		}
+	}
+	if !clean {
+		p.Notes = append(p.Notes, p.providerTable()[1]+" 表下的子表未改动")
+	}
+}
+
+// providerKeys 列出 sinuo 表里能按行删除的直接键；clean 为 false 表示还有子表等写法。
+func (p *ConfigPlan) providerKeys() (keys []string, clean bool) {
+	value, _, _ := p.main.doc.lookup(p.providerTable())
+	table, _ := value.(map[string]any)
+	clean = true
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		if _, ok := p.main.doc.fields[configKey(configFieldPath(p.providerTable(), key))]; ok {
+			keys = append(keys, key)
+		} else {
+			clean = false
+		}
+	}
+	return keys, clean
+}
+
+// ownedProvider 返回基线登记、由 Sinuo 写入的 provider 表；没有登记或无法确认时返回 nil。
+// 旧记录优先按受管字段确定表名；缺少字段且存在 sinuo1 表时无法确认归属。
+// 不能按现用名推断，否则会把用户自己建的同名表当成 Sinuo 的表删掉。
+func (p *ConfigPlan) ownedProvider(f *ConfigBaselineFile) []string {
+	if f == nil || !f.ProviderRegistered {
+		return nil
+	}
+	name := f.ProviderName
+	if name == "" {
+		name = legacyTableName(f.Fields)
+	}
+	if name == "" {
+		if p.hasTable(p.main, []string{"model_providers", "sinuo1"}) {
+			return nil
+		}
+		name = codexhistory.LegacyManagedProviders[0]
+	}
+	if !IsManagedProvider(name) {
+		return nil
+	}
+	return []string{"model_providers", name}
+}
+
+// planDropProvider 切回订阅入口时整段删除 Sinuo 登记的 sinuo 表；同一配置根的其他 profile 仍登记时保留。
+func (p *ConfigPlan) planDropProvider() {
+	f := p.next.find(p.main.file.LogicalPath)
+	owned := p.ownedProvider(f)
+	if owned == nil {
+		return
+	}
+	p.provider = owned
+	if !p.hasTable(p.main, p.providerTable()) {
+		f.ProviderTable, f.ProviderRegistered, f.ProviderName = nil, false, ""
+		return
+	}
+	if b := p.opts.SharedBaseline; b != nil && b.Home == p.Home {
+		if other := b.find(p.main.file.LogicalPath); other != nil && other.ProviderRegistered && other.Path == p.main.file.Path {
+			p.Notes = append(p.Notes, "同一配置根的其他 profile 仍在使用 "+p.providerTable()[1]+" 表，暂不删除")
+			// 本 profile 不再使用，清掉登记，由最后一个切回的 profile 删表。
+			f.ProviderTable, f.ProviderRegistered, f.ProviderName = nil, false, ""
+			return
+		}
+	}
+	// 基线只记得 Sinuo 写入的引用。用户复制的 profile、丢失登记的旧接入也可能选用 sinuo，按实际配置再核对一次。
+	// 无法确认时同样保留：多留一张表只是多几行配置，删掉在用的表会让该 profile 无法启动。
+	if reason, err := p.otherProviderUser(); err != nil || reason != "" {
+		if err != nil {
+			reason = err.Error()
+		}
+		p.Notes = append(p.Notes, reason+"，保留 "+p.providerTable()[1]+" 表，不再使用时请手动删除")
+		f.ProviderTable, f.ProviderRegistered, f.ProviderName = nil, false, ""
+		return
+	}
+	keys, clean := p.providerKeys()
+	if !clean {
+		p.Notes = append(p.Notes, p.providerTable()[1]+" 表下有子表，保留整张表，请手动删除")
+		return
+	}
+	for _, key := range keys {
+		path := configFieldPath(p.providerTable(), key)
+		p.change(p.main, path, p.field(p.main, path), configValue{}, true)
+	}
+	space := f.ProviderTable
+	if space == nil {
+		space = &tableSpacing{Before: 1, After: 1}
+	}
+	p.main.remove.Provider, p.main.remove.ProviderName = space, owned[1]
+	f.ProviderTable, f.ProviderRegistered, f.ProviderName = nil, false, ""
+}
+
+// otherProviderUser 核对本次变更后，除当前 profile 外是否仍有配置选用 sinuo。
+// 未写 model_provider 的 profile 继承顶层选择。独立文件优先于同名旧式表。
+func (p *ConfigPlan) otherProviderUser() (string, error) {
+	name := p.providerTable()[1]
+	unknown := errors.New("无法确认其他 profile 是否仍选用 " + name)
+	root, ok := p.selectedRoot()
+	if !ok {
+		return "", unknown
+	}
+	if root == name {
+		return "顶层配置仍选用 " + name, nil
+	}
+	profiles, paths, ok := p.profilePaths()
+	if !ok {
+		return "", unknown
+	}
+	for _, profile := range slices.Sorted(maps.Keys(paths)) {
+		if profile == p.Profile {
+			continue
+		}
+		settings, ok := profileSettings(profiles, paths, profile)
+		if !ok {
+			return "", unknown
+		}
+		provider := root
+		if v, exists := settings["model_provider"]; exists {
+			if provider, ok = v.(string); !ok {
+				return "", unknown
+			}
+		}
+		if provider == name {
+			return "profile " + profile + " 仍选用 " + name, nil
+		}
+	}
+	return "", nil
+}
+
+// restoreDiscovery 切回订阅入口时把 api_key_model_discovery 恢复成接入前的状态，
+// [features] 表是 Sinuo 新建的就整张删除。其他 profile 仍在用主端口，或用户自己改过时保持现状。
+func (p *ConfigPlan) restoreDiscovery() {
+	logical := p.next.DiscoveryFile
+	if logical == "" {
+		return
+	}
+	p.next.DiscoveryFile = ""
+	i := slices.IndexFunc(p.inputs, func(in *configInput) bool { return in.file.LogicalPath == logical })
+	if i < 0 {
+		return
+	}
+	input := p.inputs[i]
+	f := p.next.file(input.file)
+	isFlag := func(rec ConfigFieldRecord) bool { return slices.Equal(rec.Path, discoveryFlag) }
+	k := slices.IndexFunc(f.Fields, isFlag)
+	if k < 0 {
+		return
+	}
+	rec := f.Fields[k]
+	current := p.field(input, discoveryFlag)
+	if p.opts.discoveryPeer != nil || !current.saved(discoveryFlag, false).equal(rec.After) {
+		f.Fields = slices.DeleteFunc(f.Fields, isFlag)
+		if p.opts.discoveryPeer != nil {
+			p.Notes = append(p.Notes, "其他 profile 仍在使用主端口，保留 api_key_model_discovery")
+		}
+		return
+	}
+	original, err := rec.Before.restore(discoveryFlag)
+	if err != nil {
+		p.block(input, discoveryFlag, err)
+		return
+	}
+	if !rec.Before.Present && f.FeatureTable != nil {
+		input.remove.Features = f.FeatureTable
+		f.FeatureTable = nil
+	}
+	p.change(input, discoveryFlag, current, original, true)
+	f.Fields = slices.DeleteFunc(f.Fields, isFlag)
 }

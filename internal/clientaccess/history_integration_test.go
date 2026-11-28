@@ -244,9 +244,12 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 			// 与本机配置同形，凭据和地址仅使用测试值。
 			urlLine := "  openai_base_url  =  '" + fixtureSubscriptionURL + "' # 订阅原文\n"
 			raw := "# model_provider = 'local'\nmodel = 'example'\n" + urlLine + "project_root_markers = ['.git']\n\n# [model_providers.local]\n[model_providers.deepseek]\nname = 'example'\n\n[[skills.config]]\npath = 'example'\n\n"
+			if used {
+				raw = strings.Replace(raw, "[[skills.config]]", "[model_providers.sinuoo]\nenv_key = 'FIXTURE_ENV_KEY'\n\n[[skills.config]]", 1)
+			}
 			configFixture(t, path, raw)
 			p := accessPreview(t, m, "disable")
-			if strings.Contains(fmt.Sprint(p.ConfigTOML), fixtureSubscriptionURL) || strings.Contains(fmt.Sprint(p.ConfigTOML), fixtureMainBearer) {
+			if strings.Contains(fmt.Sprint(p.Diff), "FIXTURE_ENV_KEY") || strings.Contains(fmt.Sprint(p.ConfigTOML), fixtureSubscriptionURL) || strings.Contains(fmt.Sprint(p.ConfigTOML), fixtureMainBearer) {
 				t.Fatal("预览泄露凭据")
 			}
 			r := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
@@ -262,7 +265,7 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 				configFixture(t, path, switched+edit)
 			}
 			preview := invokeAccess(t, m, Input{Action: "previewRestore", Token: r.BatchID})
-			if preview.History.RestoreCase != map[bool]string{false: "A", true: "B"}[used] {
+			if preview.History.RestoreCase != "A" || !strings.Contains(preview.Message, "覆盖此后的编辑") {
 				t.Fatal(preview.History.RestoreCase)
 			}
 			restored := invokeAccess(t, m, Input{Action: "restoreCompleted", Token: r.BatchID})
@@ -270,16 +273,15 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 				t.Fatal(restored.State, restored.Message)
 			}
 			got := configContents(t, path)
-			expected := raw
-			if used {
-				expected += edit
-			}
-			if got != expected {
-				t.Fatalf("配置撤回没有逐字节保留原文和用户编辑：%q，预期 %q", got, expected)
+			if got != raw {
+				t.Fatal("配置未逐字节恢复到切换前")
 			}
 			st, err := m.read()
 			if err != nil || len(st.Baselines) != 0 || st.SinceKey != "" || !st.Since.IsZero() || !ep.current.Enabled {
 				t.Fatal("接入记录或监听未还原", err)
+			}
+			if used {
+				configFixture(t, path, raw+"# 还原后追加\n")
 			}
 			invokeAccess(t, m, Input{Action: "undoRestore", Token: r.BatchID})
 			want := switched
@@ -289,12 +291,48 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 			if configContents(t, path) != want || ep.current.Enabled {
 				t.Fatal("还原前状态未恢复")
 			}
+			if used {
+				// 再切回订阅会删掉 sinuo 表，最近一次还原必须能从整份备份找回它。
+				p = accessPreview(t, m, "enable")
+				r = invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
+				if r.State != "complete" || strings.Contains(configContents(t, path), "[model_providers.sinuoo]") {
+					t.Fatal("切回订阅未完成", r.State)
+				}
+				configFixture(t, path, "unfinished = [\n")
+				invokeAccess(t, m, Input{Action: "restoreCompleted", Token: r.BatchID})
+				if configContents(t, path) != want {
+					t.Fatal("当前配置解析失败时未还原切换前的完整 provider 表")
+				}
+			}
 			invokeAccess(t, m, Input{Action: "discardBackup", Token: r.BatchID})
 			st, err = m.read()
 			if err != nil || st.LastSwitch != nil {
 				t.Fatal("清理后仍可还原", err)
 			}
 		})
+	}
+}
+
+func TestFailedSwitchRestoresWholeConfig(t *testing.T) {
+	f := newAccessFixture(t, true, "openai")
+	original := configContents(t, f.file) + "[model_providers.sinuoo]\nenv_key='FIXTURE_KEY' # 用户原文\n"
+	configFixture(t, f.file, original)
+	m := f.manager(t, nil)
+	persist := m.persist
+	fault := errors.New("模拟落盘完成后提交批次失败")
+	injected := false
+	m.persist = func(dir, name string, value any) error {
+		if active := value.(*state).Active; !injected && active != nil && active.Verified {
+			injected = true
+			configFixture(t, f.file, "unfinished = [\n")
+			return fault
+		}
+		return persist(dir, name, value)
+	}
+	p := accessPreview(t, m, "disable")
+	r := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
+	if !injected || r.State != "failed" || r.Pending != nil || !strings.Contains(r.Message, fault.Error()) || configContents(t, f.file) != original {
+		t.Fatal("切换失败后未从整份备份恢复", r.State, r.Message)
 	}
 }
 

@@ -19,6 +19,7 @@ type ConfigBaseline struct {
 
 type ConfigBaselineFile struct {
 	FeatureTable       *tableSpacing       `json:"featureTable,omitempty"`
+	ProviderTable      *tableSpacing       `json:"providerTable,omitempty"`
 	LogicalPath        string              `json:"logicalPath"`
 	Path               string              `json:"path"`
 	Identity           string              `json:"identity"`
@@ -51,8 +52,10 @@ func (b *ConfigBaseline) find(logicalPath string) *ConfigBaselineFile {
 	return nil
 }
 
+// 只按实际路径认定同一个配置文件。Codex 或用户原样重写、改动无关段落都很常见，不影响接入记录。
+// Identity 仅作记录保留，兼容旧版私有数据。
 func (f *ConfigBaselineFile) matches(file configFile) bool {
-	return f.Path == file.Path && f.Identity == file.Identity
+	return f.Path == file.Path
 }
 
 func (b *ConfigBaseline) file(file configFile) *ConfigBaselineFile {
@@ -61,9 +64,8 @@ func (b *ConfigBaseline) file(file configFile) *ConfigBaselineFile {
 		b.Files = append(b.Files, ConfigBaselineFile{LogicalPath: file.LogicalPath, Path: file.Path, Identity: file.Identity})
 		return &b.Files[len(b.Files)-1]
 	}
-	if !f.matches(file) {
-		return nil
-	}
+	// 配置文件换了实际位置时跟随新路径，不再拦截。
+	f.Path, f.Identity = file.Path, file.Identity
 	return f
 }
 
@@ -89,7 +91,9 @@ func (b *ConfigBaseline) update(file configFile, rec ConfigFieldRecord, detach b
 		return true
 	}
 	if !f.Fields[index].After.equal(rec.Before) {
-		return false
+		// 受管值在两次切换之间被外部改过：以当前值作为新的原值，照常切换。
+		f.Fields[index] = rec
+		return true
 	}
 	f.Fields[index].After = rec.After
 	return true
@@ -103,7 +107,7 @@ func (b *ConfigBaseline) WithFileRecords(records []ConfigFileRecord) *ConfigBase
 	}
 	for _, record := range records {
 		f := next.find(record.LogicalPath)
-		if f != nil && f.Path == record.Path && f.Identity == record.BeforeIdentity {
+		if f != nil && f.Path == record.Path {
 			f.Identity = record.AfterIdentity
 		}
 	}
@@ -135,7 +139,7 @@ func (p *ConfigPlan) planDetach() {
 				continue
 			}
 			if i < 0 || !file.matches(p.inputs[i].file) {
-				p.Conflicts = append(p.Conflicts, configConflict(file.LogicalPath, rec.Path, "文件身份或作用域已变化"))
+				p.Conflicts = append(p.Conflicts, configConflict(file.LogicalPath, rec.Path, "配置文件路径或作用域已变化"))
 				selectionBlocked = selectionBlocked || isConfigSelection(rec.Path)
 				continue
 			}
@@ -254,7 +258,7 @@ func (s *state) discoveryPeer(owner *ConfigBaseline) *ConfigBaselineFile {
 		if b == nil || !b.Attached || b.Profile == owner.Profile || b.Home != owner.Home || b.DiscoveryFile != owner.DiscoveryFile {
 			continue
 		}
-		if f := b.find(owner.DiscoveryFile); f != nil && f.Path == source.Path && f.Identity == source.Identity {
+		if f := b.find(owner.DiscoveryFile); f != nil && f.Path == source.Path {
 			return f
 		}
 	}

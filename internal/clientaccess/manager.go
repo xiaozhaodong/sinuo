@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -149,7 +150,6 @@ type state struct {
 	RetireSnapshot                              string       `json:",omitempty"`
 	LastSwitch                                  *transaction `json:",omitempty"`
 	RestoreStarted, RestoreDone, RestoreHistory bool
-	RestoredConfig                              []configImage `json:",omitempty"`
 	Linked                                      *bool
 	Baselines                                   map[string]*ConfigBaseline
 	Active                                      *transaction
@@ -240,7 +240,12 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 		p := s.Active.Pending
 		r.Pending = &p
 		if !waiting(s.Active) {
-			if f, err := InspectConfigRecovery(s.Active.Files); err != nil {
+			_, snapshotErr := os.Stat(filepath.Join(m.snapshotDir(s.Active), "before.json"))
+			if snapshotErr == nil {
+				p.Message += " 恢复会将本批写入的配置整体还原到切换前。"
+			} else if !errors.Is(snapshotErr, os.ErrNotExist) {
+				p.Message += " " + snapshotErr.Error()
+			} else if f, err := InspectConfigRecovery(s.Active.Files); err != nil {
 				p.Message += " " + err.Error()
 			} else if len(f.Conflicts) > 0 {
 				p.Message += " 配置存在用户改动，恢复时需核对。"
@@ -339,7 +344,6 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 		}
 		s.RetireSnapshot = in.Token
 		s.LastSwitch = nil
-		s.RestoredConfig = nil
 		s.RestoreDone, s.RestoreStarted, s.RestoreHistory = false, false, false
 		if err := m.save(&s); err != nil {
 			return Result{}, err
@@ -551,6 +555,7 @@ func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
 	switch p.intent.Operation {
 	case "enable":
 		opts.Action = ConfigResume
+		opts.discoveryPeer = s.discoveryPeer(opts.Baseline)
 	case "disable":
 		opts.Action = ConfigPause
 	case "attach-main", "attach-subscription":

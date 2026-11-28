@@ -50,8 +50,10 @@ func (r ConfigFileRecord) removableTables(selectionConflict bool) configTables {
 }
 
 type ConfigApplyOptions struct {
-	Guard       func() error
-	BeforeWrite func(ConfigFileRecord) error
+	// 接入事务已持久保存整份配置，由外层统一补偿部分写入。
+	snapshotBacked bool
+	Guard          func() error
+	BeforeWrite    func(ConfigFileRecord) error
 }
 
 type ConfigResult struct {
@@ -183,7 +185,7 @@ func (p *ConfigPlan) Apply(ctx context.Context, opts ConfigApplyOptions) (Config
 		}
 		err = p.applyInput(ctx, forwardOpts, input, expected, i, &result)
 		if err != nil {
-			if len(result.Files) == 0 {
+			if opts.snapshotBacked || len(result.Files) == 0 {
 				return result, err
 			}
 			recovery, undoErr := recoverConfig(context.WithoutCancel(ctx), forward, opts, p.originalFields(), true)
@@ -239,6 +241,16 @@ func (p *ConfigPlan) applyInput(ctx context.Context, opts ConfigApplyOptions, in
 				return fmt.Errorf("%s，请重新预览 openai_base_url", reason)
 			}
 		}
+		if input == p.main && input.remove.Provider != nil {
+			// 预览后新出现的 sinuo 使用者也要拦下，避免删掉在用的表。
+			reason, err := p.otherProviderUser()
+			if err != nil {
+				return fmt.Errorf("%w，请重新预览", err)
+			}
+			if reason != "" {
+				return fmt.Errorf("%s，请重新预览", reason)
+			}
+		}
 		return checkConfigFiles(expected)
 	})
 	if installed {
@@ -285,7 +297,7 @@ func checkConfigFiles(expected []configFile) error {
 		if err != nil {
 			return err
 		}
-		if current != prior {
+		if current.Path != prior.Path || current.Digest != prior.Digest || (current.Identity == "") != (prior.Identity == "") {
 			return fmt.Errorf("配置 %s 在写入前已变化，请重新预览", prior.LogicalPath)
 		}
 	}
@@ -332,8 +344,9 @@ func writeConfigFile(ctx context.Context, opts ConfigApplyOptions, before config
 	}
 	syncErr := codexhistory.SyncDirectory(filepath.Dir(before.Path))
 	current, actual, err := readConfigFile(before.LogicalPath)
-	if err != nil || current.Path != before.Path || current.Identity != record.AfterIdentity ||
-		current.Digest != record.AfterHash || !bytes.Equal(actual, raw) || !remove && current.Mode != before.Mode {
+	// 只核对内容：Codex 随后立刻重写配置时，文件身份变化不算失败。
+	if err != nil || current.Path != before.Path || (current.Identity == "") != remove ||
+		current.Digest != record.AfterHash || !bytes.Equal(actual, raw) {
 		return current, true, errors.Join(fmt.Errorf("配置 %s 原子替换后回读不一致", before.LogicalPath), err, syncErr)
 	}
 	return current, true, syncErr
