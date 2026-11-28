@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"sinuo/internal/privacy"
 	"sinuo/internal/proxy/restorestream"
+	"sinuo/internal/proxy/subscriptionws"
 	"sinuo/internal/tracking"
 )
 
@@ -62,15 +65,18 @@ func deliverSubscriptionHTTP(w http.ResponseWriter, r *http.Request, resp *http.
 	capture.Finish()
 	status, reason := "completed", ""
 	if err != nil {
-		status, reason = "failed", "privacy_restore_failed"
+		// 只有回填器判定无法完整交付才记回填失败。连接重置、超时、流被截断等读取错误
+		// 与未开启回填时一样记为响应中断，不触发隐私告警。
+		status, reason = "interrupted", "subscription_response_interrupted"
 		httpStatus := http.StatusBadGateway
-		if out.writeErr != nil || r.Context().Err() != nil {
-			status, reason = "interrupted", "subscription_response_interrupted"
+		downstreamClosed := out.writeErr != nil || r.Context().Err() != nil
+		if downstreamClosed {
 			httpStatus = 499
-		} else if errors.Is(err, restorestream.ErrTruncated) || errors.Is(err, io.ErrUnexpectedEOF) {
-			status, reason = "interrupted", "subscription_response_interrupted"
+		} else if errors.Is(err, restorestream.ErrDelivery) {
+			status, reason = "failed", "privacy_restore_failed"
 		}
-		if out.writeErr == nil && r.Context().Err() == nil {
+		logSubscriptionDeliveryError(track.requestID, reason, err, downstreamClosed)
+		if !downstreamClosed {
 			if !out.started {
 				writeAccountPipelineError(w, httpStatus, reason, "unable to deliver the upstream response")
 			} else if out.media == "text/event-stream" {
@@ -90,6 +96,27 @@ func deliverSubscriptionHTTP(w http.ResponseWriter, r *http.Request, resp *http.
 	}
 	reportPrivacyDelivery(resp, track.requestID, path, restoreMediaType(resp.Header), status, "", counts)
 	track.ApplyParseResult(terminal)
+}
+
+// logSubscriptionDeliveryError 只输出固定类别和 Go 类型，用来区分回填失败与网络中断；不记录错误正文。
+func logSubscriptionDeliveryError(requestID, reason string, err error, downstreamClosed bool) {
+	diagnostic := subscriptionws.DescribeError(err)
+	kind := diagnostic.Kind
+	switch {
+	case errors.Is(err, restorestream.ErrResponseFormat):
+		kind = "unexpected_response_format"
+	case errors.Is(err, restorestream.ErrDelivery):
+		kind = "restore_delivery"
+	case errors.Is(err, restorestream.ErrTruncated):
+		kind = "missing_terminal"
+	}
+	level := slog.LevelWarn
+	if downstreamClosed {
+		// 客户端主动断开属于常态，不按告警输出。
+		level = slog.LevelDebug
+	}
+	slog.Log(context.Background(), level, fmt.Sprintf("⚠️ [Codex 订阅代理] [%s] 响应交付未完成: %s", requestID, reason),
+		"conn_id", requestID, "error_kind", kind, "root_error_type", diagnostic.RootType, "downstream_closed", downstreamClosed)
 }
 
 func writeSubscriptionRestore(ctx context.Context, out *subscriptionRestoreWriter, view *privacy.RestoreView, streamRequested bool, capture *subscriptionResponseCapture, responseBytes *int64, track *subscriptionRequestTracking) (restorestream.DeliveryCounts, error) {

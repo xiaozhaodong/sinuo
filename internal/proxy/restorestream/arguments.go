@@ -17,6 +17,9 @@ type arguments struct {
 	quoted, key bool
 	escape      string
 	token       matcher
+	opaque      bool // 不是合法 JSON 且从未出现占位符：不再解释结构，见 tool_passthrough.go。
+	// opaque 之后查找占位符前缀的跨分片状态：已解码的尾部与未写完的转义。
+	scanTail, scanRest string
 }
 
 func (a *arguments) feed(s string, d *countedValues) (string, error) {
@@ -159,11 +162,17 @@ func (a *arguments) feed(s string, d *countedValues) (string, error) {
 		if a.key {
 			out.WriteString(literal)
 		} else {
+			held := a.token.tail != ""
 			part, e := a.token.feed(decoded, d, false)
 			if e != nil {
 				return "", e
 			}
-			out.WriteString(quoteBody(part))
+			if !held && part == decoded {
+				// 与占位符无关的转义保留上游写法，残缺参数转入放行时才能与原文一致。
+				out.WriteString(literal)
+			} else {
+				out.WriteString(quoteBody(part))
+			}
 		}
 	}
 	if out.Len() > d.limit {

@@ -477,7 +477,7 @@ func (w *Writer) delta(k fieldKey, parent object, attr string, envelope object) 
 	}
 	var v string
 	if k.role == "arguments" {
-		v, e = f.args.feed(s, &w.toolValues)
+		v, e = w.feedArguments(f, s)
 	} else {
 		v, e = f.match.feed(s, w.values(k.role), false)
 	}
@@ -547,7 +547,14 @@ func (w *Writer) closeField(f *field, next object) error {
 	}
 	f.done = true
 	if f.key.role == "arguments" {
-		err := f.args.finish(f.raw.String())
+		var err error
+		if raw := f.raw.String(); !f.args.opaque {
+			err = f.args.finish(raw)
+			if err != nil && f.args.untouched(raw) {
+				// 没有出现过占位符的调用不由回填器判断是否完整，只补发暂扣的尾部。
+				err = w.flushTail(f, next)
+			}
+		}
 		if !w.codex {
 			w.rawBytes -= f.raw.Len()
 			f.raw.Reset()
@@ -600,7 +607,8 @@ func (w *Writer) flushTail(f *field, next object) error {
 			}
 		} else {
 			seq, ok := index(next, "sequence_number")
-			if !ok && w.socketSend == nil {
+			// 全程不带序号的流照样补发，只有序号中途缺失才无法给补发的增量编号。
+			if !ok && w.socketSend == nil && w.hasSequence {
 				return ErrDelivery
 			}
 			if ok {

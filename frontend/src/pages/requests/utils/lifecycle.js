@@ -73,7 +73,11 @@ const REASON_LABEL_RULES = [
   [/privacy/, '隐私拦截'],
   // timeout 须排在 connection 前，保证 connection_timeout 归入「超时」。
   [/timeout/, '超时'],
-  [/network|eof|transport_error/, '网络错误'],
+  // unreachable 是订阅直通没连上上游（subscription_upstream_unreachable）。
+  [/network|eof|transport_error|unreachable/, '网络错误'],
+  // 订阅直通的响应在终态前断开：WS 记 subscription_interrupted，HTTP 记 subscription_response_interrupted
+  // （上游断连与下游写失败共用）。须排在 eof 后，保证 eof_interrupted 仍归入「网络错误」。
+  [/interrupted/, '响应中断'],
   [/no_healthy|no_endpoints|no_available_providers|pool_exhausted|pool_not_ready|pool_load_failed|pool_disabled|pool_empty|all_endpoints_failed|endpoint_missing|endpoint_disabled/, NO_UPSTREAM_LABEL],
   // 端点负缓存命中（RouteBlock endpoint_capability_mismatch 的 FailureClass）。
   // 这三条须写全码而非 `unsupported` 通配，否则会抢在 stream 规则前吞掉 stream_flusher_unsupported。

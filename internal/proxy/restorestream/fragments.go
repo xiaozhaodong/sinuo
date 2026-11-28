@@ -45,7 +45,7 @@ func (f *deltaFrame) fragment(ev []byte, a, b int) error {
 		return f.parent.send(dst)
 	}
 	field.declared = false
-	out, err := field.args.feed(raw, &f.parent.toolValues)
+	out, err := f.parent.feedArguments(field, raw)
 	if err != nil {
 		return err
 	}

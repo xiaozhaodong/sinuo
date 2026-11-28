@@ -357,7 +357,17 @@ const BACKEND_FAILURE_REASONS = {
   // handlers/privacy.go
   privacy_blocked: '隐私拦截',
   privacy_scan_failed: '隐私扫描失败',
-  privacy_restore_failed: '回填失败'
+  privacy_restore_failed: '回填失败',
+  // subscription_passthrough.go / subscription_tracking.go / claude_subscription.go —— 订阅直通
+  // 本段只收已归类的码。subscription_client_closed / subscription_failure / subscription_response_failed /
+  // subscription_response_incomplete / subscription_response_invalid 尚无规则，仍显示裸码。
+  subscription_upstream_unreachable: '网络错误',
+  subscription_upstream_timeout: '超时',
+  subscription_interrupted: '响应中断',
+  subscription_response_interrupted: '响应中断',
+  subscription_http_error: 'HTTP 错误',
+  subscription_unauthorized: '鉴权失败',
+  subscription_cancelled: '已取消'
 };
 
 test('后端真实 failureReason 全量归类，无一落到裸码兜底', () => {
@@ -386,6 +396,11 @@ test('规则表顺序约束：靠后的宽规则不得抢走靠前的精确语�
   assert.equal(summarizeTerminalReason('image_generation_request_error'), '请求构造失败');
   // /timeout/ 须先于 /connection/。
   assert.equal(summarizeTerminalReason('connection_timeout'), '超时');
+  // 订阅直通：超时、连不上、终态前断开分属三类；/interrupted/ 排在 eof 后，不抢 eof_interrupted。
+  assert.equal(summarizeTerminalReason('subscription_upstream_timeout'), '超时');
+  assert.equal(summarizeTerminalReason('subscription_upstream_unreachable'), '网络错误');
+  assert.equal(summarizeTerminalReason('subscription_response_interrupted'), '响应中断');
+  assert.equal(summarizeTerminalReason('eof_interrupted'), '网络错误');
   // negative_cache_ 前缀不得掩盖后缀语义：同为 count_tokens 相关，
   // scoped_cooldown 是冷却（可自愈），negative_cache_*_unsupported 是能力不匹配（换端点才行）。
   assert.equal(summarizeTerminalReason('count_tokens_scoped_cooldown'), '冷却拦截');

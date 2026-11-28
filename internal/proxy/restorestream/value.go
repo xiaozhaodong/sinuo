@@ -23,6 +23,7 @@ type Dictionary interface{ Lookup(string) (string, bool) }
 // feed 只扣留还可能组成占位符的后缀；没有跨事件状态或标识时返回原字符串。
 type matcher struct {
 	tail string
+	seen bool // 出现过完整的占位符前缀（已还原、未知或半截）。
 }
 
 func (m *matcher) feed(s string, d *countedValues, final bool) (string, error) {
@@ -36,6 +37,7 @@ func (m *matcher) feed(s string, d *countedValues, final bool) (string, error) {
 		if i < 0 {
 			break
 		}
+		m.seen = true
 		out.WriteString(s[:i])
 		s = s[i:]
 		n := len(privacy.RestorePrefix)

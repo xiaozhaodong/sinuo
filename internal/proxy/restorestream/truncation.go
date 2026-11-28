@@ -38,7 +38,8 @@ func (w *Writer) flushHeldFields() error {
 	return nil
 }
 
-// 已开始的工具不能靠缺少字段终态的消息或 [DONE] 声明成功。
+// hasOpenTool 报告是否有已开始、尚未收尾的工具调用；截断收尾据此只交付已解析内容。
+// 消息终态能否放行另看 hasOpenRestoredTool。
 func (w *Writer) hasOpenTool() bool {
 	for _, kind := range w.blocks {
 		if kind == "tool_use" || kind == "server_tool_use" {

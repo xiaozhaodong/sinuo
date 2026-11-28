@@ -44,13 +44,18 @@ func TestFinishWithTrailingFragment(t *testing.T) {
 
 func TestFinishRequiresDeliveredTerminal(t *testing.T) {
 	const stop = "data: " + `{"type":"message_stop"}` + "\n\n"
+	const tool = "data: " + `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","input":{}}}` + "\n\n"
+	argument := func(piece string) string {
+		return fmt.Sprintf("data: "+`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`+"\n\n", piece)
+	}
 	cases := []struct {
 		name, wire string
 		short      bool
 		want       error
 	}{
 		{"终态尚未收全", stop[:len(stop)-1], false, ErrTruncated},
-		{"工具块未关闭", "data: " + `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","input":{}}}` + "\n\n" + stop, false, ErrDelivery},
+		{"未出现占位符的工具块未关闭", tool + argument(`{"value":"plain`) + stop, false, nil},
+		{"出现过占位符的工具块未关闭", tool + argument(`{"value":"`+privacy.RestorePrefix+"ab") + stop, false, ErrDelivery},
 		{"终态写出失败", stop, true, io.ErrShortWrite},
 		{"重复完整终态", stop + stop, false, nil},
 	}
@@ -72,13 +77,16 @@ func TestClaudeOutputLimitTerminal(t *testing.T) {
 	const endText = "data: " + `{"type":"content_block_stop","index":1}` + "\n\n"
 	const reason = "event: message_delta\ndata: " + `{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}` + "\n\n"
 	const stop = "event: message_stop\ndata: " + `{"type":"message_stop"}` + "\n\n"
+	argument := func(piece string) string {
+		return fmt.Sprintf("data: "+`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`+"\n\n", piece)
+	}
 
 	t.Run("先补发参数尾部再交付上限和完整终态", func(t *testing.T) {
 		const piece = `{"value":"begin {{SNU_ab`
 		dst := httptest.NewRecorder()
 		w := New(dst, "/v1/messages", nil)
 		defer w.Release()
-		input := fmt.Sprintf("data: "+`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`+"\n\n", piece)
+		input := argument(piece)
 		for _, part := range []string{tool, input, reason, "event: message_stop\n"} {
 			if _, err := io.WriteString(w, part); err != nil {
 				t.Fatal(err)
@@ -101,19 +109,31 @@ func TestClaudeOutputLimitTerminal(t *testing.T) {
 		}
 	})
 
+	// 不属于正常截断的块序列：出现过占位符的工具调用不能靠终态声明成功，没有占位符的原样交付。
 	for _, tc := range []struct{ name, blocks string }{
-		{"多个块未闭合", tool + text},
-		{"未闭合块不是最后一个", tool + text + endText},
+		{"多个块未闭合", text},
+		{"未闭合块不是最后一个", text + endText},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dst := httptest.NewRecorder()
-			w := New(dst, "/v1/messages", nil)
-			defer w.Release()
-			_, err := io.WriteString(w, tc.blocks+reason+stop)
-			if !errors.Is(err, ErrDelivery) || strings.Contains(dst.Body.String(), stop) {
-				t.Fatalf("异常的工具块序列被当成了正常截断：%v", err)
-			}
-		})
+		for _, placeholder := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/占位符=%t", tc.name, placeholder), func(t *testing.T) {
+				piece := `{"value":"begin`
+				if placeholder {
+					piece += " " + privacy.RestorePrefix + "ab"
+				}
+				wire := tool + argument(piece) + tc.blocks + reason + stop
+				dst := httptest.NewRecorder()
+				w := New(dst, "/v1/messages", nil)
+				defer w.Release()
+				_, err := io.WriteString(w, wire)
+				if placeholder {
+					if !errors.Is(err, ErrDelivery) || strings.Contains(dst.Body.String(), stop) {
+						t.Fatalf("异常的工具块序列被当成了正常截断：%v", err)
+					}
+				} else if err != nil || dst.Body.String() != wire {
+					t.Fatalf("没有占位符的工具块应原样交付：%v %q", err, dst.Body.String())
+				}
+			})
+		}
 	}
 }
 

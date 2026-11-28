@@ -176,16 +176,39 @@ func TestNestedAndFragmentedToolArguments(t *testing.T) {
 	}
 }
 
+// 参数不是合法 JSON 的工具调用：出现过占位符的在工具完成前终止，没有占位符的原样交付。
 func TestRejectIncompleteToolBeforeSuccess(t *testing.T) {
 	for _, codex := range []bool{false, true} {
-		for _, parts := range [][]string{
-			{`{"simple":"done",`, `"simple"`, `:"again"}`},
-			{`{"s":"z`, `\uD800"}`},
-			{`{"s":"ok"`, `]`},
+		for _, build := range []func(v string) []string{
+			func(v string) []string { return []string{`{"simple":"` + v + `done",`, `"simple"`, `:"again"}`} },
+			func(v string) []string { return []string{`{"s":"` + v + `z`, `\uD800"}`} },
+			func(v string) []string { return []string{`{"s":"` + v + `ok"`, `]`} },
 		} {
+			parts := build(productionToken)
 			wire, e := fragmentedReplay(t, codex, parts, true)
 			if !errors.Is(e, restorestream.ErrDelivery) || strings.Contains(wire, `"type":"response.completed"`) || strings.Contains(wire, `"type":"content_block_stop"`) {
 				t.Fatal("应在工具完成前终止", codex, parts, e)
+			}
+
+			parts = build("")
+			wire, e = fragmentedReplay(t, codex, parts, true)
+			var assembled strings.Builder
+			for _, line := range strings.Split(wire, "\n") {
+				if raw, ok := strings.CutPrefix(line, "data:"); ok {
+					switch raw = strings.TrimSpace(raw); gjson.Get(raw, "type").Str {
+					case "content_block_delta":
+						assembled.WriteString(gjson.Get(raw, "delta.partial_json").Str)
+					case "response.function_call_arguments.delta":
+						assembled.WriteString(gjson.Get(raw, "delta").Str)
+					case "response.completed":
+						if gjson.Get(raw, "response.output.0.arguments").Str != strings.Join(parts, "") {
+							t.Fatal("终态快照与上游参数不一致", parts)
+						}
+					}
+				}
+			}
+			if e != nil || assembled.String() != strings.Join(parts, "") {
+				t.Fatalf("没有占位符的工具参数应原样交付: codex=%v %q 得到 %q，%v", codex, parts, assembled.String(), e)
 			}
 		}
 	}
@@ -415,16 +438,34 @@ func TestBytewiseMixedKnownUnknownAndTruncated(t *testing.T) {
 	}
 }
 
+// 声明后没有收尾的工具调用：出现过占位符的不能随成功终态交付，没有占位符的原样交付。
 func TestUnfinishedDeclaredTool(t *testing.T) {
-	for _, item := range []string{`{"type":"function_call","arguments":""}`, `{"type":"custom_tool_call","input":""}`} {
-		rec := httptest.NewRecorder()
-		w := restoring(rec, true)
-		if _, err := w.Write(data(`{"type":"response.output_item.added","output_index":0,"item":` + item + `}`)); err != nil {
-			t.Fatal(err)
+	const completed = `{"type":"response.completed","response":{"output":[]}}`
+	half := productionToken[:len(productionToken)-6]
+	for _, tc := range []struct{ item, delta string }{
+		{`{"type":"function_call","arguments":""}`, `{"type":"response.function_call_arguments.delta","output_index":0,"delta":%s}`},
+		{`{"type":"custom_tool_call","input":""}`, `{"type":"response.custom_tool_call_input.delta","output_index":0,"delta":%s}`},
+	} {
+		added := `{"type":"response.output_item.added","output_index":0,"item":` + tc.item + `}`
+		for _, value := range []string{"", `{"value":"plain`, `{"value":"` + half} {
+			rec := httptest.NewRecorder()
+			w := restoring(rec, true)
+			wire := string(data(added))
+			if value != "" {
+				wire += string(data(fmt.Sprintf(tc.delta, jsonString(value))))
+			}
+			if _, err := io.WriteString(w, wire); err != nil {
+				t.Fatal(err)
+			}
+			_, err := w.Write(data(completed))
+			w.Release()
+			if strings.Contains(value, half) {
+				if !errors.Is(err, restorestream.ErrDelivery) || strings.Contains(rec.Body.String(), "response.completed") {
+					t.Fatal("工具调用尚未收尾却交付成功", err)
+				}
+			} else if err != nil || rec.Body.String() != wire+string(data(completed)) {
+				t.Fatalf("没有占位符的工具调用应原样交付: %v %q", err, rec.Body.String())
+			}
 		}
-		if _, err := w.Write(data(`{"type":"response.completed","response":{"output":[]}}`)); !errors.Is(err, restorestream.ErrDelivery) || strings.Contains(rec.Body.String(), "response.completed") {
-			t.Fatal("工具调用尚未收尾却交付成功", err)
-		}
-		w.Release()
 	}
 }

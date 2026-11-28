@@ -95,6 +95,7 @@
   - 单一模式字段 `关闭 / 仅检测 / 脱敏转发`，默认关闭
   - 脱敏转发可选「响应回填」。Claude 普通端点、Codex 账号池及两者的订阅直通支持 HTTP SSE 和整包 JSON，Codex 订阅直通还支持原生 WebSocket。`count_tokens` 和独立 `compact` 仅处理请求。
   - 进程内字典跨请求和账号还原正文与工具参数，重启后清空。加密工具历史会重新遮蔽可读参数，保留密文供上游校验。响应按实际交付记录回填次数，用量按上游原始响应结算。
+  - 回填器只对出现过占位符的工具调用校验参数完整性（`internal/proxy/restorestream/tool_passthrough.go`）：没有占位符的调用即使参数残缺、不是合法 JSON 或缺少结束事件也原样交付，交付与结算和关闭回填时一致。`privacy_restore_failed` 只用于回填器自身判定无法交付（`restorestream.ErrDelivery`）；上游连接重置、超时、流被截断按各链路的中断类原因记录，不触发隐私告警。
   - 规则存 SQLite（`privacy_settings` / `privacy_rules`），保存先编译后落库，原子热替换不重启
   - 按 JSON 文本字段扫描（含 Claude `tool_result`、`tool_use.input` 下任意深度的字符串值，Codex `function_call_output.output` 与回放的 `arguments` / `input`），offset-aware 替换保证零命中 byte-identical
   - 命中重叠：命中统计仍按优先级先占位；脱敏区域取全部 redact 命中的并集、占位符用区域内优先级最高的 redact 规则（detect 规则不会挡住重叠的 redact 规则）

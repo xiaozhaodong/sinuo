@@ -183,7 +183,7 @@ func (w *Writer) control(wire, raw []byte, typ, name string) (bool, error) {
 	case "ping":
 		return true, w.send(wire)
 	case "message_stop":
-		if !w.claudeTail.CutAtOutputLimit() && w.hasOpenTool() {
+		if !w.claudeTail.CutAtOutputLimit() && w.hasOpenRestoredTool() {
 			return true, ErrDelivery
 		}
 		if err := w.flushHeldFields(); err != nil {

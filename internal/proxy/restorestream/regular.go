@@ -3,6 +3,7 @@ package restorestream
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
@@ -157,6 +158,9 @@ func (r *jsonRestore) field(v gjson.Result, role string) error {
 		out, err = a.feed(v.Str, d)
 		if err == nil {
 			err = a.finish(v.Str)
+		}
+		if err != nil && !errors.Is(err, ErrLocalCapacity) && a.untouched(v.Str) {
+			return nil // 没有占位符的参数保留原字节，见 tool_passthrough.go。
 		}
 	} else {
 		var m matcher

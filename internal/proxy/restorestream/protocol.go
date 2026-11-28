@@ -36,6 +36,11 @@ func (w *Writer) full(k fieldKey, m object, name string, next object) (bool, err
 				return false, e
 			}
 		}
+		if snapshotOnly && k.role == "arguments" {
+			if e := w.absorbHeldArguments(f); e != nil {
+				return false, e
+			}
+		}
 		if e := w.closeField(f, next); e != nil {
 			return false, e
 		}
@@ -216,7 +221,8 @@ func (w *Writer) responses(m object, typ string) (bool, error) {
 		if complete {
 			for _, f := range w.fields {
 				// max_output_tokens 可在最后一条文本 delta 后终止，不再有字段 done。
-				if !f.done && typ == "response.incomplete" && f.key.role == "text" {
+				// 从未出现占位符的工具调用缺少 done 时同样只补发尾部，见 tool_passthrough.go。
+				if !f.done && (typ == "response.incomplete" && f.key.role == "text" || f.key.role != "text" && !f.restored()) {
 					if e := w.closeField(f, m); e != nil {
 						return false, e
 					}
@@ -309,7 +315,8 @@ func (w *Writer) item(i int, m, next object, done bool) (bool, error) {
 	return false, nil
 }
 
-// declareTool 为新增工具预留收尾位置。成功终态必须有完整参数或实际完成快照。
+// declareTool 为新增工具预留字段位置，之后的增量或完成快照按首次内容处理。
+// 成功终态前必须收尾的只有出现过占位符的调用，见 tool_passthrough.go。
 func (w *Writer) declareTool(k fieldKey) error {
 	if w.fields[k] != nil {
 		return nil

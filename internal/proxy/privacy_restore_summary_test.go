@@ -42,6 +42,7 @@ func TestClaudeMaxTokensWithOpenBlock(t *testing.T) {
 		{"未闭合文本", text, "stream_truncated", true},
 		{"关闭回填", tool, "stream_truncated", false},
 		{"已闭合文本", text + closeBlock, "", true},
+		{"已闭合但参数不完整的工具", tool + closeBlock, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wire := start + tc.blocks + delta + stop
@@ -268,7 +269,8 @@ func TestPrivacyRestoreSummaryDeliveryStates(t *testing.T) {
 		{name: "仅响应的关闭状态", body: okBody, disabled: true, want: "disabled"},
 		{name: "compact无响应回填", path: "/v1/responses/compact", body: okBody, want: "not_applicable"},
 		{name: "客户端中断", body: okBody, disconnect: true, want: "interrupted"},
-		{name: "工具协议错误", body: `{"output":[{"id":"fc","type":"function_call","arguments":"{broken"}],"usage":{"input_tokens":2,"output_tokens":1}}`, want: "failed"},
+		{name: "工具协议错误", body: `{"output":[{"id":"fc","type":"function_call","arguments":"{\"value\":\"` + privacy.RestorePrefix + `ab"}],"usage":{"input_tokens":2,"output_tokens":1}}`, want: "failed"},
+		{name: "无占位符的残缺工具参数原样交付", body: `{"output":[{"id":"fc","type":"function_call","arguments":"{broken"}],"usage":{"input_tokens":2,"output_tokens":1}}`, want: "completed"},
 		{name: "上游拒绝", code: 400, body: `{"error":{"message":"synthetic rejection"}}`, want: "upstream_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

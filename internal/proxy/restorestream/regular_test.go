@@ -117,9 +117,19 @@ func TestRegularPreservesUnknownOnlyAndRejectsInvalid(t *testing.T) {
 	if err != nil || !bytes.Equal(d.Body, raw) || d.Confirm().UnknownTool != 1 {
 		t.Fatal(err)
 	}
+	// 没有占位符的工具参数不由回填器判断是否完整，保留原字节。
 	for _, raw := range [][]byte{
 		[]byte(`{"output":[{"type":"function_call","arguments":"{"}]}`),
 		[]byte(`{"output":[{"type":"function_call","arguments":"{\"p\":1,\"p\":2}"}]}`),
+	} {
+		if d, err := RestoreJSON("/v1/responses", raw, nil); err != nil || !bytes.Equal(d.Body, raw) || d.Confirm() != (DeliveryCounts{}) {
+			t.Fatal("没有占位符的工具参数应原样交付", string(raw), err)
+		}
+	}
+	half := privacy.RestorePrefix + "abc"
+	for _, raw := range [][]byte{
+		[]byte(`{"output":[{"type":"function_call","arguments":"{\"p\":\"` + half + `"}]}`),
+		[]byte(`{"output":[{"type":"function_call","arguments":"{\"` + half + `\":1,\"` + half + `\":2}"}]}`),
 		[]byte(`{"output":[]} {}`), []byte(`{"output":[],"output":[]}`),
 		append([]byte(`{"output":"`), 0xff, '"', '}'),
 	} {

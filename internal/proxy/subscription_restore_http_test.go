@@ -9,10 +9,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"sinuo/internal/endpoint"
 	"sinuo/internal/privacy"
@@ -143,26 +149,43 @@ func TestSubscriptionHTTPRestore(t *testing.T) {
 	}
 }
 
+// 出现过占位符的残缺工具参数不能交付；没有占位符的不由回填器判断，原样交付。
 func TestSubscriptionHTTPRestoreRejectsInvalidDelivery(t *testing.T) {
-	env := newSubscriptionTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"status":"completed","output":[{"type":"function_call","arguments":"broken"}],"usage":{"input_tokens":12,"output_tokens":7}}`)
-	}, "subscription")
-	tracker := newLifecyclePanelTestTracker(t)
-	env.handler.proxy.SetUsageTracker(tracker)
-	env.handler.proxy.SetPrivacyFilter(newRestoreTestFilter(t))
-	resp := env.request("POST", "responses", func(r *http.Request) {
-		body := `{"input":"clean"}`
-		r.Body = io.NopCloser(strings.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.Header.Set("Authorization", "Bearer synthetic")
-		r.Header.Set("Content-Type", "application/json")
-	})
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	data := onlyPhaseRequest(t, tracker)
-	if resp.StatusCode != 502 || bytes.Contains(body, []byte("broken")) || data.Detail.Status != "failed" || data.Detail.OutputTokens != 7 || gjson.Get(data.PrivacyScanJSON, "restore.status").Str != "failed" {
-		t.Fatalf("错误交付或结算: %d %s %s %d", resp.StatusCode, body, data.PrivacyScanJSON, data.Detail.OutputTokens)
+	for _, tc := range []struct {
+		name, arguments string
+		reject          bool
+	}{
+		{"出现过占位符", "broken " + privacy.RestorePrefix + "ab", true},
+		{"没有占位符", "broken", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := fmt.Sprintf(`{"status":"completed","output":[{"type":"function_call","arguments":%q}],"usage":{"input_tokens":12,"output_tokens":7}}`, tc.arguments)
+			env := newSubscriptionTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, upstream)
+			}, "subscription")
+			tracker := newLifecyclePanelTestTracker(t)
+			env.handler.proxy.SetUsageTracker(tracker)
+			env.handler.proxy.SetPrivacyFilter(newRestoreTestFilter(t))
+			resp := env.request("POST", "responses", func(r *http.Request) {
+				body := `{"input":"clean"}`
+				r.Body = io.NopCloser(strings.NewReader(body))
+				r.ContentLength = int64(len(body))
+				r.Header.Set("Authorization", "Bearer synthetic")
+				r.Header.Set("Content-Type", "application/json")
+			})
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			data := onlyPhaseRequest(t, tracker)
+			restore := gjson.Get(data.PrivacyScanJSON, "restore.status").Str
+			rejected := resp.StatusCode == 502 && !bytes.Contains(body, []byte("broken")) &&
+				data.Detail.Status == "failed" && data.Detail.FailureReason == "privacy_restore_failed" && restore == "failed"
+			delivered := resp.StatusCode == 200 && string(body) == upstream &&
+				data.Detail.Status == "completed" && data.Detail.FailureReason == "" && restore == "completed"
+			if data.Detail.OutputTokens != 7 || tc.reject && !rejected || !tc.reject && !delivered {
+				t.Fatalf("错误交付或结算: %d %s %s %s %d", resp.StatusCode, body, data.Detail.FailureReason, data.PrivacyScanJSON, data.Detail.OutputTokens)
+			}
+		})
 	}
 }
 
@@ -236,6 +259,72 @@ func TestSubscriptionHTTPRestoreWireFormats(t *testing.T) {
 			}
 			if !stream && gjson.GetBytes(body, "output.0.content.0.text").Str != routeTestValue {
 				t.Fatalf("正文未还原: %s", body)
+			}
+		})
+	}
+}
+
+// 只有回填器判定无法交付才记回填失败；上游读取中断与未开回填时一样记响应中断，不产生隐私告警。
+func TestSubscriptionHTTPRestoreDeliveryFailureReason(t *testing.T) {
+	const interrupted, restoreFailed = "subscription_response_interrupted", "privacy_restore_failed"
+	opening := `data: {"type":"response.created","response":{"id":"r","output":[]},"sequence_number":0}` + "\n\n" +
+		`data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"sequence_number":1,"delta":"partial"}` + "\n\n"
+	readError := func(errno syscall.Errno) error {
+		return &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", errno)}
+	}
+	for _, tc := range []struct {
+		name, tail                        string
+		readErr                           error
+		wantReason, wantRestore, wantKind string
+	}{
+		{name: "连接被重置", readErr: readError(syscall.ECONNRESET), wantReason: interrupted, wantRestore: "interrupted", wantKind: "connection_reset"},
+		{name: "读取超时", readErr: readError(syscall.ETIMEDOUT), wantReason: interrupted, wantRestore: "interrupted", wantKind: "network_timeout"},
+		{name: "上游提前结束", wantReason: interrupted, wantRestore: "interrupted", wantKind: "missing_terminal"},
+		{name: "回填器拒绝", tail: `data: {"type":"response.output_text.delta","type":"duplicate"}` + "\n\n",
+			wantReason: restoreFailed, wantRestore: "failed", wantKind: "restore_delivery"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			env := newSubscriptionTestEnv(t, nil, "subscription")
+			tracker := newLifecyclePanelTestTracker(t)
+			env.handler.proxy.SetUsageTracker(tracker)
+			env.handler.proxy.SetPrivacyFilter(newRestoreTestFilter(t))
+			upstream := io.Reader(strings.NewReader(opening + tc.tail))
+			if tc.readErr != nil {
+				upstream = io.MultiReader(upstream, iotest.ErrReader(tc.readErr))
+			}
+			passthrough := env.handler.passthrough
+			passthrough.clientOnce.Do(func() {
+				passthrough.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					header := http.Header{"Content-Type": {"text/event-stream"}}
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(upstream), Request: r}, nil
+				})}
+			})
+			resp := env.request("POST", "responses", func(r *http.Request) {
+				body := routeBody(true)
+				r.Body = io.NopCloser(strings.NewReader(body))
+				r.ContentLength = int64(len(body))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Authorization", "Bearer synthetic")
+			})
+			defer resp.Body.Close()
+			output, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := onlyPhaseRequest(t, tracker)
+			warned := slices.Contains(privacy.WarningsFromSummary(row.PrivacyScanJSON), privacy.WarningResponseFailed)
+			if !bytes.Contains(output, []byte(`"delta":"partial"`)) || !bytes.Contains(output, []byte(`"code":"`+tc.wantReason+`"`)) ||
+				row.Detail.Status != "failed" || row.Detail.FailureReason != tc.wantReason ||
+				gjson.Get(row.PrivacyScanJSON, "restore.status").Str != tc.wantRestore || warned != (tc.wantReason == restoreFailed) {
+				t.Fatalf("原因 %q，隐私摘要 %s，下游 %s", row.Detail.FailureReason, row.PrivacyScanJSON, output)
+			}
+			if !strings.Contains(logs.String(), "error_kind="+tc.wantKind) {
+				t.Fatalf("日志缺少错误类别 %s: %s", tc.wantKind, logs.String())
 			}
 		})
 	}
