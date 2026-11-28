@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	"sinuo/internal/codexhistory"
 	"sinuo/internal/service"
 )
 
@@ -17,18 +19,24 @@ type configProviderField struct {
 }
 
 func (p *ConfigPlan) planProvider() {
-	exists := p.hasTable(p.main, managedProviderTable)
+	if p.opts.Action == ConfigMaintain && IsManagedProvider(p.CurrentProvider) {
+		p.provider = []string{"model_providers", p.CurrentProvider}
+	} else if p.TargetProvider == "openai" || p.opts.Action == ConfigMaintain {
+		// 切回订阅或维护时继续使用登记过的表，避免认领用户的同名新表。
+		p.provider = p.ownedProvider(p.next.find(p.main.file.LogicalPath))
+	}
+	exists := p.hasTable(p.main, p.providerTable())
 	registered, stale := p.managedTableRegistration()
 	if stale {
-		p.block(p.main, managedProviderTable, errors.New("已注册 provider 的文件身份变化，请手动核对"))
+		p.block(p.main, p.providerTable(), errors.New("已注册 provider 的文件身份变化，请手动核对"))
 		return
 	}
 	if registered && !exists || !registered && p.opts.Action == ConfigMaintain {
-		p.block(p.main, managedProviderTable, errors.New("未找到已注册的 sinuo 表"))
+		p.block(p.main, p.providerTable(), errors.New("未找到已注册的 "+p.providerTable()[1]+" 表"))
 		return
 	}
 	if p.opts.MainPort < 1 || p.opts.MainPort > 65535 {
-		p.block(p.main, managedProviderTable, errors.New("主端口无效"))
+		p.block(p.main, p.providerTable(), errors.New("主端口无效"))
 		return
 	}
 	baseURL := "http://127.0.0.1:" + strconv.Itoa(p.opts.MainPort) + "/v1"
@@ -48,7 +56,7 @@ func (p *ConfigPlan) planProvider() {
 	if p.opts.MainBearerToken != "" && !validMainBearer(p.opts.MainBearerToken) ||
 		p.opts.RequireMainAuth && p.opts.MainBearerToken == "" {
 		p.NeedsMainToken = true
-		p.block(p.main, configFieldPath(managedProviderTable, "experimental_bearer_token"), errors.New("主端口访问令牌待用户确认"))
+		p.block(p.main, configFieldPath(p.providerTable(), "experimental_bearer_token"), errors.New("主端口访问令牌待用户确认"))
 	}
 	if validMainBearer(p.opts.MainBearerToken) {
 		desired[3].value = configScalar(p.opts.MainBearerToken)
@@ -56,16 +64,39 @@ func (p *ConfigPlan) planProvider() {
 	switch {
 	case !exists:
 		p.main.createTable = true
-		p.next.register(p.main.file)
+		p.next.register(p.main.file, p.providerTable()[1])
 		for _, field := range desired {
-			p.change(p.main, configFieldPath(managedProviderTable, field.name), configValue{}, field.value, false)
+			p.change(p.main, configFieldPath(p.providerTable(), field.name), configValue{}, field.value, false)
 		}
 	case !registered:
 		p.planAdoption(desired)
 	default:
-		p.next.register(p.main.file)
+		p.next.register(p.main.file, p.providerTable()[1])
 		p.checkManagedProvider(desired)
 	}
+}
+
+// ownedProvider 返回基线登记、由 Sinuo 写入的 provider 表；没有登记或无法确认时返回 nil。
+// 旧记录优先按受管字段确定表名；缺少字段且存在 sinuo1 表时无法确认归属。
+// 不能按现用名推断，否则会把用户自己建的同名表当成 Sinuo 的表删掉。
+func (p *ConfigPlan) ownedProvider(f *ConfigBaselineFile) []string {
+	if f == nil || !f.ProviderRegistered {
+		return nil
+	}
+	name := f.ProviderName
+	if name == "" {
+		name = legacyTableName(f.Fields)
+	}
+	if name == "" {
+		if p.hasTable(p.main, []string{"model_providers", "sinuo1"}) {
+			return nil
+		}
+		name = codexhistory.LegacyManagedProviders[0]
+	}
+	if !IsManagedProvider(name) {
+		return nil
+	}
+	return []string{"model_providers", name}
 }
 
 func (p *ConfigPlan) managedTableRegistration() (registered, stale bool) {
@@ -74,7 +105,7 @@ func (p *ConfigPlan) managedTableRegistration() (registered, stale bool) {
 			continue
 		}
 		if f := baseline.find(p.main.file.LogicalPath); f != nil && f.ProviderRegistered {
-			if f.ProviderName != "" && f.ProviderName != managedProviderTable[1] || f.ProviderName == "" && p.hasTable(p.main, []string{"model_providers", "sinuo1"}) {
+			if !slices.Equal(p.ownedProvider(f), p.providerTable()) {
 				continue
 			}
 			if !f.matches(p.main.file) {
@@ -112,7 +143,7 @@ func (p *ConfigPlan) applyLocalTemplate(desired []configProviderField) {
 func (p *ConfigPlan) providerCompatibility(desired []configProviderField, compareTemplate bool) bool {
 	compatible := true
 	for _, field := range desired {
-		path := configFieldPath(managedProviderTable, field.name)
+		path := configFieldPath(p.providerTable(), field.name)
 		current := p.field(p.main, path)
 		switch field.name {
 		case "name":
@@ -135,7 +166,7 @@ func (p *ConfigPlan) providerCompatibility(desired []configProviderField, compar
 		}
 	}
 	for _, name := range []string{"env_key", "http_headers", "env_http_headers", "query_params", "auth"} {
-		path := configFieldPath(managedProviderTable, name)
+		path := configFieldPath(p.providerTable(), name)
 		_, exists, err := p.main.doc.lookup(path)
 		p.main.guards[configKey(path)+"#override"] = fmt.Sprint(exists)
 		if exists || err != nil {
@@ -150,27 +181,27 @@ func (p *ConfigPlan) planAdoption(desired []configProviderField) {
 	compatible := p.providerCompatibility(desired, !p.opts.AdoptExisting)
 	p.CanAdopt = compatible && !p.NeedsMainToken && len(p.Blockers) == 0
 	if p.CanAdopt && p.opts.AdoptExisting {
-		p.next.register(p.main.file)
-		p.Notes = append(p.Notes, "采用已有 sinuo 表并保留原字段")
+		p.next.register(p.main.file, p.providerTable()[1])
+		p.Notes = append(p.Notes, "采用已有 "+p.providerTable()[1]+" 表并保留原字段")
 		return
 	}
-	p.block(p.main, managedProviderTable, errors.New("已有同名 sinuo 表，须确认采用兼容配置或手动处理"))
+	p.block(p.main, p.providerTable(), errors.New("已有同名 "+p.providerTable()[1]+" 表，须确认采用兼容配置或手动处理"))
 }
 
 func (p *ConfigPlan) checkManagedProvider(desired []configProviderField) {
 	compatible := p.providerCompatibility(desired, false)
 	if p.opts.Action != ConfigMaintain {
 		if !compatible {
-			if p.TargetProvider == "sinuo" {
-				p.block(p.main, managedProviderTable, errors.New("受管 provider 与主端口设置存在差异，请单独预览维护"))
+			if IsManagedProvider(p.TargetProvider) {
+				p.block(p.main, p.providerTable(), errors.New("受管 provider 与主端口设置存在差异，请单独预览维护"))
 			} else {
-				p.Notes = append(p.Notes, "sinuo 的主端口地址或认证存在差异，下次使用前请预览维护")
+				p.Notes = append(p.Notes, p.providerTable()[1]+" 的主端口地址或认证存在差异，下次使用前请预览维护")
 			}
 		}
 		return
 	}
 	for _, field := range desired {
-		path := configFieldPath(managedProviderTable, field.name)
+		path := configFieldPath(p.providerTable(), field.name)
 		current := p.field(p.main, path)
 		switch field.name {
 		case "base_url", "model_catalog_url", "experimental_bearer_token":

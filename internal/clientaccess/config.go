@@ -67,6 +67,8 @@ type ConfigPlan struct {
 	inputs  []*configInput
 	key     []string
 	next    *ConfigBaseline
+	// provider 见 providerTable。
+	provider []string
 }
 
 func (p ConfigPlan) String() string {
@@ -215,19 +217,19 @@ func (p *ConfigPlan) planSwitch() {
 	case ConfigEnroll:
 		p.TargetProvider = p.opts.EnrollTarget
 	case ConfigPause:
-		p.TargetProvider = "sinuo"
+		p.TargetProvider = ManagedProvider
 	case ConfigResume:
 		p.TargetProvider = "openai"
 	case ConfigMaintain:
 		p.TargetProvider = p.CurrentProvider
 	}
-	if p.opts.Action != ConfigMaintain && p.TargetProvider != "openai" && p.TargetProvider != "sinuo" {
+	if p.opts.Action != ConfigMaintain && p.TargetProvider != "openai" && p.TargetProvider != ManagedProvider {
 		p.TargetProvider = ""
 		p.Blockers = append(p.Blockers, "请选择订阅入口或主端口")
 		return
 	}
 	p.planProvider()
-	if p.TargetProvider == "sinuo" {
+	if IsManagedProvider(p.TargetProvider) {
 		input := p.main
 		if p.selects != p.main {
 			if _, exists, err := p.selects.doc.lookup(discoveryFlag); err != nil || exists {
@@ -399,8 +401,8 @@ func (p *ConfigPlan) publicTOML() (map[string]string, error) {
 			}
 		}
 		if in == p.main {
-			if ok, _ := next.table(managedProviderTable); ok {
-				hdr := "[model_providers.sinuo]"
+			if ok, _ := next.table(p.providerTable()); ok {
+				hdr := "[" + strings.Join(p.providerTable(), ".") + "]"
 				if in.createTable {
 					hdr += " # 新增"
 				}
@@ -409,13 +411,13 @@ func (p *ConfigPlan) publicTOML() (map[string]string, error) {
 				}
 				lines = append(lines, hdr)
 				for _, key := range []string{"name", "base_url", "wire_api", "experimental_bearer_token", "requires_openai_auth", "supports_websockets", "stream_max_retries", "model_catalog_url"} {
-					if err := write(configFieldPath(managedProviderTable, key)); err != nil {
+					if err := write(configFieldPath(p.providerTable(), key)); err != nil {
 						return nil, err
 					}
 				}
 			}
 		}
-		if (p.TargetProvider == "sinuo" && p.next.DiscoveryFile == in.file.LogicalPath) || slices.ContainsFunc(in.edits, func(e configEdit) bool { return slices.Equal(e.path, discoveryFlag) }) {
+		if (IsManagedProvider(p.TargetProvider) && p.next.DiscoveryFile == in.file.LogicalPath) || slices.ContainsFunc(in.edits, func(e configEdit) bool { return slices.Equal(e.path, discoveryFlag) }) {
 			if v, err := next.field(discoveryFlag); err != nil {
 				return nil, err
 			} else if v.present {

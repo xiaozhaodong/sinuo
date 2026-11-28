@@ -17,7 +17,7 @@ const fixtureMainBearer = "synthetic-test-bearer"
 func testConfigOptions(t *testing.T) ConfigOptions {
 	t.Helper()
 	return ConfigOptions{
-		Home: t.TempDir(), Action: ConfigEnroll, EnrollTarget: "sinuo", MainPort: 8088, RequireMainAuth: true,
+		Home: t.TempDir(), Action: ConfigEnroll, EnrollTarget: "sinuoo", MainPort: 8088, RequireMainAuth: true,
 		MainBearerToken: fixtureMainBearer, VerifySubscriptionURL: func(raw string) bool { return raw == fixtureSubscriptionURL },
 	}
 }
@@ -70,7 +70,7 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 		"other_field = '''synthetic\r\nunchanged'''\r\n"
 	configFixture(t, path, base)
 	enroll := previewConfig(t, opts)
-	if enroll.CurrentProvider != "local" || enroll.TargetProvider != "sinuo" || enroll.SelectionPath != path {
+	if enroll.CurrentProvider != "local" || enroll.TargetProvider != "sinuoo" || enroll.SelectionPath != path {
 		t.Fatal(enroll)
 	}
 	if current := configContents(t, path); current != base {
@@ -78,9 +78,9 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 	}
 	enrolled := applyConfigFixture(t, enroll)
 	managed := configContents(t, path)
-	wantPrefix := strings.Replace(base, "'local' # note", "\"sinuo\" # note", 1)
+	wantPrefix := strings.Replace(base, "'local' # note", "\"sinuoo\" # note", 1)
 	wantPrefix = strings.Replace(wantPrefix, "openai_base_url = '"+fixtureSubscriptionURL+"'\r\n", "", 1)
-	if !strings.HasPrefix(managed, wantPrefix) || !strings.Contains(managed, "[model_providers.sinuo]\r\n") ||
+	if !strings.HasPrefix(managed, wantPrefix) || !strings.Contains(managed, "[model_providers.sinuoo]\r\n") ||
 		!strings.Contains(managed, "name = 'Local Display'") && !strings.Contains(managed, `name = "Local Display"`) ||
 		!strings.Contains(managed, "stream_max_retries = 14\r\n") ||
 		strings.Count(managed, "synthetic-unverified-template-token") != 1 {
@@ -97,15 +97,15 @@ func TestConfigFourActionsPreserveLocal(t *testing.T) {
 
 	opts.Action, opts.Baseline = ConfigResume, enrolled.Baseline
 	resume := previewConfig(t, opts)
-	expectSingleSelection(t, resume, `"sinuo"`, `"openai"`)
+	expectSingleSelection(t, resume, `"sinuoo"`, `"openai"`)
 	resumed := applyConfigFixture(t, resume)
 	opts.Action, opts.Baseline = ConfigPause, resumed.Baseline
 	pause := previewConfig(t, opts)
-	expectSingleSelection(t, pause, `"openai"`, `"sinuo"`)
+	expectSingleSelection(t, pause, `"openai"`, `"sinuoo"`)
 	paused := applyConfigFixture(t, pause)
 	opts.Action, opts.Baseline = ConfigDetach, paused.Baseline
 	detach := previewConfig(t, opts)
-	expectSingleSelection(t, detach, `"sinuo"`, `"local"`)
+	expectSingleSelection(t, detach, `"sinuoo"`, `"local"`)
 	detached := applyConfigFixture(t, detach)
 	after := configContents(t, path)
 	if detached.Baseline.Attached || !strings.HasPrefix(after, base) || !strings.Contains(after, fixtureMainBearer) {
@@ -142,7 +142,7 @@ func TestConfigIndependentProfileInheritsAndLegacyFallback(t *testing.T) {
 	}
 	opts.Action, opts.Baseline = ConfigResume, applied.Baseline
 	resume := previewConfig(t, opts)
-	expectSingleSelection(t, resume, `"sinuo"`, "（缺省）")
+	expectSingleSelection(t, resume, `"sinuoo"`, "（缺省）")
 	applyConfigFixture(t, resume)
 	if actual := configContents(t, overlayPath); actual != "# 仅选择独立配置\nmodel = 'synthetic'\n" {
 		t.Fatal("续订未恢复独立文件的缺省表示")
@@ -157,7 +157,7 @@ func TestConfigIndependentProfileInheritsAndLegacyFallback(t *testing.T) {
 		t.Fatal("旧式 profile 回退错误")
 	}
 	applyConfigFixture(t, legacyPlan)
-	if !strings.Contains(configContents(t, legacyMain), "[profiles.work]\nmodel_provider = \"sinuo\"") {
+	if !strings.Contains(configContents(t, legacyMain), "[profiles.work]\nmodel_provider = \"sinuoo\"") {
 		t.Fatal("旧式 profile 修改了错误层级")
 	}
 	legacy.Profile = "../escape"
@@ -170,7 +170,7 @@ func TestConfigAdoptionMaintenanceAndSecrets(t *testing.T) {
 	opts := testConfigOptions(t)
 	path := filepath.Join(opts.Home, "config.toml")
 	lines := []string{
-		"model_provider = 'openai'", "[model_providers.sinuo]", "name = 'Existing Name'",
+		"model_provider = 'openai'", "[model_providers.sinuoo]", "name = 'Existing Name'",
 		"base_url = 'http://127.0.0.1:8088/v1'", "wire_api = 'responses'", "requires_openai_auth = true",
 		"supports_websockets = false", "experimental_bearer_token = '" + fixtureMainBearer + "'",
 		"model_catalog_url = 'http://127.0.0.1:8088/v1/models'", "",
@@ -327,7 +327,7 @@ func TestConfigRebasesUnrelatedEditsAndChecksFileIdentity(t *testing.T) {
 	}
 	opts.Action, opts.Baseline = ConfigDetach, r.Baseline
 	p = previewConfig(t, opts)
-	configFixture(t, target, strings.Replace(configContents(t, target), "\"sinuo\" # 选择", "'other' # 选择", 1))
+	configFixture(t, target, strings.Replace(configContents(t, target), "\"sinuoo\" # 选择", "'other' # 选择", 1))
 	if err := p.Validate(); err == nil {
 		t.Fatal("同字段在预览后变化仍通过校验")
 	}
@@ -352,8 +352,8 @@ func TestConfigRejectsComplexManagedScopes(t *testing.T) {
 	for _, raw := range []string{
 		"profile='work'\nprofiles.work.model_provider='local'\n",
 		"profile='work'\nprofiles={work={model_provider='local'}}\n",
-		"model_providers.sinuo.name='Existing'\n",
-		"model_providers={sinuo={name='Existing'}}\n",
+		"model_providers.sinuoo.name='Existing'\n",
+		"model_providers={sinuoo={name='Existing'}}\n",
 	} {
 		opts := testConfigOptions(t)
 		main := filepath.Join(opts.Home, "config.toml")
@@ -391,7 +391,7 @@ func TestConfigDetachDoesNotRestoreSensitivePriorOperationAfterRestart(t *testin
 
 func TestConfigThreeStatesByFourOperations(t *testing.T) {
 	const untouched = "# 项目设置\n[features]\ncustom = true # 保留\n"
-	for _, initial := range []string{"local", "openai", "sinuo"} {
+	for _, initial := range []string{"local", "openai", "sinuoo"} {
 		for _, action := range []string{ConfigEnroll, ConfigPause, ConfigResume, ConfigDetach} {
 			t.Run(initial+"/"+action, func(t *testing.T) {
 				opts := testConfigOptions(t)
@@ -403,7 +403,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 				}
 				before := configContents(t, path)
 				opts.Action = action
-				opts.EnrollTarget = "sinuo"
+				opts.EnrollTarget = "sinuoo"
 				plan := previewConfig(t, opts)
 				if before != configContents(t, path) {
 					t.Fatal("预览修改了配置")
@@ -414,7 +414,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 					}
 					return
 				}
-				want := "sinuo"
+				want := "sinuoo"
 				switch action {
 				case ConfigResume:
 					want = "openai"
@@ -423,7 +423,7 @@ func TestConfigThreeStatesByFourOperations(t *testing.T) {
 				}
 				result := applyConfigFixture(t, plan)
 				after := configContents(t, path)
-				if plan.TargetProvider != want || !strings.Contains(strings.Replace(after, "api_key_model_discovery = true\n", "", 1), untouched) || !strings.Contains(after, "[model_providers.sinuo]") {
+				if plan.TargetProvider != want || !strings.Contains(strings.Replace(after, "api_key_model_discovery = true\n", "", 1), untouched) || !strings.Contains(after, "[model_providers.sinuoo]") {
 					t.Fatal("目标或保留字段不符", plan)
 				}
 				if want == initial && (len(result.Files) != 0 || before != after) {

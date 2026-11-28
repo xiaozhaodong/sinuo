@@ -451,7 +451,7 @@ func (m *Manager) previewAction(ctx context.Context, s *state, in Input) (Result
 		p.report.Target = "openai"
 		p.intent.Desired.Enabled = true
 	case "attach-main", "disable":
-		p.report.Target = "sinuo"
+		p.report.Target = ManagedProvider
 		p.intent.Desired.Enabled = false
 	case "detach", "maintain":
 		p.intent.Desired = l.Settings
@@ -576,7 +576,7 @@ func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
 	}
 	p.report.Target = cfg.TargetProvider
 	p.report.Issues = append(p.report.Issues, cfg.Blockers...)
-	if p.report.Target == "sinuo" && p.intent.Operation != "detach" {
+	if IsManagedProvider(p.report.Target) && p.intent.Operation != "detach" {
 		if err := m.endpoint.MainReady(ctx); err != nil {
 			p.report.Issues = append(p.report.Issues, err.Error())
 		}

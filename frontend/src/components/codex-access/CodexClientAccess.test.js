@@ -40,7 +40,7 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       logs:{update:1,aligned:0,blocked:1,grownFiles:1,growthBytes:1,skipped:{'日志未找到，续聊未验证':1}},excludedIds:0,
       activeExclusions:{ids:0,rows:0,files:0},archivedExclusions:{ids:1,rows:1,files:1},
       excluded:[{id:'thread-archive',path:store.path,provider:'openai',archived:true}]};
-    const diff = [{file:'/tmp/config.toml',key:'model_provider',before:'"openai"',after:'"sinuo"'},
+    const diff = [{file:'/tmp/config.toml',key:'model_provider',before:'"openai"',after:'"sinuoo"'},
       {file:'/tmp/config.toml',key:'features.api_key_model_discovery',before:'false',after:'true'},
       {file:'/tmp/config.toml',key:'experimental_bearer_token',after:'<入口令牌>'}];
     const status = () => ({state:'status',linked,managed:true,currentProvider:'openai',listener,pending:waiting,lastResult,generationRequestID,
@@ -50,21 +50,21 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       switch(input.action) {
         case 'status': return status();
         case 'preview':
-          if(!linked) return {...status(),state:'preview',token:'only-listener',target:'sinuo'};
+          if(!linked) return {...status(),state:'preview',token:'only-listener',target:'sinuoo'};
           if(input.token === 'pending-batch') return {...status(),state:'preview',token:'review-token',target:'openai',history};
           if(scenario === 'scope') {
-            const base = {...status(),state:'preview',token:'scope-token',target:'sinuo',diff,history};
+            const base = {...status(),state:'preview',token:'scope-token',target:'sinuoo',diff,history};
             if(!input.stores?.length) return {...base,state:'needsSelection',history:{...history,state:'needsSelection'}};
             if(input.adopt !== true || input.mainToken !== 'demo-main-token' || input.correctURL !== true) {
               return {...base,issues:['已存在同名表'],canAdopt:true,needsMainToken:true,canCorrectURL:true};
             }
             return {...base,canCorrectURL:true};
           }
-          return {...status(),state:'preview',token:'waiting-token',target:input.operation === 'enable' ? 'openai' : 'sinuo',diff,history,
+          return {...status(),state:'preview',token:'waiting-token',target:input.operation === 'enable' ? 'openai' : 'sinuoo',diff,history,
             running:'Codex 正在使用会话库',canDefer:true};
         case 'execute':
           if(scenario === 'cancel-executing') return new Promise(resolve => { finishExecution = resolve; });
-          waiting=null; return {...status(),state:'partial',target:'sinuo',diff,
+          waiting=null; return {...status(),state:'partial',target:'sinuoo',diff,
             history:{...history,excludedIds:1,state:'partial',stores:[{...store,updated:1,pending:1}]}};
         case 'cancel':
           if(finishExecution) {

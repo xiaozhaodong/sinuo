@@ -403,10 +403,10 @@ func TestManagerWaitsForNewConfirmationWhenHistoryExpands(t *testing.T) {
 		t.Fatalf("预览未显示新增历史：%+v", updated)
 	}
 	applied := invokeAccess(t, m, Input{Action: "execute", Token: updated.Token})
-	if applied.State != "complete" || applied.BatchID != deferred.Pending.ID || applied.CurrentProvider != "sinuo" {
+	if applied.State != "complete" || applied.BatchID != deferred.Pending.ID || applied.CurrentProvider != "sinuoo" {
 		t.Fatalf("新确认未完成原待办：%+v", applied)
 	}
-	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuo")
+	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuoo")
 }
 
 func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.T) {
@@ -424,7 +424,7 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	}
 	p := accessPreview(t, m, "disable")
 	result := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
-	if !injected || result.State != "interrupted" || result.Pending == nil || f.currentProvider() != "sinuo" {
+	if !injected || result.State != "interrupted" || result.Pending == nil || f.currentProvider() != "sinuoo" {
 		t.Fatalf("没有构造配置已写、完成标志未写的批次：%+v", result)
 	}
 	assertAccessEvents(t, f, "stop:openai", "migrate:openai")
@@ -438,7 +438,7 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	restarted := f.manager(t, nil)
 	config := configContents(t, f.file)
 	status := invokeAccess(t, restarted, Input{Action: "status"})
-	if status.CurrentProvider != "sinuo" || status.Listener.Enabled || status.Pending == nil || status.Pending.ID != result.Pending.ID || status.Managed {
+	if status.CurrentProvider != "sinuoo" || status.Listener.Enabled || status.Pending == nil || status.Pending.ID != result.Pending.ID || status.Managed {
 		t.Fatalf("重启未展示实际配置、入口和待恢复批次：%+v", status)
 	}
 	if configContents(t, f.file) != config || configContents(t, journalPath) != rawJournal {
@@ -446,20 +446,20 @@ func TestManagerRestartReconcilesAndFinishesVerifiedInterruptedBatch(t *testing.
 	}
 	assertAccessEvents(t, f, "stop:openai", "migrate:openai")
 
-	configFixture(t, f.file, strings.Replace(config, `"sinuo" # 合成选择`, `"another" # 合成选择`, 1))
+	configFixture(t, f.file, strings.Replace(config, `"sinuoo" # 合成选择`, `"another" # 合成选择`, 1))
 	in := Input{Action: "continue", Token: status.Pending.ID}
 	if _, err := restarted.Do(t.Context(), in); err == nil {
 		t.Fatal("受管选择变化后仍确认完成")
 	}
 	configFixture(t, f.file, config+"\n# 用户追加注释\n")
 	confirmed := invokeAccess(t, restarted, in)
-	if confirmed.Pending != nil || !confirmed.Managed || confirmed.CurrentProvider != "sinuo" {
+	if confirmed.Pending != nil || !confirmed.Managed || confirmed.CurrentProvider != "sinuoo" {
 		t.Fatalf("用户继续后未确认批次及基线：%+v", confirmed)
 	}
 	if !strings.Contains(configContents(t, f.file), "# 用户追加注释") {
 		t.Fatal("确认完成覆盖了无关配置")
 	}
-	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuo")
+	assertAccessEvents(t, f, "stop:openai", "migrate:openai", "finalize:sinuoo")
 }
 
 func TestManagerRestartDoesNotRunDeferredBatch(t *testing.T) {

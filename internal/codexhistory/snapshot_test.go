@@ -57,7 +57,7 @@ func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 			ctx := t.Context()
 			id := "S"
 			head := `{"type":"session_meta","payload":{"id":"S","model_provider":"openai"}}` + "\n"
-			tail := `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model_provider_id":"local"}}}` + "\n"
+			tail := `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model_provider_id":"openai"}}}` + "\n"
 			risky := `{"type":"session_meta","payload":{"id":"S","model_provider":"x"}}` + "\n"
 			body := head + tail + risky
 			raw := compressTestRollout(t, []byte(body))
@@ -65,7 +65,7 @@ func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 			fork := writeTestRollout(t, f.home, "archived_sessions/fork.jsonl", []byte(body), time.Hour)
 			writeTestRollout(t, f.home, "sessions/old-fork.jsonl", []byte(strings.Replace(head, `"openai"`, "123", 1)), time.Hour)
 			execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES(?,?,?)", id, "openai", strings.TrimSuffix(path, ".zst"))
-			p, err := f.PreviewLinked(ctx, "", "sinuo", nil)
+			p, err := f.PreviewLinked(ctx, "", "sinuoo", nil)
 			if err != nil || p.Report.ExcludedIDs != 0 || p.Report.Logs.Extra != 2 || p.Report.Logs.ExtraSkipped != 1 || p.Report.Logs.TailUpdates != 2 || p.Report.Logs.RiskyRecords != 2 {
 				t.Fatal(err, p.Report.Logs)
 			}
@@ -78,7 +78,7 @@ func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			written := readTestRollout(t, fork)
-			if !bytes.Contains(written, []byte(`"model_provider_id":"sinuo"`)) || len(written) != len(body) {
+			if !bytes.Contains(written, []byte(`"model_provider_id":"sinuoo"`)) || len(written) != len(body) {
 				t.Fatal("后续记录或长度不符")
 			}
 			appended := "{\"message\":\"切换后新消息\"}\n"
@@ -87,9 +87,9 @@ func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 				if err := os.WriteFile(path, compressed, 0600); err != nil {
 					t.Fatal(err)
 				}
-				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('new','sinuo',?)", f.log(t, "new", "sinuo", false))
+				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('new','sinuoo',?)", f.log(t, "new", "sinuoo", false))
 				// 首行被第三方编辑的额外日志应单独列出。
-				if err := os.WriteFile(fork, []byte(strings.Replace(string(written), "sinuo", "other", 1)), 0600); err != nil {
+				if err := os.WriteFile(fork, []byte(strings.Replace(string(written), "sinuoo", "others", 1)), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -113,7 +113,7 @@ func TestSnapshotCompressedForkAndRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			var current string
-			if err = f.db.QueryRow("select model_provider from threads where id='S'").Scan(&current); err != nil || current != "sinuo" {
+			if err = f.db.QueryRow("select model_provider from threads where id='S'").Scan(&current); err != nil || current != "sinuoo" {
 				t.Fatal(current, err)
 			}
 			if _, err = f.RestoreLinkedSnapshot(ctx, key, true, false); err != nil {

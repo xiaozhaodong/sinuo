@@ -154,7 +154,7 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	r.CanDefer = false
 	r.Running = ""
 	if p.writesListener() {
-		if p.report.Target == "sinuo" {
+		if IsManagedProvider(p.report.Target) {
 			if err := m.endpoint.MainReady(ctx); err != nil {
 				return m.failed(ctx, s, t, r, err)
 			}

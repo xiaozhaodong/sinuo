@@ -39,6 +39,13 @@ func (r ConfigFileRecord) removableTables(selectionConflict bool) configTables {
 	} else if t.Provider == nil && r.CreatedTable {
 		t.Provider = &tableSpacing{}
 	}
+	if t.Provider != nil && t.ProviderName == "" {
+		t.ProviderName = legacyTableName(r.Fields)
+		if t.ProviderName == "" {
+			// 无法确定旧批次创建了哪张表，保留表头。
+			t.Provider = nil
+		}
+	}
 	return t
 }
 

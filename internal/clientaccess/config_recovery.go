@@ -230,7 +230,7 @@ func planConfigUndo(input *configInput, record ConfigFileRecord, inMemory map[st
 			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "同组地址或认证冲突"))
 		case plan.selectionConflict && (slices.Equal(edit.path, subscriptionAddress) || slices.Equal(edit.path, discoveryFlag)):
 			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "provider 选择冲突，保留关联字段"))
-		case plan.selectionConflict && record.CreatedTable && len(edit.path) == 3 && slices.Equal(edit.path[:2], managedProviderTable):
+		case plan.selectionConflict && record.CreatedTable && isManagedProviderPath(edit.path):
 			plan.conflicts = append(plan.conflicts, configConflict(record.LogicalPath, edit.path, "provider 选择冲突，保留关联表"))
 		default:
 			return false
@@ -248,7 +248,7 @@ func restorableConfigValue(field ConfigFieldRecord, inMemory map[string]configVa
 }
 
 func isConfigProviderAddress(path []string) bool {
-	if len(path) != 3 || !slices.Equal(path[:2], managedProviderTable) {
+	if !isManagedProviderPath(path) {
 		return false
 	}
 	return slices.Contains([]string{"base_url", "model_catalog_url", "experimental_bearer_token"}, path[2])

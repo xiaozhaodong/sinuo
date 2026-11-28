@@ -130,7 +130,7 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		}
 	}
 
-	insertThread("S", "sinuo", 1)
+	insertThread("S", "sinuoo", 1)
 	var started, stopped int
 	endpoint := &historyIntegrationEndpoint{current: Listener{
 		Settings:    Settings{Mode: "subscription", ListenHost: "127.0.0.1", ListenPort: 28088, WSCompression: "auto"},
@@ -140,7 +140,7 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		t.Helper()
 		if next.Enabled {
 			assertProvider("local")
-			assertThread("S", "sinuo", 1)
+			assertThread("S", "sinuoo", 1)
 			started++
 			return
 		}
@@ -167,8 +167,8 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 				}
 			} else {
 				assertProvider("openai")
-				assertThread("S", "sinuo", 1)
-				assertThread("K", "sinuo", 0)
+				assertThread("S", "sinuoo", 1)
+				assertThread("K", "sinuoo", 0)
 				if started != 1 || stopped != 1 {
 					t.Fatal("停订必须先关闭监听")
 				}
@@ -215,15 +215,15 @@ func TestClientAccessHistoryRoundTrip(t *testing.T) {
 		started != 0 || stopped != 0 || configContents(t, config) != original {
 		t.Fatalf("取消预览后仍能提交或发生写入：%v", err)
 	}
-	assertThread("S", "sinuo", 1)
+	assertThread("S", "sinuoo", 1)
 	run("enable", "openai", 1)
 	assertProvider("openai")
 	assertThread("S", "openai", 1)
 	insertThread("K", "openai", 0)
-	run("disable", "sinuo", 2)
-	assertProvider("sinuo")
-	assertThread("S", "sinuo", 1)
-	assertThread("K", "sinuo", 0)
+	run("disable", "sinuoo", 2)
+	assertProvider("sinuoo")
+	assertThread("S", "sinuoo", 1)
+	assertThread("K", "sinuoo", 0)
 	finalConfig := configContents(t, config)
 	if started != 1 || stopped != 1 || len(byBatch) != 2 || !strings.Contains(finalConfig, "model = 'fixture-model'") ||
 		!strings.Contains(finalConfig, "[model_providers.local]\nname = 'Fixture'\nstream_max_retries = 7\n") {
@@ -254,7 +254,7 @@ func TestCompletedSwitchRestoresConfigAndAccessState(t *testing.T) {
 				t.Fatal(r.State, r.Message)
 			}
 			switched := configContents(t, path)
-			if !strings.HasPrefix(switched, "# model_provider = 'local'\nmodel_provider = \"sinuo\"\n") || strings.Contains(switched, "openai_base_url") || strings.Index(switched, "[model_providers.sinuo]") > strings.Index(switched, "[[skills.config]]") {
+			if !strings.HasPrefix(switched, "# model_provider = 'local'\nmodel_provider = \"sinuoo\"\n") || strings.Contains(switched, "openai_base_url") || strings.Index(switched, "[model_providers.sinuoo]") > strings.Index(switched, "[[skills.config]]") {
 				t.Fatal("配置位置或 URL 删除不符")
 			}
 			edit := "# 用户追加的注释\n"

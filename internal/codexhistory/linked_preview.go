@@ -113,6 +113,10 @@ func (m *Manager) prepareLinked(ctx context.Context, previous LinkedPreview) (Li
 	if previous.Fingerprint == "" {
 		return LinkedPreview{}, nil, errors.New("请先确认 Codex 会话同步范围")
 	}
+	if previous.Target != SubscriptionProvider && previous.Target != ManagedProvider {
+		// 升级前延后的切换仍指向旧名，按现用名重新预览，避免再写入不等长的 provider。
+		return LinkedPreview{}, nil, ErrLinkedPreviewChanged
+	}
 	if err := m.Guard(ctx, previous.Scope.Stores); err != nil {
 		return LinkedPreview{}, nil, err
 	}
@@ -150,8 +154,8 @@ func (m *Manager) recheckLinkedScope(ctx context.Context, previous LinkedPreview
 }
 
 func buildLinkedPreview(ctx context.Context, d Discovery, profile, target string, storeIDs []string) (LinkedPreview, *plan, error) {
-	if target != "openai" && target != "sinuo" {
-		return LinkedPreview{}, nil, errors.New("客户端接入的目标 provider 只支持 openai 或 sinuo")
+	if target != SubscriptionProvider && target != ManagedProvider {
+		return LinkedPreview{}, nil, errors.New("客户端接入的目标 provider 只支持 " + SubscriptionProvider + " 或 " + ManagedProvider)
 	}
 	preview := LinkedPreview{Profile: profile, Target: target, StoreIDs: slices.Clone(storeIDs), Scope: linkedEvidence(d)}
 	if len(storeIDs) == 0 && len(d.Stores) != 0 {

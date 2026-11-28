@@ -53,10 +53,10 @@ func TestLinkedHistoryRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	switchTo("openai", "sinuo", 1)
-	k := f.log(t, "K", "sinuo", false)
-	execHistorySQL(t, f.db, "INSERT INTO threads (id,model_provider,rollout_path,archived) VALUES ('K','sinuo',?,0)", k)
-	switchTo("sinuo", "openai", 2)
+	switchTo("openai", "sinuoo", 1)
+	k := f.log(t, "K", "sinuoo", false)
+	execHistorySQL(t, f.db, "INSERT INTO threads (id,model_provider,rollout_path,archived) VALUES ('K','sinuoo',?,0)", k)
+	switchTo("sinuoo", "openai", 2)
 	threads, _ := loadHistoryThreads(t, f.path, "openai")
 	if len(threads) != 2 || threads[0].ID != "K" || threads[0].Provider != "openai" || threads[0].Archived ||
 		threads[1].ID != "S" || threads[1].Provider != "openai" || !threads[1].Archived {
@@ -93,7 +93,7 @@ func TestLinkedBatchOwnershipRecoveryAndPagination(t *testing.T) {
 				blocked := f.log(t, "other-id", "x", true)
 				execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path,archived) VALUES('blocked','openai',?,1)", blocked)
 			}
-			p, err := f.PreviewLinked(ctx, "", "sinuo", nil)
+			p, err := f.PreviewLinked(ctx, "", "sinuoo", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +244,7 @@ func TestLinkedRollbackPreservesChangedThread(t *testing.T) {
 	changed := f.log(t, "changed", "openai", true)
 	unchanged := f.log(t, "unchanged", "openai", true)
 	execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES ('changed','openai',?), ('unchanged','openai',?)", changed, unchanged)
-	p, err := f.PreviewLinked(ctx, "", "sinuo", nil)
+	p, err := f.PreviewLinked(ctx, "", "sinuoo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestLinkedGuardAndConfigOnly(t *testing.T) {
 				return nil, nil
 			})
 	}
-	p, err := m.PreviewLinked(ctx, "", "sinuo", nil)
+	p, err := m.PreviewLinked(ctx, "", "sinuoo", nil)
 	if err != nil || p.Report.State != "preview" || len(p.StoreIDs) != 0 {
 		t.Fatalf("零库预览: %+v，错误: %v", p, err)
 	}

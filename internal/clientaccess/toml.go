@@ -37,6 +37,8 @@ type tableSpacing struct {
 type configTables struct {
 	Provider *tableSpacing `json:"provider,omitempty"`
 	Features *tableSpacing `json:"features,omitempty"`
+	// ProviderName 是 Provider 对应的表名，旧批次由 removableTables 从字段记录确定。
+	ProviderName string `json:"providerName,omitempty"`
 }
 
 type configDoc struct {
@@ -309,7 +311,10 @@ func (d *configDoc) patch(edits []configEdit, createTable bool, remove configTab
 		}
 		return space
 	}
-	created.Provider = appendTable("model_providers.sinuo", d.providerInsertAt(), tableLines)
+	created.Provider = appendTable("model_providers."+ManagedProvider, d.providerInsertAt(), tableLines)
+	if created.Provider != nil {
+		created.ProviderName = ManagedProvider
+	}
 	created.Features = appendTable("features", len(d.raw), featureLines)
 	for offset, lines := range insertions {
 		var prefix string
@@ -327,8 +332,8 @@ func (d *configDoc) patch(edits []configEdit, createTable bool, remove configTab
 		return nil, err
 	}
 	next, err = next.cleanTable([]string{"features"}, remove.Features)
-	if err == nil {
-		next, err = next.cleanTable(managedProviderTable, remove.Provider)
+	if err == nil && remove.Provider != nil && IsManagedProvider(remove.ProviderName) {
+		next, err = next.cleanTable([]string{"model_providers", remove.ProviderName}, remove.Provider)
 	}
 	if err != nil {
 		return nil, err

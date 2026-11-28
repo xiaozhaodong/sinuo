@@ -9,6 +9,9 @@ import { SyncProgress, StoreFacts, defaultStoreIDs } from './SyncProgress.jsx';
 import HistoryReport from './HistoryReport.jsx';
 import { subscriptionProxyStateMeta } from './subscriptionProxyViewModel.js';
 
+// Sinuo 主端口在 Codex 里的 provider 名，与后端 codexhistory.ManagedProvider 保持一致。
+const MANAGED_PROVIDER = 'sinuoo';
+
 const AccessContext = createContext(null);
 const titles = {
   enable: '启用 Codex 独立入口', disable: '停用 Codex 独立入口',
@@ -203,7 +206,7 @@ function ConfigPreview({ report, operation }) {
       </FormBlock>;
     })}
     {!configPaths.length && <FormBlock>{report.currentProvider}{report.target && ` → ${report.target}`}</FormBlock>}
-    {operation === 'detach' && <FormBlock>保留 sinuo 表及其入口令牌。</FormBlock>}
+    {operation === 'detach' && <FormBlock>保留主端口 provider 表及其入口令牌。</FormBlock>}
   </FormSection>;
 }
 
@@ -415,7 +418,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
     (picker && !selected?.length) || (askAdopt && !adopt) || (askURL && !correctURL);
   const selectionReady = isPreview || picker;
   const canVerifyGeneration = ['complete', 'partial', 'blocked'].includes(state) && writesClient &&
-    ['openai', 'sinuo'].includes(report.target) && !['detach', 'maintain'].includes(operation);
+    ['openai', MANAGED_PROVIDER].includes(report.target) && !['detach', 'maintain'].includes(operation);
 
   const changeProfile = (value) => {
     setProfile(value);
@@ -470,7 +473,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
       <p className="mt-3 text-xs text-fg-muted">启停会影响使用同一独立入口的客户端。</p>}
     {picker && <StoreSelection discovery={picker} selected={selected || []} disabled={Boolean(busy)} onToggle={changeSelection} />}
 
-    {isPreview && report.target === 'sinuo' && report.history?.state === 'preview' &&
+    {isPreview && report.target === MANAGED_PROVIDER && report.history?.state === 'preview' &&
       <p className={noteClass}>同步范围包含官方 Codex 原有历史及其他 provider 的本地会话。遇到无法同步的索引日志时，整批停止。</p>}
     <HistoryReport report={report?.history} showMessage={report?.message !== report?.history?.message} />
     {report?.issues?.length > 0 && <ul role="alert" className={errorClass}>
@@ -482,7 +485,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
         {askAdopt && <FormBlock>
           <label className="flex items-start gap-2 text-xs">
             <input type="checkbox" checked={adopt} disabled={Boolean(busy)} onChange={e => setAdopt(e.target.checked)} />
-            采用现有同名 sinuo 配置并重新核对
+            采用现有同名 {MANAGED_PROVIDER} 配置并重新核对
           </label>
         </FormBlock>}
         {askURL && <FormBlock>
@@ -511,7 +514,7 @@ function ClientAccessDialog({ intent, liveStatus, invoke, onChange, onClose }) {
 
     {isPreview && report.running && <p className={noteClass}>{report.running}<br />
       请退出使用这些库的 Codex CLI、App 和 app-server，再重新预览。
-      {report.canDefer && report.target === 'sinuo' && ' 如先停用，仍指向独立入口的 Codex 可能暂时无法请求。'}
+      {report.canDefer && report.target === MANAGED_PROVIDER && ' 如先停用，仍指向独立入口的 Codex 可能暂时无法请求。'}
     </p>}
     {asksExit && <label className="mt-4 flex items-start gap-2 text-xs text-fg-body">
       <input type="checkbox" checked={confirmed} disabled={Boolean(busy)} onChange={e => setConfirmed(e.target.checked)} />

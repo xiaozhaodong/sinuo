@@ -76,7 +76,7 @@ func TestSwitchScaleCopy(t *testing.T) {
 		t.Fatal(r.State)
 	}
 	profile, err := history.ResolveLinkedConfig("")
-	if err != nil || profile.Target != "sinuo" {
+	if err != nil || profile.Target != "sinuoo" {
 		t.Fatal("配置生效值", err)
 	}
 	if ep.current.Enabled {
