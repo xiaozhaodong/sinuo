@@ -197,7 +197,22 @@ func (m *Manager) restoreSwitch(ctx context.Context, s *state, in Input) (out Re
 			return Result{}, err
 		}
 	}
-	result := Result{State: "restorePreview", Linked: s.linked(), History: &h, BatchID: t.ID, Listener: current, Message: fmt.Sprintf("情况 %s · %d 个会话文件 · %d 个线程（含 %d 个新线程） · %d 份配置", h.RestoreCase, h.Files, h.Unique, h.NewThreads, len(images))}
+	configPaths := make([]string, 0, len(images))
+	for _, img := range images {
+		configPaths = append(configPaths, img.Path)
+	}
+	result := Result{
+		State:              "restorePreview",
+		Linked:             s.linked(),
+		Operation:          t.Operation,
+		CurrentProvider:    t.Target,
+		Target:             t.FromProvider,
+		History:            &h,
+		BatchID:            t.ID,
+		Listener:           current,
+		RestoreConfigPaths: configPaths,
+		Message:            fmt.Sprintf("情况 %s · %d 个会话文件 · %d 个线程（含 %d 个新线程） · %d 份配置", h.RestoreCase, h.Files, h.Unique, h.NewThreads, len(images)),
+	}
 	if in.Action == "previewRestore" {
 		if len(images) > 0 {
 			result.Message += "。配置将整体恢复到切换前，覆盖此后的编辑。可撤回本次还原。"
@@ -269,6 +284,7 @@ func (m *Manager) restoreSwitch(ctx context.Context, s *state, in Input) (out Re
 	result.History = &h
 	result.Message = "已还原。" + result.Message
 	result.LastSwitch = t.ID
+	result.LastSwitchSummary = t.summary()
 	result.CanUndoRestore = true
 	m.last = nil
 	m.lastToken = ""

@@ -302,5 +302,8 @@ func (m *Manager) stage(phase string, total int, r *Report) func() {
 	}
 }
 
+// ResetProgress 清空上一轮操作残留的阶段进度，避免新任务启动前轮询读到旧值。
+func (m *Manager) ResetProgress() { m.setProgress("", 0, 0) }
+
 // ConfigProgress 将外层配置的写入和回读也纳入同一进度。
 func (m *Manager) ConfigProgress(phase string, done, total int) { m.setProgress(phase, done, total) }

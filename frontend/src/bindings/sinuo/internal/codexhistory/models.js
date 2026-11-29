@@ -8,6 +8,10 @@
  * @property {string} state
  * @property {string} created
  * @property {string} [message]
+ * @property {string} [fromProvider]
+ * @property {string} [targetProvider]
+ * @property {number} [threads]
+ * @property {number} [backupBytes]
  */
 
 /**
@@ -71,6 +75,7 @@
  * @property {string} state
  * @property {Discovery} discovery
  * @property {StoreReport[] | null} stores
+ * @property {StoreReport[] | null} [candidateStores]
  * @property {number} unique
  * @property {LogSummary} logs
  * @property {ExcludedRow[] | null} [excluded]

@@ -36,6 +36,16 @@ export const normalizeNotification = (input) => {
   const dedupeKey = explicitId || (kind === 'failover'
     ? [kind, lane, from, to, reasonCode, requestId, attempt].join('|')
     : [kind, payload.level, payload.title, payload.message].join('|'));
+  const actions = Array.isArray(payload.actions)
+    ? payload.actions
+      .filter((item) => item && typeof item.label === 'string' && item.label.trim() && typeof item.onClick === 'function')
+      .map((item) => ({
+        label: item.label.trim(),
+        onClick: item.onClick,
+        dismissOnClick: item.dismissOnClick !== false,
+        variant: item.variant === 'primary' ? 'primary' : 'secondary'
+      }))
+    : [];
 
   return {
     id: `toast-${Date.now()}-${toastSequence += 1}`,
@@ -53,6 +63,7 @@ export const normalizeNotification = (input) => {
     reasonLabel: typeof payload.reason_label === 'string' ? payload.reason_label : '',
     reasonDetail: typeof payload.reason_detail === 'string' ? payload.reason_detail : '',
     attempt,
+    ...(actions.length > 0 ? { actions } : {}),
     ...(kind === 'privacy_warning' ? { warningCodes: payload.warningCodes } : {}),
     duration: Number.isFinite(payload.duration) && payload.duration > 0
       ? payload.duration

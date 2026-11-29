@@ -27,3 +27,7 @@ import * as $models from "./models.js";
 /**
  * @typedef {$models.Settings} Settings
  */
+
+/**
+ * @typedef {$models.SwitchSummary} SwitchSummary
+ */

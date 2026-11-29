@@ -8,6 +8,7 @@ import {
   Info,
   X
 } from 'lucide-react';
+import { Button } from '@components/ui';
 
 const VARIANT_STYLES = {
   info: { icon: 'text-fg-muted', Icon: Info },
@@ -63,6 +64,24 @@ const ToastHost = ({ toasts = [], pendingCount = 0, onDismiss }) => {
                 >
                   {toast.message}
                 </p>
+              )}
+              {toast.actions?.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {toast.actions.map((action, index) => (
+                    <Button
+                      key={`${action.label}-${index}`}
+                      type="button"
+                      size="sm"
+                      variant={action.variant || 'secondary'}
+                      onClick={() => {
+                        action.onClick();
+                        if (action.dismissOnClick !== false) onDismiss?.(toast.id);
+                      }}
+                    >
+                      {action.label}
+                    </Button>
+                  ))}
+                </div>
               )}
             </div>
             <button

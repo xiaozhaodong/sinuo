@@ -302,3 +302,60 @@ func TestGrowingRolloutPreservesExternalReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotSummaryFieldsAndProgressReset(t *testing.T) {
+	f := historySetup(t)
+	ctx := t.Context()
+	execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('t1','openai',?)", f.log(t, "t1", "openai", true))
+	execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,rollout_path) VALUES('t2','openai',?)", f.log(t, "t2", "openai", true))
+
+	p := prepareHistory(t, f.Manager, true)
+	if got := f.Progress(); got != (StageProgress{}) {
+		t.Fatalf("预览结束后进度未清零：%+v", got)
+	}
+	res := executeHistory(t, f.Manager, p)
+	if res.State != "complete" || res.BatchID == "" {
+		t.Fatalf("执行失败：%+v", res)
+	}
+	if got := f.Progress(); got != (StageProgress{}) {
+		t.Fatalf("执行结束后进度未清零：%+v", got)
+	}
+
+	// 验证 Status.Completed 携带新摘要字段。
+	st, err := f.Status(ctx, "")
+	if err != nil || len(st.Completed) != 1 {
+		t.Fatalf("状态或已完成批次不符：%+v, %v", st.Completed, err)
+	}
+	item := st.Completed[0]
+	if item.ID != res.BatchID || item.FromProvider != p.Discovery.Target || item.TargetProvider != p.Discovery.Target || item.Threads != 2 || item.BackupBytes <= 0 {
+		t.Fatalf("批次摘要字段不完整：%+v（期望 id=%q from/target=%q）", item, res.BatchID, p.Discovery.Target)
+	}
+
+	// 验证 InspectRecovery 返回还原目标方向。
+	rec, err := f.InspectRecovery(ctx, res.BatchID)
+	if err != nil || rec.State != "recovery" || rec.Discovery.Target != p.Discovery.Target {
+		t.Fatalf("InspectRecovery 缺少还原方向：%+v, %v", rec, err)
+	}
+	if got := f.Progress(); got != (StageProgress{}) {
+		t.Fatalf("核对恢复结束后进度未清零：%+v", got)
+	}
+
+	// 验证旧格式 progress.json（无新字段）可正常读取。
+	legacyID := uuid.NewString()
+	legacyDir := filepath.Join(f.root, legacyID)
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON := fmt.Sprintf(`{"id":%q,"state":"complete","created":"2026-01-01T00:00:00Z","SnapshotVersion":2}`, legacyID)
+	if err := os.WriteFile(filepath.Join(legacyDir, "progress.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := f.Status(ctx, "")
+	if err != nil || len(st2.Completed) != 2 {
+		t.Fatalf("旧格式批次兼容失败：%+v, %v", st2.Completed, err)
+	}
+	// 最新完成的排前面，旧格式零值不报错。
+	if st2.Completed[0].ID != res.BatchID || st2.Completed[1].ID != legacyID || st2.Completed[1].Threads != 0 || st2.Completed[1].BackupBytes != 0 {
+		t.Fatalf("批次排序或旧格式零值不符：%+v", st2.Completed)
+	}
+}

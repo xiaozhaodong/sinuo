@@ -545,3 +545,55 @@ func TestHistoryCancelAfterWritingLog(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestStatusCandidateStoresBestEffort(t *testing.T) {
+	f := historySetup(t)
+	execHistorySQL(t, f.db, "INSERT INTO threads(id,model_provider,archived,rollout_path) VALUES('t1','sinuo',0,''),('t2','sinuo',1,''),('t3','openai',0,'')")
+	secondPath := filepath.Join(f.home, "sqlite", stateDBName)
+	second := createFixtureDB(t, secondPath)
+	execHistorySQL(t, second, "INSERT INTO threads(id,model_provider,archived,rollout_path) VALUES('old1','openai',0,'')")
+
+	st, err := f.Status(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Stores) != 0 || st.Unique != 0 {
+		t.Fatalf("未观察到进程且存在多个库时不应把候选库计入在用库: stores=%d unique=%d", len(st.Stores), st.Unique)
+	}
+	if len(st.CandidateStores) != 2 {
+		t.Fatalf("expected 2 candidate store stats, got %+v", st.CandidateStores)
+	}
+	primaryPath, err := canonicalPath(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalSecond, err := canonicalPath(secondPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]StoreReport{}
+	for _, s := range st.CandidateStores {
+		byPath[s.Path] = s
+	}
+	primary := byPath[primaryPath]
+	if primary.Total != 3 || primary.Pending != 1 || primary.Active != 2 || primary.Archived != 1 || primary.Providers["sinuo"] != 2 || primary.Providers["openai"] != 1 {
+		t.Fatalf("primary candidate stats mismatch: %+v", primary)
+	}
+	legacy := byPath[canonicalSecond]
+	if legacy.Total != 1 || legacy.Pending != 1 || legacy.Providers["openai"] != 1 {
+		t.Fatalf("legacy candidate stats mismatch: %+v", legacy)
+	}
+
+	// 即使某个候选库损坏或不兼容旧结构，也不应阻塞 Status 或影响其他有效候选库的统计。
+	_ = second.Close()
+	if err := os.WriteFile(secondPath, []byte("not-a-sqlite-db"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := f.Status(t.Context(), "")
+	if err != nil {
+		t.Fatalf("损坏的候选库不应导致 Status 报错: %v", err)
+	}
+	if len(st2.Stores) != 0 || len(st2.CandidateStores) != 1 || st2.CandidateStores[0].Path != primaryPath || st2.CandidateStores[0].Total != 3 {
+		t.Fatalf("expected only readable candidate store stats, got %+v", st2.CandidateStores)
+	}
+}

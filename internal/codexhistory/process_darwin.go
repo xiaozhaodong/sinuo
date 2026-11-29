@@ -17,29 +17,43 @@ import (
 )
 
 func activeCodexProcesses(ctx context.Context) (map[int]codexProcess, error) {
-	processes := make(map[int]codexProcess)
-	out, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "uid=,pid=,comm=").Output()
+	// -ww 取消 macOS 非 TTY 下的 80 列截断，避免长路径 CLI、IDE 扩展或 Framework 辅助进程漏检。
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-axwwo", "uid=,pid=,comm=").Output()
 	if err != nil {
 		return nil, err
 	}
+	return parseDarwinCodexProcesses(out, os.Getuid(), os.Getpid(), readDarwinLaunch), nil
+}
+
+func readDarwinLaunch(pid int) processLaunch {
+	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil {
+		return processLaunch{}
+	}
+	return parseDarwinLaunch(raw)
+}
+
+func parseDarwinCodexProcesses(out []byte, selfUID, selfPID int, launch func(int) processLaunch) map[int]codexProcess {
+	processes := make(map[int]codexProcess)
+	wantUID := strconv.Itoa(selfUID)
 	for _, line := range strings.Split(string(out), "\n") {
 		uid, left, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if uid != strconv.Itoa(os.Getuid()) {
+		if uid != wantUID {
 			continue
 		}
 		pidText, executable, _ := strings.Cut(strings.TrimSpace(left), " ")
 		executable = strings.TrimSpace(executable)
 		pid, err := strconv.Atoi(pidText)
-		if err != nil || pid == os.Getpid() || !isCodexExecutable(executable) {
+		if err != nil || pid == selfPID || !isCodexExecutable(executable) {
 			continue
 		}
 		process := codexProcess{pid: pid, executable: executable}
-		if raw, err := unix.SysctlRaw("kern.procargs2", pid); err == nil {
-			process.launch = parseDarwinLaunch(raw)
+		if launch != nil {
+			process.launch = launch(pid)
 		}
 		processes[pid] = process
 	}
-	return processes, nil
+	return processes
 }
 
 func parseDarwinLaunch(buf []byte) processLaunch {

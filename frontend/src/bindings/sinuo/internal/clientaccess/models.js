@@ -59,7 +59,10 @@ import * as codexhistory$0 from "../codexhistory/models.js";
 /**
  * @typedef {Object} Result
  * @property {{ [_ in string]?: string } | null} [configTOML]
+ * @property {string[] | null} [configPaths]
  * @property {string} [lastSwitch]
+ * @property {SwitchSummary | null} [lastSwitchSummary]
+ * @property {string[] | null} [restoreConfigPaths]
  * @property {boolean} [canUndoRestore]
  * @property {codexhistory$0.StageProgress | null} [progress]
  * @property {string} [batchId]
@@ -98,6 +101,17 @@ import * as codexhistory$0 from "../codexhistory/models.js";
  * @property {string} listen_host
  * @property {number} listen_port
  * @property {string} ws_compression
+ */
+
+/**
+ * @typedef {Object} SwitchSummary
+ * @property {string} id
+ * @property {string} [operation]
+ * @property {string} [fromProvider]
+ * @property {string} [target]
+ * @property {number} [threads]
+ * @property {number} [backupBytes]
+ * @property {string} [completedAt]
  */
 
 // In interface mode, this file is likely to contain just comments.

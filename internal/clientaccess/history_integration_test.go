@@ -363,3 +363,104 @@ func TestDiscoveryRestoredByLastAttachedProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessSummaryConfigPathsAndProgressReset(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_SQLITE_HOME", "")
+	configPath := filepath.Join(home, "config.toml")
+	configFixture(t, configPath, "model_provider = \"openai\"\nopenai_base_url = \""+fixtureSubscriptionURL+"\"\n")
+	dbPath := filepath.Join(home, "state_5.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE threads (
+		id TEXT PRIMARY KEY, model_provider TEXT NOT NULL, cwd TEXT NOT NULL,
+		rollout_path TEXT NOT NULL, archived INTEGER NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	rolloutPath := filepath.Join(home, "sessions", "t-summary.jsonl")
+	if err := os.MkdirAll(filepath.Dir(rolloutPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rolloutPath, []byte(`{"type":"session_meta","payload":{"id":"t-summary","model_provider":"openai"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO threads (id, model_provider, cwd, rollout_path, archived) VALUES ('t-summary', 'openai', '/sample-project', ?, 0)`, rolloutPath); err != nil {
+		t.Fatal(err)
+	}
+
+	h := codexhistory.NewWithProcessChecks(home, filepath.Join(root, "history"),
+		func(context.Context, string, []codexhistory.Store) ([]codexhistory.StoreUse, error) {
+			return []codexhistory.StoreUse{{Path: dbPath, Client: "CLI", Target: "openai", ProviderSource: "config.toml"}}, nil
+		},
+		func(context.Context, []codexhistory.Store) error { return nil })
+	ep := &historyIntegrationEndpoint{current: Listener{Settings: Settings{Enabled: true, Mode: "subscription", ListenHost: "127.0.0.1", ListenPort: 28088, WSCompression: "auto"}, State: "running", Initialized: true, Revision: 1}, check: func(Settings) {}}
+	m := NewManager(t.Context(), filepath.Join(root, "access"), ep, h, nil)
+	defer m.Close()
+
+	// 1. status 透出生效配置路径 ConfigPaths。
+	resolvedConfigPath, err := filepath.EvalSymlinks(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := invokeAccess(t, m, Input{Action: "status"})
+	if len(st.ConfigPaths) != 1 || st.ConfigPaths[0] != resolvedConfigPath {
+		t.Fatalf("status 未返回 ConfigPaths：%+v（期望 %q）", st.ConfigPaths, resolvedConfigPath)
+	}
+
+	// 2. 执行联动切换，验证 LastSwitchSummary 与进度清零。
+	p := accessPreview(t, m, "disable")
+	res := invokeAccess(t, m, Input{Action: "execute", Token: p.Token})
+	if res.State != "complete" || res.LastSwitchSummary == nil {
+		t.Fatalf("execute 未返回 LastSwitchSummary：%+v", res)
+	}
+	if res.LastSwitchSummary.ID != res.BatchID || res.LastSwitchSummary.FromProvider != "openai" ||
+		res.LastSwitchSummary.Target != ManagedProvider || res.LastSwitchSummary.Threads != 1 ||
+		res.LastSwitchSummary.BackupBytes <= 0 || res.LastSwitchSummary.CompletedAt.IsZero() {
+		t.Fatalf("LastSwitchSummary 字段不完整：%+v", res.LastSwitchSummary)
+	}
+	if prog := invokeAccess(t, m, Input{Action: "progress"}); prog.Progress != nil && *prog.Progress != (codexhistory.StageProgress{}) {
+		t.Fatalf("execute 结束后进度残留：%+v", prog.Progress)
+	}
+
+	// 3. status 持续透出 LastSwitchSummary。
+	st2 := invokeAccess(t, m, Input{Action: "status"})
+	if st2.LastSwitchSummary == nil || st2.LastSwitchSummary.FromProvider != "openai" || st2.LastSwitchSummary.Target != ManagedProvider || st2.LastSwitchSummary.Threads != 1 {
+		t.Fatalf("status.LastSwitchSummary 不符：%+v", st2.LastSwitchSummary)
+	}
+
+	// 4. previewRestore 透出结构化方向与 RestoreConfigPaths。
+	pr := invokeAccess(t, m, Input{Action: "previewRestore", Token: res.BatchID})
+	if pr.Operation != "disable" || pr.CurrentProvider != ManagedProvider || pr.Target != "openai" ||
+		len(pr.RestoreConfigPaths) != 1 || pr.RestoreConfigPaths[0] != resolvedConfigPath {
+		t.Fatalf("previewRestore 结构化字段不符：op=%q cur=%q target=%q paths=%v", pr.Operation, pr.CurrentProvider, pr.Target, pr.RestoreConfigPaths)
+	}
+
+	// 5. restoreCompleted 结束后进度清零。
+	rr := invokeAccess(t, m, Input{Action: "restoreCompleted", Token: res.BatchID})
+	if rr.State != "rolledBack" {
+		t.Fatalf("restoreCompleted 失败：%+v", rr)
+	}
+	if prog := invokeAccess(t, m, Input{Action: "progress"}); prog.Progress != nil && *prog.Progress != (codexhistory.StageProgress{}) {
+		t.Fatalf("restoreCompleted 结束后进度残留：%+v", prog.Progress)
+	}
+
+	// 6. 旧格式 access.json（无 FromProvider/CompletedAt/Threads/BackupBytes）可正常加载。
+	legacyRoot := filepath.Join(root, "legacy-access")
+	legacyJSON := `{"LastSwitch":{"id":"00000000-0000-4000-8000-000000000001","operation":"disable","target":"sinuo","state":"complete","originalEnabled":true},"Baselines":{}}`
+	if err := os.MkdirAll(legacyRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyRoot, "access.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyMgr := NewManager(t.Context(), legacyRoot, ep, h, nil)
+	defer legacyMgr.Close()
+	legacySt := invokeAccess(t, legacyMgr, Input{Action: "status"})
+	if legacySt.LastSwitch != "00000000-0000-4000-8000-000000000001" || legacySt.LastSwitchSummary == nil || legacySt.LastSwitchSummary.Target != "sinuo" {
+		t.Fatalf("旧格式 access.json 反序列化失败：%+v", legacySt)
+	}
+}

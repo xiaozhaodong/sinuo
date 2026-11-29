@@ -14,7 +14,7 @@ import ShortcutsDialog from '@components/layout/ShortcutsDialog.jsx';
 import { pageTitleOf } from '@components/layout/navigation.js';
 import StartupScreen from '@components/layout/StartupScreen.jsx';
 import ToastHost from '@components/notifications/ToastHost.jsx';
-import { CodexClientAccessNotice, CodexClientAccessProvider } from '@components/codex-access/CodexClientAccess.jsx';
+import { CodexClientAccessProvider } from '@components/codex-access/CodexClientAccess.jsx';
 import { LoadingSpinner } from '@components/ui';
 import useSSE from '@hooks/useSSE.js';
 import useGlobalToasts from '@hooks/useGlobalToasts.js';
@@ -141,7 +141,6 @@ const AppShell = ({
 
         {/* 应用窗口内全局 Toast；不会调用 macOS 通知中心。 */}
         <ToastHost toasts={toasts} pendingCount={pendingCount} onDismiss={onDismissToast} />
-        <CodexClientAccessNotice />
 
         {/* 主内容区：铺满窗口，不加统一内边距——列表页贴边（表格 + 检查器），
             滚动型页面自己加 p-5。内层固定为窗口剩余高度（h-full 而不是 min-h-full）：

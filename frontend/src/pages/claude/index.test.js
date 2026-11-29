@@ -13,11 +13,11 @@ const settingsSourcePath = resolve(here, '../settings/index.jsx');
 const routingWorkspaceSourcePath = resolve(here, '../../components/model-routing/ModelRoutingWorkspace.jsx');
 const routingInteractionSourcePath = resolve(here, '../../components/model-routing/useRoutingWorkspace.js');
 
-test('Claude 管理页按顺序承载端点、模型路由、模型目录与客户端接入', async () => {
+test('Claude 管理页按顺序承载端点、客户端接入、模型路由、模型目录与调度快照', async () => {
   const source = await readFile(pageSourcePath, 'utf8');
 
   assert.match(source, /label: '端点'/);
-  assert.match(source, /id: 'endpoints'[\s\S]*id: 'routing'[\s\S]*id: 'models'[\s\S]*id: 'client-access'/);
+  assert.match(source, /id: 'endpoints'[\s\S]*id: 'client-access'[\s\S]*id: 'routing'[\s\S]*id: 'models'/);
   assert.match(source, /label: '模型目录'/);
   assert.match(source, /label: '客户端接入'/);
   assert.match(source, /<PageToolbar>[\s\S]*<PageTabs tabs=\{TABS\}[\s\S]*<\/PageToolbar>/);
@@ -94,7 +94,7 @@ test('Claude 模型路由自加载成员、投送操作、保留弹窗并支持�
 test('Claude 调度快照页签排在最后，首次访问才挂载并保留隐藏面板', async () => {
   const source = await readFile(pageSourcePath, 'utf8');
   const tabs = source.match(/const TABS = \[([\s\S]*?)\];/)[1];
-  assert.deepEqual([...tabs.matchAll(/id: '([\w-]+)'/g)].map((match) => match[1]), ['endpoints', 'routing', 'models', 'client-access', 'schedule']);
+  assert.deepEqual([...tabs.matchAll(/id: '([\w-]+)'/g)].map((match) => match[1]), ['endpoints', 'client-access', 'routing', 'models', 'schedule']);
   assert.match(tabs, /\{ id: 'schedule', label: '调度快照' \}/);
   assert.match(source, /\[scheduleVisited, setScheduleVisited\] = useState\(activeTab === 'schedule'\)/);
   assert.match(source, /if \(nextTab === 'schedule'\) setScheduleVisited\(true\)/);

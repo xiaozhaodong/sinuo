@@ -142,3 +142,30 @@ test('queues cascade notifications without dropping the earliest event', () => {
   assert.equal(queue[0].from, 'endpoint-0');
   assert.equal(queue.at(-1).from, 'endpoint-7');
 });
+
+test('normalizes optional interactive actions on programmatic notifications and drops invalid ones', () => {
+  const onClick = () => {};
+  const normalized = normalizeNotification({
+    id: 'codex-pending-1',
+    level: 'warning',
+    title: '有待完成的 Codex 客户端切换',
+    message: '等待 Codex 退出后自动同步会话。',
+    actions: [
+      { label: '  查看待办 ', onClick },
+      { label: '无效按钮' },
+      { label: '  ', onClick },
+      { label: '立即执行', onClick, variant: 'primary', dismissOnClick: false }
+    ]
+  });
+
+  assert.equal(normalized.dedupeKey, 'codex-pending-1');
+  assert.equal(normalized.actions.length, 2);
+  assert.deepEqual(
+    normalized.actions.map(({ label, variant, dismissOnClick }) => ({ label, variant, dismissOnClick })),
+    [
+      { label: '查看待办', variant: 'secondary', dismissOnClick: true },
+      { label: '立即执行', variant: 'primary', dismissOnClick: false }
+    ]
+  );
+  assert.equal(normalizeNotification({ message: '普通提示' }).actions, undefined);
+});

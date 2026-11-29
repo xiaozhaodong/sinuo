@@ -17,10 +17,14 @@ import (
 )
 
 type BatchInfo struct {
-	ID      string    `json:"id"`
-	State   string    `json:"state"`
-	Created time.Time `json:"created"`
-	Message string    `json:"message,omitempty"`
+	ID             string    `json:"id"`
+	State          string    `json:"state"`
+	Created        time.Time `json:"created"`
+	Message        string    `json:"message,omitempty"`
+	FromProvider   string    `json:"fromProvider,omitempty"`
+	TargetProvider string    `json:"targetProvider,omitempty"`
+	Threads        int       `json:"threads,omitempty"`
+	BackupBytes    int64     `json:"backupBytes,omitempty"`
 }
 
 type progress struct {
@@ -299,7 +303,13 @@ func (m *Manager) newBatchWithLink(p *plan, id, fingerprint string) (*batch, err
 	}
 	defer os.RemoveAll(tmp)
 	b := &batch{tmp, p, progress{
-		BatchInfo:       BatchInfo{id, "pending", time.Now().UTC(), ""},
+		BatchInfo: BatchInfo{
+			ID:             id,
+			State:          "pending",
+			Created:        time.Now().UTC(),
+			FromProvider:   p.OriginalProvider,
+			TargetProvider: p.Target,
+		},
 		SnapshotVersion: p.Version, LastLog: -1, LastDB: -1, CommittedDB: -1, LinkedFingerprint: fingerprint,
 	}}
 	for i, store := range p.Stores {
@@ -598,6 +608,10 @@ func (m *Manager) InspectRecovery(ctx context.Context, id string) (Report, error
 		if b.step.State == "complete" {
 			r, err := m.restoreCompleted(ctx, b, false, false)
 			r.State = "recovery"
+			r.Discovery.Target = b.plan.OriginalProvider
+			if r.Discovery.Profile == "" {
+				r.Discovery.Profile = b.plan.Profile
+			}
 			r.Message = fmt.Sprintf("情况 %s · %d 个会话文件 · %d 个索引行", r.RestoreCase, r.Files, r.Unique)
 			return r, err
 		}
@@ -609,7 +623,13 @@ func (m *Manager) InspectRecovery(ctx context.Context, id string) (Report, error
 			r := batchReport(b, Discovery{Target: b.plan.Target}, -1)
 			canFinish = checkSnapshot(ctx, b, &r, nil) == nil
 		}
-		return Report{State: "recovery", BatchID: id, CanFinish: canFinish, Message: "本批保有完整快照。可在退出相关客户端后核对并还原。"}, nil
+		return Report{
+			State:     "recovery",
+			BatchID:   id,
+			Discovery: Discovery{Target: b.plan.Target, Profile: b.plan.Profile},
+			CanFinish: canFinish,
+			Message:   "本批保有完整快照。可在退出相关客户端后核对并还原。",
+		}, nil
 	}
 	_, issues := auditUndo(ctx, b)
 	msg := "已核对批次记录。退出相关客户端后可确认撤回本批改动。"
@@ -622,5 +642,12 @@ func (m *Manager) InspectRecovery(ctx context.Context, id string) (Report, error
 		_, scopeErr := m.verifyResumeScope(ctx, b.plan)
 		canResume = scopeErr == nil
 	}
-	return Report{State: "recovery", BatchID: id, Message: msg, CanFinish: checkErr == nil && !state.pending, CanResume: canResume}, nil
+	return Report{
+		State:     "recovery",
+		BatchID:   id,
+		Discovery: Discovery{Target: b.plan.Target, Profile: b.plan.Profile},
+		Message:   msg,
+		CanFinish: checkErr == nil && !state.pending,
+		CanResume: canResume,
+	}, nil
 }

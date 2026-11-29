@@ -120,6 +120,29 @@ func readStoreStatus(ctx context.Context, path, target string) ([]string, StoreS
 	return ids, status, rows.Err()
 }
 
+// readCandidateStoreStatus 对候选库做容错只读统计；结构不兼容或无法读取时静默跳过。
+func readCandidateStoreStatus(ctx context.Context, path, target string) (StoreStatus, bool, bool) {
+	db, err := openHistoryDB(path, "ro")
+	if err != nil {
+		return StoreStatus{}, true, false
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return StoreStatus{}, true, false
+	}
+	defer tx.Rollback()
+	status, err := countThreads(ctx, tx, target)
+	if err != nil {
+		return StoreStatus{}, true, false
+	}
+	ready, err := readBackfillReady(ctx, tx)
+	if err != nil {
+		ready = true
+	}
+	return status, ready, true
+}
+
 func countThreads(ctx context.Context, conn threadQueryer, target string) (StoreStatus, error) {
 	status := StoreStatus{
 		Providers: map[string]int{}, ActiveByProvider: map[string]int{}, ArchivedByProvider: map[string]int{},

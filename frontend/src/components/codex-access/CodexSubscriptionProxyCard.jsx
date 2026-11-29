@@ -1,6 +1,6 @@
 // ============================================
-// CodexSubscriptionProxyCard - Codex 管理页的客户端接入配置卡
-// 2026-09-10
+// CodexSubscriptionProxyCard - 统一的 Codex「客户端接入」单页
+// 融合：条件中断警报 -> 本机 Codex 接入总览 -> 会话历史与快照 -> Codex 独立入口 -> 接入凭据与隐私
 //
 // 交互边界：
 //   - 保存成功不等于启动成功：任何保存/启停后都独立读回运行态再下结论；
@@ -10,11 +10,13 @@
 // ============================================
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertCircle, ArrowRight, Cable, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Button, ErrorMessage, LoadingSpinner } from '@components/ui';
 import { FormBlock, FormRow, FormSection } from '@components/desktop/FormSection.jsx';
 import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
 import Switch from '@components/desktop/Switch.jsx';
+import { ToolbarButton } from '@components/layout/ToolbarButton.jsx';
 import { resolveErrorMessage } from '@utils/errors.js';
 import useConfirm from '@hooks/useConfirm.js';
 import {
@@ -42,9 +44,15 @@ import {
   validateSubscriptionProxyForm
 } from './subscriptionProxyViewModel.js';
 import { subscriptionProxyConfigInput } from './subscriptionProxyOperations.js';
+import { describeClientAccessHero, shortenHomePath } from './codexAccessFormat.js';
 import CodexAccessInfoSection from './CodexAccessInfoSection.jsx';
 import CodexPrivacySection from './CodexPrivacySection.jsx';
 import { useCodexClientAccess } from './CodexClientAccess.jsx';
+import CodexHistorySection, {
+  CodexHistoryLicenseFooter,
+  UnfinishedBatchesCallout,
+  useCodexHistoryState
+} from './CodexHistorySection.jsx';
 
 const TONE_CLASSES = {
   neutral: 'tone-slate',
@@ -89,10 +97,15 @@ const StatusFact = ({ label, value, mono = false }) => (
   </div>
 );
 
-const CodexSubscriptionProxyCard = () => {
+const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, historyInvoke }) => {
   const clientAccess = useCodexClientAccess();
   const accessStatus = clientAccess?.status;
   const openAccess = clientAccess?.open;
+  const historyState = useCodexHistoryState({
+    ...(historyInvoke ? { invoke: historyInvoke } : {}),
+    enabled: Boolean(historyInvoke) || isWailsEnvironment()
+  });
+
   const [config, setConfig] = useState(null);
   const [status, setStatus] = useState(null);
   const { confirm, confirmDialog } = useConfirm();
@@ -154,20 +167,40 @@ const CodexSubscriptionProxyCard = () => {
     load();
   }, [load]);
 
-  // 从托盘和请求页执行的联动也会更新启用状态。保留尚未保存的表单编辑。
+  const handleRefreshAll = useCallback(async () => {
+    await Promise.all([
+      load(),
+      clientAccess?.refresh?.(),
+      historyState.refresh()
+    ]);
+  }, [clientAccess, historyState, load]);
+
+  // 从托盘、请求页或统一 Sheet 执行的联动也会更新启用状态与会话归属。保留尚未保存的表单编辑。
   const accessRevision = accessStatus?.listener?.revision;
+  const accessProvider = accessStatus?.currentProvider;
+  const accessLastSwitch = accessStatus?.lastSwitch;
+  const refreshHistory = historyState.refresh;
+  const prevSyncMarkerRef = useRef('');
+  useEffect(() => {
+    const marker = `${accessProvider || ''}|${accessLastSwitch || ''}|${accessStatus?.canUndoRestore ? '1' : '0'}`;
+    if (prevSyncMarkerRef.current && prevSyncMarkerRef.current !== marker) {
+      void refreshHistory();
+    }
+    prevSyncMarkerRef.current = marker;
+  }, [accessLastSwitch, accessProvider, accessStatus?.canUndoRestore, refreshHistory]);
+
   useEffect(() => {
     if (!config || !(accessRevision > config.revision) || busy) return undefined;
-    let active = true;
-    getCodexSubscriptionProxyConfig().then(next => {
-      if (!active) return;
+    let activeEffect = true;
+    getCodexSubscriptionProxyConfig().then((next) => {
+      if (!activeEffect) return;
       setConfig(next);
-      setForm(previous => sameForm(previous, config) ? formFromConfig(next) : previous);
+      setForm((previous) => (sameForm(previous, config) ? formFromConfig(next) : previous));
       void refreshRuntime();
-    }).catch(err => {
-      if (active) setLoadError(resolveErrorMessage(err, 'Codex 客户端接入配置刷新失败'));
+    }).catch((err) => {
+      if (activeEffect) setLoadError(resolveErrorMessage(err, 'Codex 客户端接入配置刷新失败'));
     });
-    return () => { active = false; };
+    return () => { activeEffect = false; };
   }, [accessRevision, busy, config, refreshRuntime]);
 
   // 运行态摘要事件：只在本卡片没有自己的操作在飞时套用，
@@ -179,19 +212,12 @@ const CodexSubscriptionProxyCard = () => {
 
   useEffect(() => {
     if (!isWailsEnvironment()) return undefined;
-    let unsubscribe = null;
-    let cancelled = false;
-
-    if (!cancelled) {
-      unsubscribe = subscribeToEvent('codex-subscription-proxy:status', (payload) => {
-        if (busyRef.current) return;
-        setStatus(normalizeCodexSubscriptionProxyStatus(payload || {}));
-        setStatusError('');
-      });
-    }
-
+    const unsubscribe = subscribeToEvent('codex-subscription-proxy:status', (payload) => {
+      if (busyRef.current) return;
+      setStatus(normalizeCodexSubscriptionProxyStatus(payload || {}));
+      setStatusError('');
+    });
     return () => {
-      cancelled = true;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
@@ -255,9 +281,16 @@ const CodexSubscriptionProxyCard = () => {
         setNotice({ type: 'error', text: validationError });
         return;
       }
-      openAccess({ operation: 'enable', revision: config.revision, settings: subscriptionProxyConfigInput({
-        ...config, ...form, listenPort: Number(form.listenPort), enabled: true
-      }) });
+      openAccess({
+        operation: 'enable',
+        revision: config.revision,
+        settings: subscriptionProxyConfigInput({
+          ...config,
+          ...form,
+          listenPort: Number(form.listenPort),
+          enabled: true
+        })
+      });
       return;
     }
     // 启停只切换启用意图，不代提交表单；有未保存改动时先保存，避免编辑被静默丢弃。
@@ -315,23 +348,40 @@ const CodexSubscriptionProxyCard = () => {
     }
   }, []);
 
+  const toolbarPortal = headerTarget && active && createPortal(
+    <ToolbarButton
+      icon={RefreshCw}
+      title="刷新接入与同步状态"
+      disabled={busy || historyState.loading}
+      loading={loading || historyState.loading}
+      onClick={handleRefreshAll}
+    />,
+    headerTarget
+  );
+
   if (loadError) {
     return (
-      <div className="mt-5">
-        <ErrorMessage
-          title="Codex 客户端接入配置读取失败"
-          message={loadError}
-          onRetry={load}
-        />
-      </div>
+      <>
+        {toolbarPortal}
+        <div className="mt-5">
+          <ErrorMessage
+            title="Codex 客户端接入配置读取失败"
+            message={loadError}
+            onRetry={load}
+          />
+        </div>
+      </>
     );
   }
 
   if (loading) {
     return (
-      <div className="mt-10">
-        <LoadingSpinner text="加载 Codex 客户端接入..." />
-      </div>
+      <>
+        {toolbarPortal}
+        <div className="mt-10">
+          <LoadingSpinner text="加载 Codex 客户端接入..." />
+        </div>
+      </>
     );
   }
 
@@ -342,8 +392,35 @@ const CodexSubscriptionProxyCard = () => {
   const statusRunning = status?.state === 'running';
   const configSnippet = accessInfo ? buildCodexConfigSnippet(accessInfo.url) : '';
 
+  // Hero 拓扑状态推导（同时结合客户端 provider 与独立入口实际运行模式）
+  const hero = describeClientAccessHero({ accessStatus, status, config });
+  const configDisplayPath = shortenHomePath(
+    accessStatus?.configPaths?.[0]
+    || historyState.report?.discovery?.configPaths?.[0]
+    || (accessStatus?.profile ? `~/.codex/${accessStatus.profile}.config.toml` : '~/.codex/config.toml')
+  );
+  const heroIconStyle = hero.tone === 'emerald'
+    ? 'border-success-line bg-success-soft text-success'
+    : hero.tone === 'indigo'
+      ? 'border-accent-line bg-accent-soft text-accent-fg'
+      : 'border-line bg-surface-sub text-fg-muted';
+
   return (
     <div>
+      {toolbarPortal}
+
+      {/* 条件置顶：仅有未完成同步批次时出现，不清空下方任何状态 */}
+      <UnfinishedBatchesCallout
+        unfinished={historyState.report?.unfinished || []}
+        busy={historyState.loading}
+        onInspect={(batch) => historyState.setSheetIntent({
+          mode: 'inspect',
+          batchId: batch.id,
+          fromProvider: batch.fromProvider,
+          targetProvider: batch.targetProvider
+        })}
+      />
+
       {statusError && (
         <div role="alert" className="mt-5 flex items-start gap-2 rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
@@ -375,32 +452,69 @@ const CodexSubscriptionProxyCard = () => {
         </div>
       )}
 
-      <FormSection title="客户端接入">
-        <FormRow label={accessStatus?.managed ? '已接入' : '配置本机 Codex'}
-          description={accessStatus?.currentProvider ? `当前 provider · ${accessStatus.currentProvider}` : '选择主端口或订阅入口'}>
-          <Button variant="secondary" size="sm" disabled={busy || !openAccess} onClick={() => openAccess()}>
-            {accessStatus?.pending ? '查看待办' : accessStatus?.managed ? '管理接入…' : '首次接入…'}
-          </Button>
+      {/* 1. 本机 Codex 接入总览（可视化当前链路 + 主切换入口 + 联动开关） */}
+      <FormSection title="本机 Codex 接入" description="统一管理客户端配置、入口联动与路由方向">
+        <div className="flex items-center gap-3.5 px-3.5 py-3.5">
+          <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border ${heroIconStyle}`}>
+            <Cable size={18} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[14px] font-semibold text-fg">{hero.title}</span>
+              {hero.currentProvider && (
+                <span className={`tone-${hero.tone} rounded border px-1.5 font-mono text-[11px] leading-[18px]`}>
+                  {hero.currentProvider}
+                </span>
+              )}
+              {accessStatus?.pending && (
+                <span className="tone-amber rounded border px-1.5 text-[11px] leading-[18px]">有待办切换</span>
+              )}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-body">
+              <span className="inline-flex items-center rounded border border-line bg-pane px-1.5 py-0.5 font-mono text-[11.5px] text-fg">
+                {configDisplayPath}
+              </span>
+              <ArrowRight size={12} className="shrink-0 text-fg-subtle" />
+              <span className="inline-flex items-center gap-1.5 rounded border border-line bg-pane px-1.5 py-0.5 text-[11.5px] text-fg">
+                <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${hero.targetEndpointActive ? 'bg-success-solid' : 'bg-fg-subtle'}`} />
+                <span className="font-mono">{hero.targetEndpointText}</span>
+              </span>
+            </div>
+          </div>
+          <div className="shrink-0">
+            <Button variant="primary" size="sm" disabled={busy || !openAccess} onClick={() => openAccess()}>
+              {accessStatus?.pending ? '处理待办…' : accessStatus?.managed ? '切换接入…' : '首次接入…'}
+            </Button>
+          </div>
+        </div>
+
+        <FormRow
+          label="启停独立入口时联动切换 Codex 客户端"
+          description="开启后，从本页、请求页或托盘启停独立入口时，自动切换配置并对齐本地会话历史。"
+        >
+          <Switch
+            checked={accessStatus?.linked !== false}
+            label="启停独立入口时联动切换 Codex 客户端"
+            disabled={!accessStatus || busy || clientAccess.savingPreference}
+            onChange={() => clientAccess.setLinked(!accessStatus.linked)}
+          />
         </FormRow>
-        <FormRow label="启停入口时同步切换 Codex 客户端"
-          description="联动可以切换客户端 provider，并对齐选定库中的会话。">
-          <Switch checked={accessStatus?.linked !== false} label="启停入口时同步切换 Codex 客户端"
-            disabled={!accessStatus || busy || clientAccess.savingPreference} onChange={() => clientAccess.setLinked(!accessStatus.linked)} />
-        </FormRow>
-        {clientAccess?.error && <FormRow label={<span role="alert" className="text-danger">{clientAccess.error}</span>}>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={clientAccess.refresh}>重试</Button>
-        </FormRow>}
+
+        {clientAccess?.error && (
+          <FormRow label={<span role="alert" className="text-danger">{clientAccess.error}</span>}>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={clientAccess.refresh}>重试</Button>
+          </FormRow>
+        )}
       </FormSection>
 
+      {/* 2. 会话历史与快照（融合手动同步、会话库折叠勾选与统一快照还原） */}
+      <CodexHistorySection historyState={historyState} active={active} />
+
+      {/* 3. Codex 独立入口配置 */}
       <FormSection
-        title="Codex 入口"
-        description="配置客户端接入、运行状态与凭据；日常模式切换也可在请求追踪页完成"
-        actions={(
-          <>
-            <StateBadge config={config} status={status} />
-            <Button variant="secondary" size="sm" icon={RefreshCw} onClick={load} disabled={busy}>刷新</Button>
-          </>
-        )}
+        title="Codex 独立入口"
+        description="配置独立端口运行态与监听参数；日常模式切换也可在请求追踪页完成"
+        actions={<StateBadge config={config} status={status} />}
       >
         <FormBlock>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
@@ -414,7 +528,9 @@ const CodexSubscriptionProxyCard = () => {
         <FormRow
           label="启用独立入口"
           description={config?.initialized
-            ? '启停前核对入口和 Codex 客户端的实际状态。'
+            ? (accessStatus?.linked !== false
+                ? '联动已开启：拨动开关将打开预览，同步切换本机 Codex 配置与会话。'
+                : '联动已关闭：仅启停 Sinuo 独立入口，不修改本机 Codex 配置与会话。')
             : '首次启用时会初始化入口并生成一次性接入密钥。'}
         >
           <Switch
@@ -424,7 +540,7 @@ const CodexSubscriptionProxyCard = () => {
             onChange={handleToggleEnabled}
           />
         </FormRow>
-        <FormRow label="模式" description={`仅控制精确匹配的 Responses 请求。 ${modeHint}`}>
+        <FormRow label="入口模式" description={`仅控制精确匹配的 Responses 请求。${modeHint}`}>
           <SegmentedControl
             options={SUBSCRIPTION_PROXY_MODE_OPTIONS}
             value={form.mode}
@@ -433,7 +549,7 @@ const CodexSubscriptionProxyCard = () => {
             ariaLabel="Codex 客户端接入模式"
           />
         </FormRow>
-        <FormRow label="监听地址" description="只允许回环地址；端口冲突会明确报错，不自动换端口。">
+        <FormRow label="监听地址" description="仅允许回环地址；运行中需先停用再修改，不会暗中重启。">
           <input
             type="text"
             aria-label="监听主机"
@@ -465,10 +581,11 @@ const CodexSubscriptionProxyCard = () => {
         </Button>
         <span className="text-[11.5px] text-fg-muted">
           {formDirty ? '有未保存的模式或监听地址改动。' : ''}
-          保存成功不代表已经监听，实际运行态以本页顶部为准。
+          保存成功不代表已经监听，实际运行态以本页为准。
         </span>
       </div>
 
+      {/* 4. 接入凭据与隐私 */}
       <CodexAccessInfoSection
         accessInfo={accessInfo}
         config={config}
@@ -492,6 +609,8 @@ const CodexSubscriptionProxyCard = () => {
           当前底层 WS 连接数为 {status.activeWebSockets}（包含上下游两侧）。已有对话继续沿用连接建立时的模式；Codex 可能跨轮复用 WS，切换后通常需新建对话才会按新模式连接。
         </p>
       )}
+
+      <CodexHistoryLicenseFooter notice={historyState.report?.notice || ''} />
       {confirmDialog}
     </div>
   );

@@ -16,21 +16,27 @@ const chrome = process.env.CHROME_BIN || [
   '/usr/bin/chromium', '/usr/bin/google-chrome'
 ].find(existsSync);
 
-test('共用客户端预览处理范围、凭据、结果、延后和恢复', { skip: !chrome && '需通过 CHROME_BIN 指定 Chrome' }, async t => {
+test('共用客户端接入 Sheet 与全局 Toast 处理范围、凭据、结果、延后、恢复与还原', { skip: !chrome && '需通过 CHROME_BIN 指定 Chrome' }, async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'codex-access-ui-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
-    import { CodexClientAccessProvider, CodexClientAccessNotice, useCodexClientAccess } from ${JSON.stringify(component)};
+    import { ToastProvider } from '@contexts/ToastContext.jsx';
+    import ToastHost from '@components/notifications/ToastHost.jsx';
+    import useGlobalToasts from '@hooks/useGlobalToasts.js';
+    import { CodexClientAccessProvider, useCodexClientAccess } from ${JSON.stringify(component)};
     const calls = [];
     let linked = true;
+    let managed = true;
+    let listenerMode = 'subscription';
     let waiting = null;
     let lastResult = null;
     let generationRequestID = '';
     let suspect = false;
     let scenario = 'scope';
     let finishExecution;
+    let firstDeferAccessURL = 'http://127.0.0.1:28088/first-defer-secret/v1';
     const store = {path:'/tmp/state_5.sqlite',identity:'A',target:'openai',source:'候选库',candidate:true,
       total:2,active:1,archived:1,pending:2,expected:1,excluded:1,providers:{openai:2},
       activeByProvider:{openai:1},archivedByProvider:{openai:1}};
@@ -43,12 +49,17 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
     const diff = [{file:'/tmp/config.toml',key:'model_provider',before:'"openai"',after:'"sinuoo"'},
       {file:'/tmp/config.toml',key:'features.api_key_model_discovery',before:'false',after:'true'},
       {file:'/tmp/config.toml',key:'experimental_bearer_token',after:'<入口令牌>'}];
-    const status = () => ({state:'status',linked,managed:true,currentProvider:'openai',listener,pending:waiting,lastResult,generationRequestID,
+    const status = () => ({state:'status',linked,managed,currentProvider:'openai',listener:{...listener,mode:listenerMode},pending:waiting,lastResult,generationRequestID,
       notice:suspect?'订阅直通连续返回 403':'',suggestMain:suspect,requestID:suspect?'request-403':''});
     async function invoke(input) {
       calls.push(input);
       switch(input.action) {
-        case 'status': return status();
+        case 'status':
+          if (input.profile === 'review-missing') {
+            return {...status(), currentProvider: '', managed: false, issues: ['未找到 profile "review-missing" 对应的配置']};
+          }
+          return status();
+        case 'progress': return {phase:'scanning',done:1,total:2};
         case 'preview':
           if(!linked) return {...status(),state:'preview',token:'only-listener',target:'sinuoo'};
           if(input.token === 'pending-batch') return {...status(),state:'preview',token:'review-token',target:'openai',history};
@@ -72,21 +83,33 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
             finishExecution = undefined;
           }
           return status();
-        case 'defer':
+        case 'defer': {
           waiting = {state:'waiting',id:'pending-batch',operation:'enable',target:'openai',originalEnabled:false};
-          return {...status(),state:'pending'};
+          const once = firstDeferAccessURL;
+          firstDeferAccessURL = '';
+          return {...status(),state:'pending',...(once ? {accessURL:once} : {})};
+        }
         case 'continue': waiting={...waiting,state:'review'}; return {...status(),state:'review'};
         case 'reverse': waiting=null; return status();
         case 'preference': linked=input.linked; waiting=null; return status();
+        case 'previewRestore':
+          return {...status(),state:'restorePreview',batchId:input.token,currentProvider:'sinuoo',target:'openai',
+            restoreConfigPaths:['/tmp/config.toml'],message:'检测到切换后有新对话',
+            history:{state:'recovery',restoreCase:'B',files:1,unique:2,newThreads:1,restoreScope:['thread-1 · /tmp/a.jsonl'],conflicts:[]}};
+        case 'restoreCompleted':
+          return {...status(),state:'rolledBack',batchId:input.token,lastSwitch:input.token,canUndoRestore:true,message:'已还原上次切换'};
+        case 'undoRestore':
+          return {...status(),state:'status',lastSwitch:input.token,canUndoRestore:false};
         default: throw Error(input.action);
       }
     }
     function Actions() {
       const client = useCodexClientAccess();
       return React.createElement(React.Fragment, null,
-        React.createElement(CodexClientAccessNotice),
+        React.createElement('button',{onClick:()=>client.open({})},'打开切换选项'),
         React.createElement('button',{onClick:()=>client.open({operation:'enable'})},'从请求页启用'),
         React.createElement('button',{onClick:()=>client.open({operation:'disable'})},'反拨停用'),
+        React.createElement('button',{onClick:()=>client.open({restoreSwitch:'snap-1'})},'打开还原预览'),
         React.createElement('button',{onClick:()=>client.setLinked(false)},'关闭联动'),
         React.createElement('button',{onClick:()=>{
           waiting=null;
@@ -95,10 +118,23 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
             history:{...history,excludedIds:1,state:'partial',stores:[{...store,updated:1,pending:1}]}};
           client.refresh();
         }},'模拟检测到退出并完成'),
+        React.createElement('button',{onClick:()=>{
+          waiting=null;
+          lastResult={state:'partial',batchId:'bg-batch-2',operation:'enable',target:'openai',listener,
+            history:{...history,excludedIds:1,state:'partial',stores:[{...store,updated:1,pending:1}]}};
+          client.refresh();
+        }},'模拟后台关闭时完成'),
         React.createElement('button',{onClick:client.refresh},'刷新全局状态'));
     }
-    createRoot(document.getElementById('root')).render(
-      React.createElement(CodexClientAccessProvider,{invoke,enabled:true,trayIntent:{operation:'disable'}},React.createElement(Actions)));
+    const initialTrayIntent = { operation: 'disable' };
+    function Harness() {
+      const { toasts, pendingCount, showToast, dismissToast } = useGlobalToasts();
+      return React.createElement(ToastProvider, { showToast },
+        React.createElement(CodexClientAccessProvider, { invoke, enabled: true, trayIntent: initialTrayIntent },
+          React.createElement(Actions)),
+        React.createElement(ToastHost, { toasts, pendingCount, onDismiss: dismissToast }));
+    }
+    createRoot(document.getElementById('root')).render(React.createElement(Harness));
     const button = label => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label);
     const wait = async fn => {for(let i=0;i<240;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw Error(document.body.innerText)};
     const has = text => document.body.innerText.includes(text);
@@ -132,9 +168,32 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       check(has('thread-archive')&&has('日志未找到')&&has('实际更新 1 行'),'缺少同步结果明细');
       await when('关闭');
 
+      // 未接管客户端（managed=false）但独立入口运行在账号池模式时，弹窗不得把独立入口卡片标成「当前」。
+      managed=false;listenerMode='pool';
+      await when('打开切换选项');await wait(()=>has('作用域 Profile') && has('独立入口 · 账号池'));
+      const unmanagedSubCard = [...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.includes('独立入口 · 账号池'));
+      const unmanagedMainCard = [...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.includes('主端口 · 账号池'));
+      const hasCurrentBadge = card => [...card.querySelectorAll('span')].some(s=>s.textContent.trim()==='当前');
+      check(unmanagedSubCard && !hasCurrentBadge(unmanagedSubCard) && unmanagedSubCard.textContent.includes('预览切换'),'未接管客户端时独立入口卡片不得标为当前');
+      check(unmanagedMainCard && !hasCurrentBadge(unmanagedMainCard),'未接管客户端时主端口卡片不得标为当前');
+      await when('关闭');
+      managed=true;listenerMode='subscription';
+
+      await when('打开切换选项');await wait(()=>has('作用域 Profile'));
+      const profileInput = document.querySelector('#client-access-profile');
+      setField(profileInput,'review-missing');await when('核对 profile');
+      await wait(()=>has('未找到 profile "review-missing" 对应的配置') && has('配置异常'));
+      const mainCard = [...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.includes('主端口 · 账号池'));
+      const subCard = [...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.includes('独立入口 · 订阅直通'));
+      check(mainCard?.disabled && subCard?.disabled,'profile 异常时应禁用切换卡片');
+      setField(profileInput,'');await when('核对 profile');
+      await wait(()=>!has('未找到 profile "review-missing" 对应的配置') && !mainCard.disabled);
+      await when('关闭');
+
       scenario='defer';await when('从请求页启用');await wait(()=>has('正在使用会话库'));
       check(!button('确认执行'),'运行中不能立即执行');
       await when('先启停入口，退出后切换');await wait(()=>has('原入口状态'));
+      check(has('一次性接入地址（仅展示这一次）') && has('http://127.0.0.1:28088/first-defer-secret/v1') && Boolean(button('复制地址')),'延后待办页须展示一次性接入地址');
       check(same(lastCall('defer'),{action:'defer',token:'waiting-token'}),'延后需用预览标识');
       await when('关闭');await when('查看待办');
       await wait(()=>button('重新检查并继续'));
@@ -150,13 +209,28 @@ test('共用客户端预览处理范围、凭据、结果、延后和恢复', { 
       await when('从请求页启用');await when('先启停入口，退出后切换');await wait(()=>has('原入口状态'));
       await when('模拟检测到退出并完成');await wait(()=>document.querySelector('[role=dialog]').innerText.includes('实际更新 1 行'));
       await when('核对生成请求');await wait(()=>has('completed-response'));
-      await when('关闭');await when('查看联动结果');
-      await wait(()=>has('thread-archive'));await when('关闭');await when('关闭结果提示');
+      await when('关闭');
+
+      await when('模拟后台关闭时完成');await when('查看详情');
+      await wait(()=>has('thread-archive'));await when('关闭');
+
+      await when('打开还原预览');await wait(()=>has('预览还原上次切换') && has('情况 B'));
+      check(button('确认还原').disabled,'还原前须确认退出');
+      checkboxes()[0].click();await when('确认还原');await wait(()=>has('已撤回') && button('撤回上一次还原'));
+      check(same(lastCall('restoreCompleted'),{action:'restoreCompleted',token:'snap-1'}),'还原提交快照标识');
+      const undoBeforeConfirm = calls.filter(c=>c.action==='undoRestore').length;
+      await when('撤回上一次还原');
+      await wait(()=>has('确认撤回上次还原？') && button('确认撤回还原'));
+      check(calls.filter(c=>c.action==='undoRestore').length===undoBeforeConfirm,'撤回上次还原须经二次确认后才能写盘');
+      await when('确认撤回还原');
+      await wait(()=>has('已撤回上次还原，配置与会话已恢复至还原前状态') && !has('作用域 Profile'));
+      check(same(lastCall('undoRestore'),{action:'undoRestore',token:'snap-1'}),'撤回上次还原提交快照标识');
+      await when('关闭');
 
       await when('关闭联动');await wait(()=>lastCall('preference'));
       const beforeNotice = calls.filter(c=>c.action==='execute').length;
-      suspect=true;await when('刷新全局状态');await when('预览停用独立入口');
-      await wait(()=>button('确认执行'));check(!checkboxes().length && !has('SQLite 库行'),'关闭联动后启停只影响监听');
+      suspect=true;await when('刷新全局状态');await when('预览停用独立入口…');
+      await wait(()=>button('确认执行'));check(!checkboxes().length && !has('SQLite 索引'),'关闭联动后启停只影响监听');
       await when('取消');check(calls.filter(c=>c.action==='execute').length===beforeNotice,'预览和取消期间不得提交');
       check(same(lastCall('cancel'),{action:'cancel',token:'only-listener'}),'取消释放预览标识');
 

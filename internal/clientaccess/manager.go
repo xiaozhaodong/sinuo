@@ -88,9 +88,21 @@ type Pending struct {
 	OriginalEnabled bool   `json:"originalEnabled"`
 	Message         string `json:"message,omitempty"`
 }
+type SwitchSummary struct {
+	ID           string    `json:"id"`
+	Operation    string    `json:"operation,omitempty"`
+	FromProvider string    `json:"fromProvider,omitempty"`
+	Target       string    `json:"target,omitempty"`
+	Threads      int       `json:"threads,omitempty"`
+	BackupBytes  int64     `json:"backupBytes,omitempty"`
+	CompletedAt  time.Time `json:"completedAt,omitzero"`
+}
 type Result struct {
 	ConfigTOML          map[string]string           `json:"configTOML,omitempty"`
+	ConfigPaths         []string                    `json:"configPaths,omitempty"`
 	LastSwitch          string                      `json:"lastSwitch,omitempty"`
+	LastSwitchSummary   *SwitchSummary              `json:"lastSwitchSummary,omitempty"`
+	RestoreConfigPaths  []string                    `json:"restoreConfigPaths,omitempty"`
 	CanUndoRestore      bool                        `json:"canUndoRestore,omitempty"`
 	Progress            *codexhistory.StageProgress `json:"progress,omitempty"`
 	Since               time.Time                   `json:"-"`
@@ -131,6 +143,10 @@ type intent struct {
 }
 type transaction struct {
 	Pending
+	FromProvider      string    `json:",omitempty"`
+	CompletedAt       time.Time `json:",omitzero"`
+	Threads           int       `json:",omitempty"`
+	BackupBytes       int64     `json:",omitempty"`
 	Intent            intent
 	Original          Listener
 	ExpectedRevision  int64
@@ -146,6 +162,22 @@ type transaction struct {
 	Verified          bool
 	Next              *ConfigBaseline
 }
+
+func (t *transaction) summary() *SwitchSummary {
+	if t == nil {
+		return nil
+	}
+	return &SwitchSummary{
+		ID:           t.ID,
+		Operation:    t.Operation,
+		FromProvider: t.FromProvider,
+		Target:       t.Target,
+		Threads:      t.Threads,
+		BackupBytes:  t.BackupBytes,
+		CompletedAt:  t.CompletedAt,
+	}
+}
+
 type state struct {
 	RetireSnapshot                              string       `json:",omitempty"`
 	LastSwitch                                  *transaction `json:",omitempty"`
@@ -231,6 +263,7 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 	r := Result{State: "status", Linked: s.linked(), Listener: l, LastResult: m.last}
 	if s.LastSwitch != nil {
 		r.LastSwitch = s.LastSwitch.ID
+		r.LastSwitchSummary = s.LastSwitch.summary()
 		r.CanUndoRestore = s.RestoreStarted
 	}
 	if s.Finalize != "" {
@@ -272,6 +305,7 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 		return r, nil
 	}
 	r.CurrentProvider, r.Profile = d.Target, d.Profile
+	r.ConfigPaths = d.ConfigPaths
 	if baselineKey(d.Home, d.Profile) == s.SinceKey {
 		r.Since = s.Since
 	}
@@ -355,11 +389,14 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 		m.lastToken = ""
 		return m.status(ctx, &s, in.Profile)
 	case "previewRestore", "restoreCompleted", "undoRestore":
+		m.resetProgress()
+		defer m.resetProgress()
 		return m.restoreSwitch(ctx, &s, in)
 	case "preview":
+		m.resetProgress()
 		run, cancel := context.WithCancel(ctx)
 		m.executing.Store(&activeCall{in.Token, cancel})
-		defer func() { cancel(); m.executing.Store(nil) }()
+		defer func() { cancel(); m.executing.Store(nil); m.resetProgress() }()
 		return m.previewAction(run, &s, in)
 	case "cancel":
 		if m.draft != nil && m.draft.report.Token == in.Token {
@@ -380,9 +417,10 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 		if len(p.report.Issues) > 0 || p.report.State != "preview" {
 			return Result{}, errors.New("请先解决预览中的问题")
 		}
+		m.resetProgress()
 		run, cancel := context.WithCancel(ctx)
 		m.executing.Store(&activeCall{in.Token, cancel})
-		defer func() { cancel(); m.executing.Store(nil) }()
+		defer func() { cancel(); m.executing.Store(nil); m.resetProgress() }()
 		r, err := m.confirm(run, &s, p, in.Action == "defer")
 		if err == nil {
 			m.lastToken = in.Token
@@ -395,6 +433,8 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 		}
 		return r, err
 	case "continue", "reverse", "restore", "keep":
+		m.resetProgress()
+		defer m.resetProgress()
 		return m.pendingAction(ctx, &s, in)
 	}
 	return Result{}, fmt.Errorf("未知的客户端接入操作 %q", in.Action)
@@ -449,7 +489,7 @@ func (m *Manager) previewAction(ctx context.Context, s *state, in Input) (Result
 		p.intent.Desired = *in.Settings
 	}
 	b := s.Baselines[baselineKey(d.Home, d.Profile)]
-	p.report = Result{State: "preview", Token: uuid.NewString(), Linked: s.linked(), Managed: b != nil && b.Attached, Profile: d.Profile, CurrentProvider: d.Target, Listener: l}
+	p.report = Result{State: "preview", Token: uuid.NewString(), Linked: s.linked(), Managed: b != nil && b.Attached, Profile: d.Profile, CurrentProvider: d.Target, ConfigPaths: d.ConfigPaths, Listener: l}
 	switch in.Operation {
 	case "enable", "attach-subscription":
 		p.report.Target = "openai"
@@ -620,7 +660,9 @@ func (m *Manager) watch(id string) {
 				m.mu.Unlock()
 				continue
 			}
+			m.resetProgress()
 			result, err := m.continuePending(m.ctx, &s, s.Active)
+			m.resetProgress()
 			if err == nil {
 				result.AccessURL = ""
 				result.BatchID = id

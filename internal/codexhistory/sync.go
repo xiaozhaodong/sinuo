@@ -97,6 +97,8 @@ func (m *Manager) executePlan(ctx context.Context, old *plan, scope Discovery, e
 	if err != nil {
 		return Report{}, err
 	}
+	b.step.Threads = r.Unique
+	b.step.BackupBytes = r.BackupBytes
 	r.BatchID = b.step.ID
 	r.BackupDir = b.dir
 	err = m.applySnapshot(ctx, b, &r)

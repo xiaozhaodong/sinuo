@@ -46,3 +46,36 @@ func TestCodexHistoryDarwinLaunchDataForTestProcess(t *testing.T) {
 		t.Fatalf("cannot parse synthetic test process launch data: %v", err)
 	}
 }
+
+func TestCodexHistoryDarwinParseLongProcessPaths(t *testing.T) {
+	const (
+		cliPath       = "/Users/demo/.local/share/fnm/node-versions/v24.22.1/installation/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex"
+		chatGPTCLI    = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+		aperitifPath  = "/Users/demo/Apps/Codex.app/Contents/Frameworks/Codex Framework.framework/Versions/A/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)"
+		otherUserPath = "/opt/homebrew/bin/codex"
+		nonCodexPath  = "/usr/bin/env"
+	)
+	raw := []byte(
+		"  501 1001 " + cliPath + "\n" +
+			"  501 1002 " + chatGPTCLI + "\n" +
+			"  501 1003 " + aperitifPath + "\n" +
+			"  501 1004 " + otherUserPath + "\n" +
+			"  502 1005 " + otherUserPath + "\n" +
+			"  501 1006 " + nonCodexPath + "\n",
+	)
+	got := parseDarwinCodexProcesses(raw, 501, 1004, func(pid int) processLaunch {
+		return processLaunch{known: true, profile: "p"}
+	})
+	if len(got) != 3 {
+		t.Fatalf("expected 3 codex processes, got %+v", got)
+	}
+	for pid, wantPath := range map[int]string{1001: cliPath, 1002: chatGPTCLI, 1003: aperitifPath} {
+		p, ok := got[pid]
+		if !ok || p.executable != wantPath || !p.launch.known {
+			t.Fatalf("pid %d mismatch: %+v", pid, p)
+		}
+	}
+	if got[1001].client() != "Codex CLI" || got[1002].client() != "Codex App" || got[1003].client() != "Codex App" {
+		t.Fatalf("unexpected client classification: %+v", got)
+	}
+}

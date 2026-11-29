@@ -16,9 +16,9 @@ import ClaudeSchedulePage from './schedule/ClaudeSchedulePage.jsx';
 
 const TABS = [
   { id: 'endpoints', label: '端点' },
+  { id: 'client-access', label: '客户端接入' },
   { id: 'routing', label: '模型路由' },
   { id: 'models', label: '模型目录' },
-  { id: 'client-access', label: '客户端接入' },
   // 诊断用，不常用，放最后；入口主要是端点页的「最近调度异常」提示条
   { id: 'schedule', label: '调度快照' }
 ];

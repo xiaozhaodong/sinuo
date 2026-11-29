@@ -21,6 +21,7 @@ import {
 import { formatAltShortcut, formatShortcut, isMacPlatform } from '@utils/platform.js';
 import useClaudeCodeEntry from '@components/claude-code-entry/useClaudeCodeEntry.js';
 import useCodexSubscriptionProxy from '@components/codex-access/useCodexSubscriptionProxy.js';
+import { useCodexClientAccess } from '@components/codex-access/CodexClientAccess.jsx';
 import BrandMark from './BrandMark.jsx';
 import ThemeMenu from './ThemeMenu.jsx';
 import { NAV_SECTIONS, SETTINGS_NAV_ITEM } from './navigation.js';
@@ -38,7 +39,7 @@ const NAV_ICONS = {
   settings: Settings
 };
 
-const NavItem = ({ item, active, onSelect, className = '' }) => {
+const NavItem = ({ item, active, onSelect, badge = null, className = '' }) => {
   const Icon = NAV_ICONS[item.name];
   return (
     <button
@@ -54,6 +55,7 @@ const NavItem = ({ item, active, onSelect, className = '' }) => {
     >
       <Icon size={16} strokeWidth={1.75} className="sidebar-icon shrink-0" />
       <span className="truncate">{item.label}</span>
+      {badge}
     </button>
   );
 };
@@ -113,6 +115,8 @@ const Sidebar = ({
   onOpenShortcuts
 }) => {
   const mac = isMacPlatform();
+  const clientAccess = useCodexClientAccess();
+  const hasCodexPending = Boolean(clientAccess?.status?.pending);
 
   if (collapsed) return null;
 
@@ -156,7 +160,20 @@ const Sidebar = ({
           <div key={section.label}>
             <div className="px-2 pb-1 pt-3 text-[11px] font-semibold text-fg-subtle">{section.label}</div>
             {section.items.map((item) => (
-              <NavItem key={item.name} item={item} active={activeTab === item.name} onSelect={onTabChange} />
+              <NavItem
+                key={item.name}
+                item={item}
+                active={activeTab === item.name}
+                onSelect={onTabChange}
+                badge={item.name === 'account-pool' && hasCodexPending ? (
+                  <span
+                    title="有待完成的 Codex 客户端切换"
+                    className="tone-amber ml-auto inline-flex h-4 shrink-0 items-center rounded border px-1 text-[10.5px] font-medium leading-none"
+                  >
+                    待办
+                  </span>
+                ) : null}
+              />
             ))}
           </div>
         ))}

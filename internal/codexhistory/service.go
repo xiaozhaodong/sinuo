@@ -2,6 +2,7 @@
 package codexhistory
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -74,6 +75,7 @@ type Report struct {
 	State              string           `json:"state"`
 	Discovery          Discovery        `json:"discovery"`
 	Stores             []StoreReport    `json:"stores"`
+	CandidateStores    []StoreReport    `json:"candidateStores,omitempty"`
 	Unique             int              `json:"unique"`
 	Logs               LogSummary       `json:"logs"`
 	Excluded           []ExcludedRow    `json:"excluded,omitempty"`
@@ -169,12 +171,14 @@ func (m *Manager) start(ctx context.Context, id string) (context.Context, func()
 	if !m.mu.TryLock() {
 		return nil, nil, errors.New("另一项会话操作正在进行")
 	}
+	m.ResetProgress()
 	ctx, cancel := context.WithCancel(ctx)
 	m.cancelMu.Lock()
 	m.running, m.cancel = id, cancel
 	m.cancelMu.Unlock()
 	return ctx, func() {
 		cancel()
+		m.ResetProgress()
 		m.cancelMu.Lock()
 		m.running, m.cancel = "", nil
 		m.cancelMu.Unlock()
@@ -246,9 +250,21 @@ func (m *Manager) Status(ctx context.Context, profile string) (Report, error) {
 	}); err != nil {
 		return Report{}, err
 	}
+	slices.SortFunc(r.Completed, func(a, b BatchInfo) int {
+		if d := b.Created.Compare(a.Created); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
 	ids := map[string]bool{}
 	for _, s := range d.Stores {
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
 		if s.Candidate {
+			if st, ready, ok := readCandidateStoreStatus(ctx, s.Path, storeTarget(d, s)); ok {
+				r.CandidateStores = append(r.CandidateStores, StoreReport{Store: s, StoreStatus: st, Backfilling: !ready})
+			}
 			continue
 		}
 		if _, err := dbStamp(s); err != nil {

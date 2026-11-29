@@ -2,6 +2,7 @@
 // Codex 管理页面
 // 2026-09-11
 // 2026-10-07：页签与账号池操作放进统一工具栏
+// 2026-11-28：将手动同步会话与快照统一收拢进「客户端接入」页，顶栏回归 6 个页签
 // ============================================
 
 import { useState } from 'react';
@@ -11,7 +12,6 @@ import { PageToolbar } from '@components/layout/AppToolbar.jsx';
 import PageTabs from '@components/layout/PageTabs.jsx';
 import AccountPoolPage from '@pages/account-pool/index.jsx';
 import CodexImagesPage from './images/CodexImagesPage.jsx';
-import HistorySyncPage from './history/HistorySyncPage.jsx';
 import CodexModelsPage from './models/CodexModelsPage.jsx';
 import CodexRoutingPage from './routing/CodexRoutingPage.jsx';
 import CodexSchedulePage from './schedule/CodexSchedulePage.jsx';
@@ -19,12 +19,11 @@ import useCodexPoolData from './useCodexPoolData.js';
 
 const TABS = [
   { id: 'accounts', label: '账号池' },
-  { id: 'schedule', label: '调度编排' },
+  { id: 'client-access', label: '客户端接入' },
   { id: 'routing', label: '模型路由' },
   { id: 'models', label: '模型目录' },
-  { id: 'images', label: '图像生成' },
-  { id: 'client-access', label: '客户端接入' },
-  { id: 'session-sync', label: '同步会话' }
+  { id: 'schedule', label: '调度编排' },
+  { id: 'images', label: '图像生成' }
 ];
 
 const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
@@ -35,6 +34,7 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
   // 客户端入口首次访问后保持挂载，页签切换不会清掉只展示一次的明文密钥；
   // 离开整个 Codex 管理页时组件仍会卸载，避免扩大明文留存范围。
   const [clientAccessVisited, setClientAccessVisited] = useState(activeTab === 'client-access');
+  const [clientAccessActionsTarget, setClientAccessActionsTarget] = useState(null);
   const [accountActionsTarget, setAccountActionsTarget] = useState(null);
   const [routingActionsTarget, setRoutingActionsTarget] = useState(null);
   const [routingVisited, setRoutingVisited] = useState(activeTab === 'routing');
@@ -42,20 +42,17 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
   const [modelsVisited, setModelsVisited] = useState(activeTab === 'models');
   const [imagesActionsTarget, setImagesActionsTarget] = useState(null);
   const [imagesVisited, setImagesVisited] = useState(activeTab === 'images');
-  const [historyVisited, setHistoryVisited] = useState(activeTab === 'session-sync');
-  // 接住托盘和请求页直接切页签，访问后保持挂载。
+  // 接住托盘、设置页和请求页直接切页签，访问后保持挂载。
   if (activeTab === 'routing' && !routingVisited) setRoutingVisited(true);
   if (activeTab === 'schedule' && !scheduleVisited) setScheduleVisited(true);
+  if (activeTab === 'client-access' && !clientAccessVisited) setClientAccessVisited(true);
 
   const handleTabChange = (nextTab) => {
-    if (nextTab === 'session-sync') setHistoryVisited(true);
     if (nextTab === 'schedule') setScheduleVisited(true);
     if (nextTab === 'routing') setRoutingVisited(true);
     if (nextTab === 'models') setModelsVisited(true);
     if (nextTab === 'images') setImagesVisited(true);
-    if (nextTab === 'client-access') {
-      setClientAccessVisited(true);
-    }
+    if (nextTab === 'client-access') setClientAccessVisited(true);
     onTabChange?.(nextTab);
   };
 
@@ -68,12 +65,13 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageToolbar>
         <PageTabs tabs={TABS} activeTab={activeTab} onChange={handleTabChange} idPrefix="codex" ariaLabel="Codex 管理" />
-        {/* 操作仍由账号池页面管理，投送到工具栏右侧。 */}
+        {/* 操作由各自页签组件管理，投送到工具栏右侧。 */}
         <div ref={setAccountActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'accounts'} />
         <div ref={setScheduleActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'schedule'} />
         <div ref={setRoutingActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'routing'} />
         <div ref={setModelsActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'models'} />
         <div ref={setImagesActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'images'} />
+        <div ref={setClientAccessActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'client-access'} />
       </PageToolbar>
 
       <section
@@ -123,18 +121,14 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
         hidden={activeTab !== 'client-access'}
         className="min-h-0 flex-1 overflow-y-auto bg-pane px-7 pb-12"
       >
-        <div className="mx-auto max-w-[640px]">
+        <div className="mx-auto max-w-[680px]">
           {clientAccessVisited && (
             <>
-              <CodexSubscriptionProxyCard />
+              <CodexSubscriptionProxyCard active={activeTab === 'client-access'} headerTarget={clientAccessActionsTarget} />
               <SubscriptionBillingSection name="chatgpt-subscription" label="Codex 订阅直通" />
             </>
           )}
         </div>
-      </section>
-      <section id="codex-panel-session-sync" role="tabpanel" aria-labelledby="codex-tab-session-sync"
-        hidden={activeTab !== 'session-sync'} className="min-h-0 flex-1 overflow-y-auto bg-pane px-7">
-        {historyVisited && <HistorySyncPage />}
       </section>
     </div>
   );

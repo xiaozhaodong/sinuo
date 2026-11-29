@@ -14,16 +14,40 @@ const navigationSourcePath = resolve(here, '../../components/layout/navigation.j
 const routingWorkspaceSourcePath = resolve(here, '../../components/model-routing/ModelRoutingWorkspace.jsx');
 const routingInteractionSourcePath = resolve(here, '../../components/model-routing/useRoutingWorkspace.js');
 
-test('Codex 管理页按顺序承载账号池、模型路由、模型目录与客户端接入', async () => {
+test('Codex 管理页按顺序承载账号池、客户端接入、模型路由、模型目录、调度编排与图像生成', async () => {
   const source = await readFile(pageSourcePath, 'utf8');
+  const tabs = source.match(/const TABS = \[([\s\S]*?)\];/)[1];
 
   assert.match(source, /label: '账号池'/);
-  assert.match(source, /id: 'accounts'[\s\S]*id: 'routing'[\s\S]*id: 'models'[\s\S]*id: 'client-access'/);
+  assert.deepEqual(
+    [...tabs.matchAll(/id: '([\w-]+)'/g)].map((match) => match[1]),
+    ['accounts', 'client-access', 'routing', 'models', 'schedule', 'images']
+  );
   assert.match(source, /label: '客户端接入'/);
   assert.match(source, /<AccountPoolPage embedded active=\{activeTab === 'accounts'\} headerTarget=\{accountActionsTarget\}[^>]*\/>/);
-  assert.match(source, /<CodexSubscriptionProxyCard \/>/);
+  assert.match(source, /<CodexSubscriptionProxyCard active=\{activeTab === 'client-access'\} headerTarget=\{clientAccessActionsTarget\} \/>/);
+  assert.doesNotMatch(source, /id:\s*'session-sync'/);
   assert.match(source, /<PageToolbar>[\s\S]*<PageTabs tabs=\{TABS\}[\s\S]*<\/PageToolbar>/);
   assert.match(source, /role="tabpanel"/);
+});
+
+test('客户端接入页融合会话历史与工具栏刷新，全局通知走 Toast 与侧边栏待办徽标', async () => {
+  const [pageSource, cardSource, appSource, sidebarSource] = await Promise.all([
+    readFile(pageSourcePath, 'utf8'),
+    readFile(cardSourcePath, 'utf8'),
+    readFile(appSourcePath, 'utf8'),
+    readFile(resolve(here, '../../components/layout/Sidebar.jsx'), 'utf8')
+  ]);
+
+  assert.match(pageSource, /ref=\{setClientAccessActionsTarget\}[^>]*hidden=\{activeTab !== 'client-access'\}/);
+  assert.match(pageSource, /if \(activeTab === 'client-access' && !clientAccessVisited\) setClientAccessVisited\(true\)/);
+  assert.match(cardSource, /headerTarget && active && createPortal\(/);
+  assert.match(cardSource, /CodexHistorySection/);
+  assert.match(cardSource, /UnfinishedBatchesCallout/);
+  assert.match(cardSource, /CodexHistoryLicenseFooter/);
+  assert.doesNotMatch(appSource, /<CodexClientAccessNotice/);
+  assert.match(sidebarSource, /useCodexClientAccess/);
+  assert.match(sidebarSource, /待办/);
 });
 
 test('顶层导航保留原路由键，并支持设置页直达客户端接入', async () => {
@@ -128,9 +152,9 @@ test('模型目录首次访问挂载并保留页签状态，工具栏按当前�
   assert.doesNotMatch(headerSource, /title="Codex 模型"|onOpenCodexModels/);
 });
 
-test('调度编排在账号池后首次访问挂载，隐藏时保留视图并投送工具栏', async () => {
+test('调度编排排在图像生成之前并首次访问挂载，隐藏时保留视图并投送工具栏', async () => {
   const source = await readFile(pageSourcePath, 'utf8');
-  assert.match(source, /id: 'accounts'[\s\S]*\{ id: 'schedule', label: '调度编排' \}[\s\S]*id: 'routing'/);
+  assert.match(source, /id: 'models'[\s\S]*\{ id: 'schedule', label: '调度编排' \}[\s\S]*id: 'images'/);
   assert.match(source, /useState\(activeTab === 'schedule'\)/);
   assert.match(source, /if \(nextTab === 'schedule'\) setScheduleVisited\(true\)/);
   assert.match(source, /if \(activeTab === 'schedule' && !scheduleVisited\) setScheduleVisited\(true\)/);
@@ -182,7 +206,7 @@ test('图像生成页签首次访问挂载并保留草稿，复用设置控件�
     readFile(join(here, 'images/CodexImagesPage.jsx'), 'utf8')
   ]);
 
-  assert.match(source, /id: 'models'[\s\S]*\{ id: 'images', label: '图像生成' \}[\s\S]*id: 'client-access'/);
+  assert.match(source, /id: 'schedule'[\s\S]*\{ id: 'images', label: '图像生成' \}/);
   assert.match(source, /useState\(activeTab === 'images'\)/);
   assert.match(source, /if \(nextTab === 'images'\) setImagesVisited\(true\)/);
   assert.match(source, /ref=\{setImagesActionsTarget\}[^>]*hidden=\{activeTab !== 'images'\}/);

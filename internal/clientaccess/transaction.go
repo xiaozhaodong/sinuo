@@ -125,7 +125,16 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 		return Result{}, errors.New("已有待完成或待恢复的批次")
 	}
 	if t == nil {
-		t = &transaction{Pending: Pending{ID: uuid.NewString(), Operation: p.intent.Operation, Target: p.report.Target, State: "recovery", OriginalEnabled: p.before.Enabled}, Original: p.before, ExpectedRevision: p.before.Revision, BaselineKey: baselineKey(p.intent.Home, p.intent.Profile)}
+		t = &transaction{
+			Pending:          Pending{ID: uuid.NewString(), Operation: p.intent.Operation, Target: p.report.Target, State: "recovery", OriginalEnabled: p.before.Enabled},
+			FromProvider:     p.report.CurrentProvider,
+			Original:         p.before,
+			ExpectedRevision: p.before.Revision,
+			BaselineKey:      baselineKey(p.intent.Home, p.intent.Profile),
+		}
+	}
+	if t.FromProvider == "" {
+		t.FromProvider = p.report.CurrentProvider
 	}
 	if !deferSwitch {
 		if err := m.beforeSwitch(p, t, s); err != nil {
@@ -197,6 +206,8 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 		if h.State != "complete" {
 			return m.failed(ctx, s, t, r, fmt.Errorf("会话同步未通过核验（%s）：%s", h.State, h.Message))
 		}
+		t.Threads = h.Unique
+		t.BackupBytes = h.BackupBytes
 	}
 	if err := m.validateFiles(ctx, s, p); err != nil {
 		return m.failed(ctx, s, t, r, err)
@@ -252,6 +263,10 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 		r.Pending = &t.Pending
 		r.Message = err.Error()
 		return r, nil
+	}
+	if t.Operation != "maintain" && t.Operation != "detach" {
+		r.LastSwitch = t.ID
+		r.LastSwitchSummary = t.summary()
 	}
 	r.Since = s.Since
 	r.Managed = t.Next != nil && t.Next.Attached
@@ -320,6 +335,12 @@ func (m *Manager) configProgress(phase string, done, total int) {
 	}
 }
 
+func (m *Manager) resetProgress() {
+	if h, ok := m.history.(interface{ ResetProgress() }); ok {
+		h.ResetProgress()
+	}
+}
+
 func recordAccessStage(r *codexhistory.Report, phase string, start time.Time) {
 	elapsed := time.Since(start)
 	log.Printf("Codex 会话同步 %s 耗时 %s", phase, elapsed)
@@ -367,6 +388,9 @@ func (m *Manager) finish(ctx context.Context, s *state, t *transaction) error {
 		s.Baselines[t.BaselineKey] = next
 	}
 	if t.Operation != "maintain" && t.Operation != "detach" {
+		if t.CompletedAt.IsZero() {
+			t.CompletedAt = time.Now().UTC()
+		}
 		if s.LastSwitch != nil && s.LastSwitch.ID != t.ID {
 			s.RetireSnapshot = s.LastSwitch.ID
 		}
