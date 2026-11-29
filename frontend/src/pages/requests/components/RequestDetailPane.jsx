@@ -54,20 +54,20 @@ const ConsistencyPill = ({ level, label }) => {
   return (
     <span className={`inline-flex items-center gap-1 text-xs ${pill.text}`}>
       {Icon ? (
-        <Icon className="h-3.5 w-3.5" />
+        <Icon className="h-3.5 w-3.5 shrink-0" />
       ) : pill.dot ? (
-        <span className={`inline-block h-2 w-2 rounded-full ${pill.solid ? pill.dot : `border ${pill.dot}`}`} />
+        <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${pill.solid ? pill.dot : `border ${pill.dot}`}`} />
       ) : null}
-      {label || pill.label}
+      <span>{label || pill.label}</span>
     </span>
   );
 };
 
 const ModelValue = ({ value, tag = null, pill = null }) => (
-  <span className="flex min-w-0 items-center gap-2">
-    <span className="truncate font-mono text-xs text-fg">{value}</span>
+  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+    <span className="min-w-0 max-w-full truncate font-mono text-xs text-fg" title={value}>{value}</span>
     {tag && <span className="shrink-0 rounded border border-line bg-surface-sub px-1 text-[10.5px] text-fg-muted">{tag}</span>}
-    {pill && <span className="shrink-0">{pill}</span>}
+    {pill && <span className="min-w-0">{pill}</span>}
   </span>
 );
 
@@ -101,7 +101,7 @@ const ModelConsistencySection = ({ request }) => {
 
   return (
     <>
-      <PropertyList labelWidth={56}>
+      <PropertyList labelWidth={56} align="baseline">
         <Property label="请求模型" truncate={false}>
           <ModelValue value={requestModel || '—'} pill={isLegacy ? <span className="text-xs text-fg-subtle">旧数据</span> : null} />
         </Property>

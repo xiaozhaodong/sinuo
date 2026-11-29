@@ -285,7 +285,7 @@
 
   /* 渐变徽章（请求页模型标签 model-tone-*、请求类型 family-tone-*）：
      模型起点沿用原主色，终点按模型名含义取色（astra 星河、opus 紫夜、sol 日出、fable 晚霞、
-     deepseek 深海、terra 大地、luna 月光…）；未知模型与 Other 类型仍用 tone-slate 纯色。
+     deepseek 深海、terra 大地、luna 月光、neon 霓虹、carbon 石墨…）；未知模型与 Other 类型仍用 tone-slate 纯色。
      渐变描边由伪元素 + mask 绘制，底色保持半透明，深色下行 hover 底色仍能透上来。
      渐变字只作用于徽章内的文字 span；外层 color（--gt-fg）是没有内层 span 时的兜底。 */
   .grad-tone {
@@ -370,6 +370,14 @@
     --gt-fg: #4338ca; --gt-text: linear-gradient(90deg, #4338ca, #2563eb);
     --gt-bg: linear-gradient(120deg, #eef2ff, #eff6ff); --gt-line: linear-gradient(120deg, #c7d2fe, #bfdbfe);
   }
+  .model-tone-neon {
+    --gt-fg: #0891b2; --gt-text: linear-gradient(90deg, #0891b2, #c026d3);
+    --gt-bg: linear-gradient(120deg, #ecfeff, #fdf4ff); --gt-line: linear-gradient(120deg, #a5f3fc, #f5d0fe);
+  }
+  .model-tone-carbon {
+    --gt-fg: #18181b; --gt-text: linear-gradient(90deg, #18181b, #52525b);
+    --gt-bg: linear-gradient(120deg, #e4e4e7, #f4f4f5); --gt-line: linear-gradient(120deg, #71717a, #d4d4d8);
+  }
 
   .dark .model-tone-astra {
     --gt-fg: #93c5fd; --gt-text: linear-gradient(90deg, #93c5fd, #c4b5fd, #f9a8d4);
@@ -426,6 +434,14 @@
   .dark .model-tone-gpt {
     --gt-fg: #a5b4fc; --gt-text: linear-gradient(90deg, #a5b4fc, #93c5fd);
     --gt-bg: linear-gradient(120deg, rgb(165 180 252 / .14), rgb(147 197 253 / .10)); --gt-line: linear-gradient(120deg, rgb(165 180 252 / .38), rgb(147 197 253 / .38));
+  }
+  .dark .model-tone-neon {
+    --gt-fg: #67e8f9; --gt-text: linear-gradient(90deg, #67e8f9, #f0abfc);
+    --gt-bg: linear-gradient(120deg, rgb(103 232 249 / .14), rgb(240 171 252 / .10)); --gt-line: linear-gradient(120deg, rgb(103 232 249 / .38), rgb(240 171 252 / .38));
+  }
+  .dark .model-tone-carbon {
+    --gt-fg: #fafafa; --gt-text: linear-gradient(90deg, #fafafa, #a1a1aa);
+    --gt-bg: linear-gradient(120deg, rgb(244 244 245 / .16), rgb(113 113 122 / .09)); --gt-line: linear-gradient(120deg, rgb(244 244 245 / .46), rgb(113 113 122 / .28));
   }
 
   /* 请求类型：Claude 紫→品红、Codex 天蓝→青、Image 品红→橙 */

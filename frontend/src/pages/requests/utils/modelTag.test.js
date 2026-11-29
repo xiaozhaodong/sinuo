@@ -65,6 +65,21 @@ test('getModelColorClasses supports deepseek / kimi / moonshot model families', 
   assert.equal(getModelColorClasses('glm'), tone('glm'));
 });
 
+test('getModelColorClasses supports Gemini Neon and Carbon tiers regardless of version or suffix', () => {
+  assert.equal(getModelColorClasses('gemini-4-neon'), tone('neon'));
+  assert.equal(getModelColorClasses('gemini-4-neon-xhigh'), tone('neon'));
+  assert.equal(getModelColorClasses('gemini-4-neon-low'), tone('neon'));
+  assert.equal(getModelColorClasses('Gemini-4.5-Neon'), tone('neon'));
+  assert.equal(getModelColorClasses('gemini-4-carbon'), tone('carbon'));
+  assert.equal(getModelColorClasses('gemini-4-carbon-high'), tone('carbon'));
+  assert.equal(getModelColorClasses('GEMINI-5-CARBON'), tone('carbon'));
+  assert.notEqual(getModelColorClasses('gemini-4-neon'), getModelColorClasses('gemini-4-carbon'));
+  assert.notEqual(getModelColorClasses('gemini-4-neon'), getModelColorClasses('gpt-6-astra'));
+  assert.notEqual(getModelColorClasses('gemini-4-carbon'), 'tone-slate');
+  assert.equal(getModelColorClasses('gemini-4-carbonate'), 'tone-slate');
+  assert.equal(getModelColorClasses('gemini-4-neonx'), 'tone-slate');
+});
+
 test('getModelColorClasses uses neutral color for missing or unknown models', () => {
   assert.equal(getModelColorClasses('unknown'), 'tone-slate');
   assert.equal(getModelColorClasses('-'), 'tone-slate');

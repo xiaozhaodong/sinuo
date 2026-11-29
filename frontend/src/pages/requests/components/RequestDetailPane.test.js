@@ -227,3 +227,17 @@ test('失败与在途状态：HTTP 5xx 警示着色，在途请求顶栏与汇�
   assert.match(liveHtml, /data-header-anchor[\s\S]*?进行中[\s\S]*?—/);
   assert.match(textOf(liveHtml), /本次成本—.*合计 Token—/);
 });
+
+test('模型与思考的值与长提示允许换行，避免窄列挤截主值', () => {
+  const html = renderPane(normalizeRequest({
+    request_id: 'req-adaptive-absent',
+    status: 'completed',
+    request_family: 'claude',
+    request_model: 'gemini-4-neon',
+    response_model: 'gemini-4-neon',
+    request_reasoning: 'thinking:adaptive effort:xhigh',
+    response_reasoning: 'thinking:absent'
+  }));
+  assert.match(html, /items-baseline[\s\S]*?请求模型/);
+  assert.match(html, /flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0\.5[\s\S]*?title="无思考块">无思考块<\/span>[\s\S]*?adaptive 在简单请求上可能不思考/);
+});

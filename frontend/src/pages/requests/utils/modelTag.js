@@ -5,10 +5,12 @@ const DEFAULT_MODEL_CLASSES = 'tone-slate';
 
 const modelTone = (key) => `grad-tone model-tone-${key}`;
 
-// GPT 档位按档位名着色、不绑定版本号：gpt-5.6-sol / gpt-6-sol / gpt-6.1-sol 同色
+// GPT / Gemini 档位按档位名着色、不绑定版本号：gpt-5.6-sol / gpt-6-sol、gemini-4-neon / gemini-4.5-neon 同色
 const GPT_TIER_PATTERN = /gpt-\d+(?:\.\d+)?-(sol|terra|luna|astra)(?![a-z])/;
+const GEMINI_TIER_PATTERN = /gemini-\d+(?:\.\d+)?-(neon|carbon)(?![a-z])/;
 
 const gptTierOf = (modelName) => modelName.match(GPT_TIER_PATTERN)?.[1];
+const geminiTierOf = (modelName) => modelName.match(GEMINI_TIER_PATTERN)?.[1];
 
 const MODEL_COLOR_RULES = [
   {
@@ -66,6 +68,14 @@ const MODEL_COLOR_RULES = [
   {
     matches: (modelName) => modelName.includes('gpt-'),
     classes: modelTone('gpt')
+  },
+  {
+    matches: (modelName) => geminiTierOf(modelName) === 'neon',
+    classes: modelTone('neon')
+  },
+  {
+    matches: (modelName) => geminiTierOf(modelName) === 'carbon',
+    classes: modelTone('carbon')
   }
 ];
 
