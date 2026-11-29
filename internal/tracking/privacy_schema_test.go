@@ -41,6 +41,10 @@ func TestInitSchemaCreatesPrivacyTables(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('privacy_config_sources') WHERE name='resolved_path')`).Scan(&hasResolvedPath); err != nil || !hasResolvedPath {
 		t.Fatalf("privacy config source resolved_path missing: %v", err)
 	}
+	var hasTargetModel bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('model_routing_assignments') WHERE name='target_model')`).Scan(&hasTargetModel); err != nil || !hasTargetModel {
+		t.Fatalf("model_routing_assignments target_model column missing: %v", err)
+	}
 
 	var (
 		mode            string

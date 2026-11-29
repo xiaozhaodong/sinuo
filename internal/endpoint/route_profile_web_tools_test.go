@@ -1,6 +1,9 @@
 package endpoint
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestBuildRouteRequestProfile_DetectsWebServerTools(t *testing.T) {
 	cases := map[string]struct {
@@ -66,5 +69,89 @@ func TestResolveRouteScope_WebToolsOverrideSkipsCountTokens(t *testing.T) {
 	manager.ResolveRouteScope(BuildRouteRequestProfile("/v1/messages/count_tokens", body))
 	if seen {
 		t.Fatal("/v1/messages/count_tokens must not apply the web tools override")
+	}
+}
+
+// TestNegativeCache_IsolatesWebToolsTargetModel 锁定负缓存按路由有效模型隔离：
+// 原始模型 gemini-4-neon 在端点上的 model_unsupported 负缓存不能误伤覆盖为 deepseek-flash 的联网请求，
+// 反之亦然。
+func TestNegativeCache_IsolatesWebToolsTargetModel(t *testing.T) {
+	manager := newSchedulerTestManager(t, schedulerTestConfig(true, "deepseek"))
+	manager.SetRouteScopePolicy(testRouteScopePolicy{
+		scope: RouteScope{
+			Kind:            RouteScopeUpstreamGroup,
+			GroupID:         1,
+			GroupName:       "server_tool:web",
+			Members:         []string{"deepseek"},
+			Mode:            RouteModeManualFixed,
+			Target:          "deepseek",
+			FallbackEnabled: false,
+			MatchedKey:      "server_tool:web",
+			TargetModel:     "deepseek-flash",
+		},
+	})
+
+	webProfile := BuildRouteRequestProfile("/v1/messages", []byte(`{"model":"gemini-4-neon","tools":[{"type":"web_search_20250305","name":"web_search"}]}`))
+	plainProfile := BuildRouteRequestProfile("/v1/messages", []byte(`{"model":"gemini-4-neon"}`))
+
+	// 先记录原模型 gemini-4-neon 不支持：不应阻断覆盖成 deepseek-flash 的联网请求
+	manager.RecordNegativeRouteHit("deepseek", FailureClassModelUnsupported, plainProfile, "unsupported")
+	if result := manager.PrepareRouteCandidates(context.Background(), webProfile); len(result.Candidates) != 1 {
+		t.Fatalf("plain model negative cache must not skip web_tools target_model request: %+v", result.Snapshot.Decisions)
+	}
+	if block := manager.GetRouteBlock(webProfile); block != nil {
+		t.Fatalf("plain model negative cache must not block manual_fixed web_tools request: %+v", block)
+	}
+
+	// 再记录 deepseek-flash 不支持：应阻断覆盖为 deepseek-flash 的联网请求
+	manager.RecordNegativeRouteHit("deepseek", FailureClassModelUnsupported, webProfile.WithEffectiveModel("deepseek-flash"), "unsupported")
+	if result := manager.PrepareRouteCandidates(context.Background(), webProfile); len(result.Candidates) != 0 {
+		t.Fatalf("target_model negative cache should skip candidate: %+v", result.Candidates)
+	}
+	if block := manager.GetRouteBlock(webProfile); block == nil || block.Reason != FailureClassModelUnsupported {
+		t.Fatalf("target_model negative cache should block manual_fixed request: %+v", block)
+	}
+}
+
+// TestNegativeCache_EndpointRewriteFixUnblocksImmediately 锁定端到端最终出站模型键：
+// 联网映射改写为 web-alias 后再由端点改写为 bad-model 失败，修正端点改写为 good-model 后
+// 下一次请求应立刻解除拦截，不被中间别名 web-alias 的旧负缓存卡住。
+func TestNegativeCache_EndpointRewriteFixUnblocksImmediately(t *testing.T) {
+	badRules := `[{"paths":["/v1/messages","/v1/messages/count_tokens"],"match":"exact","from":"web-alias","to":"bad-model"}]`
+	goodRules := `[{"paths":["/v1/messages","/v1/messages/count_tokens"],"match":"exact","from":"web-alias","to":"good-model"}]`
+	cfg := schedulerTestConfig(true, "deepseek")
+	cfg.Endpoints[0].ModelRewriteRules = badRules
+	manager := newSchedulerTestManager(t, cfg)
+	manager.SetRouteScopePolicy(testRouteScopePolicy{
+		scope: RouteScope{
+			Kind:            RouteScopeUpstreamGroup,
+			GroupID:         1,
+			GroupName:       "server_tool:web",
+			Members:         []string{"deepseek"},
+			Mode:            RouteModeManualFixed,
+			Target:          "deepseek",
+			FallbackEnabled: false,
+			MatchedKey:      "server_tool:web",
+			TargetModel:     "web-alias",
+		},
+	})
+
+	webProfile := BuildRouteRequestProfile("/v1/messages", []byte(`{"model":"gemini-4-neon","tools":[{"type":"web_search_20250305","name":"web_search"}]}`))
+	manager.RecordNegativeRouteHit("deepseek", FailureClassModelUnsupported, webProfile.EffectiveProfileForEndpoint("web-alias", badRules), "unsupported")
+
+	if block := manager.GetRouteBlock(webProfile); block == nil || block.Reason != FailureClassModelUnsupported {
+		t.Fatalf("broken rewrite rule should still be blocked before fix: %+v", block)
+	}
+
+	updated := cfg.Endpoints[0]
+	updated.ModelRewriteRules = goodRules
+	if err := manager.UpdateEndpointConfig("deepseek", updated); err != nil {
+		t.Fatalf("update endpoint rewrite rules failed: %v", err)
+	}
+	if result := manager.PrepareRouteCandidates(context.Background(), webProfile); len(result.Candidates) != 1 {
+		t.Fatalf("fixed endpoint rewrite rule must immediately unblock candidate selection: %+v", result.Snapshot.Decisions)
+	}
+	if block := manager.GetRouteBlock(webProfile); block != nil {
+		t.Fatalf("fixed endpoint rewrite rule must not remain blocked by stale negative cache: %+v", block)
 	}
 }

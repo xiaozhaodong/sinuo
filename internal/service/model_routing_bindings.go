@@ -19,6 +19,7 @@ type ModelRouteBinding struct {
 	// Kind 区分模型映射与联网工具映射；后者 Model 为保留键，前端不直接展示。
 	Kind        string
 	Model       string
+	TargetModel string
 	Endpoints   []string
 	RouteMode   string
 	RouteTarget string
@@ -37,6 +38,7 @@ type ModelRouteBindingInput struct {
 	// Kind 为空或 model 时按 Model 字段匹配；为 web_tools 时忽略 Model，写入联网工具保留键。
 	Kind        string
 	Model       string
+	TargetModel string
 	Endpoints   []string
 	RouteMode   string
 	RouteTarget string
@@ -141,7 +143,7 @@ func buildBinding(record *store.ModelRoutingAssignmentRecord, group *store.Model
 		}
 	}
 	return ModelRouteBinding{
-		AssignmentID: record.ID, GroupID: group.ID, Model: record.ModelName,
+		AssignmentID: record.ID, GroupID: group.ID, Model: record.ModelName, TargetModel: record.TargetModel,
 		Kind:      modelrouting.BindingKind(record.ModelName),
 		Endpoints: members, RouteMode: group.RouteMode, RouteTarget: group.RouteTarget,
 		Enabled: record.Enabled, Note: record.Note, SharedModels: shared,
@@ -160,6 +162,7 @@ func bindingDisplayName(binding ModelRouteBinding) string {
 // normalizeBindingInput 把映射种类折算成分配键：联网工具映射统一写保留键，
 // 模型映射保持用户输入；未知种类直接拒绝，避免前端拼错字段静默落成模型映射。
 func normalizeBindingInput(input ModelRouteBindingInput) (ModelRouteBindingInput, error) {
+	input.TargetModel = strings.TrimSpace(input.TargetModel)
 	switch strings.TrimSpace(input.Kind) {
 	case "", modelrouting.BindingKindModel:
 		input.Kind = modelrouting.BindingKindModel
@@ -380,6 +383,7 @@ func (s *ModelRoutingService) persistAssignment(ctx context.Context, st store.Mo
 		candidate = *existing
 	}
 	candidate.ModelName = input.Model
+	candidate.TargetModel = input.TargetModel
 	candidate.GroupID = group.ID
 	candidate.Enabled = input.Enabled
 	candidate.Note = input.Note

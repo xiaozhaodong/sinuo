@@ -54,6 +54,13 @@ const ClaudeRoutingInspector = ({ binding, endpoints, busy, onEdit, onDelete, on
         <InspectorSection title="映射">
           <PropertyList labelWidth={60} align="start">
             <Property label="模型" truncate={false}><span className="selectable break-all">{bindingDisplayName(binding)}</span></Property>
+            {isWebToolsBinding(binding) && (
+              <Property label="覆盖模型" truncate={false}>
+                <span className={binding.target_model ? 'selectable break-all font-mono' : 'text-fg-muted'}>
+                  {binding.target_model || '保持原模型'}
+                </span>
+              </Property>
+            )}
             <Property label="状态">{binding.enabled ? '已启用' : '已停用'}</Property>
             <Property label="策略" truncate={false}>{routeModeLabel(binding.route_mode, binding.route_target)}</Property>
             {binding.note && <Property label="备注" truncate={false}><span className="selectable break-words">{binding.note}</span></Property>}

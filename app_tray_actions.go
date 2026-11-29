@@ -111,7 +111,7 @@ func updateTrayClaudeBinding(api trayBindingAPI, action tray.Action) error {
 			target = ""
 		}
 		return api.UpdateModelRouteBinding(b.AssignmentID, ModelRouteBindingInput{
-			Kind: b.Kind, Model: b.Model, Endpoints: names, Enabled: b.Enabled, Note: b.Note,
+			Kind: b.Kind, Model: b.Model, TargetModel: b.TargetModel, Endpoints: names, Enabled: b.Enabled, Note: b.Note,
 			RouteMode: action.Mode, RouteTarget: target,
 		})
 	}

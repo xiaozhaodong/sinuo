@@ -147,6 +147,9 @@ func (s *ModelRoutingService) ResolveScope(model string, webTools bool) (endpoin
 	}
 	group := resolution.Group
 	scope.MatchedKey = resolution.MatchedKey
+	if resolution.Assignment != nil {
+		scope.TargetModel = strings.TrimSpace(resolution.Assignment.TargetModel)
+	}
 	scope.Kind = endpoint.RouteScopeUpstreamGroup
 	scope.GroupID = group.ID
 	scope.GroupName = group.Name
@@ -517,11 +520,12 @@ func (s *ModelRoutingService) CreateAssignment(ctx context.Context, record *stor
 
 // ModelRoutingAssignmentPatch 描述一次分配更新的意图。nil 字段表示「保持原值」。
 type ModelRoutingAssignmentPatch struct {
-	ModelName *string
-	GroupID   *int64
-	Enabled   *bool
-	Note      *string
-	MatchType *string
+	ModelName   *string
+	TargetModel *string
+	GroupID     *int64
+	Enabled     *bool
+	Note        *string
+	MatchType   *string
 }
 
 // UpdateAssignment 在写锁内完成读—改—写，语义与 UpdateGroup 一致。
@@ -549,6 +553,9 @@ func (s *ModelRoutingService) UpdateAssignment(ctx context.Context, id int64, pa
 	candidate := *existing
 	if patch.ModelName != nil {
 		candidate.ModelName = *patch.ModelName
+	}
+	if patch.TargetModel != nil {
+		candidate.TargetModel = *patch.TargetModel
 	}
 	if patch.GroupID != nil {
 		candidate.GroupID = *patch.GroupID

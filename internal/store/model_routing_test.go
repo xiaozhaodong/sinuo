@@ -167,3 +167,59 @@ func TestSQLiteModelRoutingStore_PartialPatchKeepsOtherColumn(t *testing.T) {
 		t.Fatalf("空 patch 不应改写设置: %+v, %v", unchanged, err)
 	}
 }
+
+func TestSQLiteModelRoutingStore_TargetModelAndLegacyMigration(t *testing.T) {
+	st, db := openModelRoutingTestStore(t)
+	ctx := context.Background()
+	// 模拟升级前的旧表结构（model_routing_assignments 尚无 target_model 列）
+	for _, stmt := range []string{
+		`CREATE TABLE model_routing_settings (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			claude_enabled INTEGER NOT NULL DEFAULT 0,
+			codex_enabled INTEGER NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))
+		)`,
+		`INSERT INTO model_routing_settings (id) VALUES (1)`,
+		`CREATE TABLE model_upstream_groups (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			family TEXT NOT NULL DEFAULT 'claude',
+			name TEXT NOT NULL,
+			members_json TEXT NOT NULL,
+			route_mode TEXT NOT NULL DEFAULT 'auto',
+			route_target TEXT NOT NULL DEFAULT '',
+			route_revision INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+			updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))
+		)`,
+		`CREATE TABLE model_routing_assignments (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			family TEXT NOT NULL DEFAULT 'claude',
+			match_type TEXT NOT NULL DEFAULT 'exact',
+			model_name TEXT NOT NULL,
+			group_id INTEGER NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			note TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+			updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))
+		)`,
+		`INSERT INTO model_upstream_groups (id, family, name, members_json) VALUES (1, 'claude', 'web', '["deepseek"]')`,
+		`INSERT INTO model_routing_assignments (id, family, match_type, model_name, group_id, enabled) VALUES (1, 'claude', 'exact', 'server_tool:web', 1, 1)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed legacy schema failed: %v", err)
+		}
+	}
+
+	got, err := st.GetAssignment(ctx, 1)
+	if err != nil || got == nil || got.TargetModel != "" {
+		t.Fatalf("legacy assignment should default target_model to empty, got=%+v err=%v", got, err)
+	}
+	got.TargetModel = "deepseek-flash"
+	if err := st.UpdateAssignment(ctx, got); err != nil {
+		t.Fatalf("update migrated assignment target_model failed: %v", err)
+	}
+	reloaded, err := st.GetAssignment(ctx, 1)
+	if err != nil || reloaded == nil || reloaded.TargetModel != "deepseek-flash" {
+		t.Fatalf("target_model not persisted: %+v err=%v", reloaded, err)
+	}
+}

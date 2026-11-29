@@ -43,6 +43,8 @@ type RouteScope struct {
 	Model            string
 	// MatchedKey 是命中的分配键：模型名或联网工具保留键；global / unassigned 为空。
 	MatchedKey string
+	// TargetModel 是路由层指定的出站模型覆盖（当前仅联网工具映射支持），为空表示保持请求原模型。
+	TargetModel string
 }
 
 // Key 是 retained 等运行态的作用域键。

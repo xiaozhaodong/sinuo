@@ -21,7 +21,7 @@ test('Claude 筛选由协议显示名保留联网工具标识', () => {
 test('Claude 行内切换策略保留目标，单成员自动指定，自动模式清空目标', () => {
   const binding = { model: 'opus', enabled: true, endpoints: [{ name: 'a' }], route_mode: 'auto', note: '保留' };
   const fixed = patchBindingPayload(binding, claudeRouteModePatch(binding, 'manual_fixed'));
-  assert.deepEqual(fixed, { kind: 'model', model: 'opus', endpoints: ['a'], route_mode: 'manual_fixed', route_target: 'a', enabled: true, note: '保留' });
+  assert.deepEqual(fixed, { kind: 'model', model: 'opus', target_model: '', endpoints: ['a'], route_mode: 'manual_fixed', route_target: 'a', enabled: true, note: '保留' });
   const multiple = { ...binding, endpoints: [{ name: 'a' }, { name: 'b' }], route_target: 'b' };
   assert.equal(claudeRouteModePatch(multiple, 'manual_preferred').route_target, 'b');
   assert.equal(claudeRouteModePatch(multiple, 'auto').route_target, '');

@@ -178,11 +178,19 @@ func (f *Forwarder) ForwardStreamingRequestToEndpoint(r *http.Request, bodyBytes
 
 // prepareBodyForEndpoint 应用端点级模型改写；第二个返回值是改写后的上游模型，未改写时为空串。
 func prepareBodyForEndpoint(path string, bodyBytes []byte, ep *endpoint.Endpoint) ([]byte, string) {
-	return rewriteEndpointModel(path, bodyBytes, ep)
+	return prepareBodyForEndpointWithModel(path, bodyBytes, ep, "")
 }
 
-func rewriteEndpointModel(path string, bodyBytes []byte, ep *endpoint.Endpoint) ([]byte, string) {
-	if ep == nil || strings.TrimSpace(ep.Config.ModelRewriteRules) == "" || !isClaudeMessagesPath(path) || len(bytes.TrimSpace(bodyBytes)) == 0 {
+// prepareBodyForEndpointWithModel 先应用路由层覆盖模型（如联网工具目标模型），再叠加端点级模型改写；
+// 第二个返回值是最终发往上游的模型，未发生有效改写时为空串。
+func prepareBodyForEndpointWithModel(path string, bodyBytes []byte, ep *endpoint.Endpoint, routeTargetModel string) ([]byte, string) {
+	return rewriteEndpointModel(path, bodyBytes, ep, routeTargetModel)
+}
+
+func rewriteEndpointModel(path string, bodyBytes []byte, ep *endpoint.Endpoint, routeTargetModel string) ([]byte, string) {
+	routeTarget := strings.TrimSpace(routeTargetModel)
+	hasEndpointRules := ep != nil && strings.TrimSpace(ep.Config.ModelRewriteRules) != ""
+	if (routeTarget == "" && !hasEndpointRules) || !isClaudeMessagesPath(path) || len(bytes.TrimSpace(bodyBytes)) == 0 {
 		return bodyBytes, ""
 	}
 
@@ -190,26 +198,43 @@ func rewriteEndpointModel(path string, bodyBytes []byte, ep *endpoint.Endpoint) 
 	if !decodeSingleJSON(bodyBytes, &payload) {
 		return bodyBytes, ""
 	}
-	model, ok := payload["model"].(string)
+	originalModel, ok := payload["model"].(string)
 	if !ok {
 		return bodyBytes, ""
 	}
-	target, rewritten, err := modelrewrite.Rewrite(ep.Config.ModelRewriteRules, path, model)
-	if err != nil {
-		slog.Warn("⚠️ [端点模型改写] 忽略无效规则", "endpoint", ep.Config.Name, "error", err)
-		return bodyBytes, ""
-	}
-	if !rewritten {
+	trimmedOriginal := strings.TrimSpace(originalModel)
+	if trimmedOriginal == "" {
 		return bodyBytes, ""
 	}
 
-	payload["model"] = target
+	effectiveModel := trimmedOriginal
+	if routeTarget != "" {
+		effectiveModel = routeTarget
+	}
+	if hasEndpointRules {
+		target, rewritten, err := modelrewrite.Rewrite(ep.Config.ModelRewriteRules, path, effectiveModel)
+		if err != nil {
+			slog.Warn("⚠️ [端点模型改写] 忽略无效规则", "endpoint", ep.Config.Name, "error", err)
+		} else if rewritten {
+			effectiveModel = target
+		}
+	}
+	if effectiveModel == trimmedOriginal {
+		return bodyBytes, ""
+	}
+
+	payload["model"] = effectiveModel
 	rewrittenBody, err := json.Marshal(payload)
 	if err != nil {
 		return bodyBytes, ""
 	}
-	slog.Debug("🔀 [端点模型改写] 已替换上游模型", "endpoint", ep.Config.Name, "from", model, "to", target, "path", path)
-	return rewrittenBody, target
+	endpointName := ""
+	if ep != nil {
+		endpointName = ep.Config.Name
+	}
+	slog.Debug("🔀 [端点模型改写] 已替换上游模型",
+		"endpoint", endpointName, "from", trimmedOriginal, "route_target", routeTarget, "to", effectiveModel, "path", path)
+	return rewrittenBody, effectiveModel
 }
 
 func isClaudeMessagesPath(path string) bool {
@@ -383,14 +408,14 @@ func ensureBetaFlag(header http.Header, flag string) {
 //   - 保留 4xx/5xx 响应结构（分类交给决策表，不在此转换为 error）；
 //   - detachUpstream 为 true 时创建独立 upstream context（下游断开后仍可短时 drain 尾部），返回其 release；
 //   - 非 SSE 请求恢复端点级总超时，SSE 保持无总超时，避免长流被硬切断。
-func (f *Forwarder) ForwardForPipeline(ctx context.Context, r *http.Request, bodyBytes []byte, target *endpoint.EndpointAttemptTarget, isSSE, detachUpstream bool, recorder UpstreamTraceRecorder) (*http.Response, context.CancelFunc, *UpstreamTraceState, error) {
+func (f *Forwarder) ForwardForPipeline(ctx context.Context, r *http.Request, bodyBytes []byte, target *endpoint.EndpointAttemptTarget, routeTargetModel string, isSSE, detachUpstream bool, recorder UpstreamTraceRecorder) (*http.Response, context.CancelFunc, *UpstreamTraceState, error) {
 	// Config 返回 admission 快照的独立副本；后续 helper 继续复用既有逻辑，
 	// 但不会再读取 Manager 持有的可变 Endpoint 或动态凭据状态。
 	if f.privacyFilter != nil {
 		r = WithPrivacyAttempt(r, isSSE)
 	}
 	ep := &endpoint.Endpoint{Config: target.Config()}
-	bodyBytes, upstreamModel := prepareBodyForEndpoint(r.URL.Path, bodyBytes, ep)
+	bodyBytes, upstreamModel := prepareBodyForEndpointWithModel(r.URL.Path, bodyBytes, ep, routeTargetModel)
 
 	// 🛡️ 出站隐私过滤（PolicyError 由调用方短路，不进入换候选/标记）
 	bodyBytes, err := ApplyPrivacyFilterForEndpoint(f.privacyFilter, r, bodyBytes, ep)

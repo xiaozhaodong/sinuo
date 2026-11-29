@@ -73,3 +73,31 @@ func TestValidateAssignment_ReservedPrefix(t *testing.T) {
 		t.Fatal("binding kind classification mismatch")
 	}
 }
+
+func TestWebTools_TargetModelValidationAndResolution(t *testing.T) {
+	groups := []Group{{ID: 1, Name: "web", Members: []string{"deepseek"}, RouteMode: RouteModeAuto}}
+	if err := ValidateAssignment(Assignment{ModelName: WebToolsKey, TargetModel: "deepseek-flash", GroupID: 1}, MatchExact, nil, groups); err != nil {
+		t.Fatalf("valid target model on web_tools must pass: %v", err)
+	}
+	if err := ValidateAssignment(Assignment{ModelName: "claude-sonnet", TargetModel: "deepseek-flash", GroupID: 1}, MatchExact, nil, groups); err == nil {
+		t.Fatal("non-web-tools assignment must reject target_model")
+	}
+	for _, invalid := range []string{"deepseek flash", "deepseek\nflash", "server_tool:web"} {
+		if err := ValidateAssignment(Assignment{ModelName: WebToolsKey, TargetModel: invalid, GroupID: 1}, MatchExact, nil, groups); err == nil {
+			t.Fatalf("invalid target_model %q must be rejected", invalid)
+		}
+	}
+
+	snapshot, err := Compile(
+		Settings{Enabled: true},
+		groups,
+		[]Assignment{{ID: 1, ModelName: WebToolsKey, TargetModel: "deepseek-flash", GroupID: 1, Enabled: true}},
+	)
+	if err != nil {
+		t.Fatalf("compile failed: %v", err)
+	}
+	res, ok := snapshot.ResolveRequest("gemini-4-neon", true)
+	if !ok || res.Assignment == nil || res.Assignment.TargetModel != "deepseek-flash" {
+		t.Fatalf("expected target_model deepseek-flash in resolution, got %+v ok=%v", res, ok)
+	}
+}

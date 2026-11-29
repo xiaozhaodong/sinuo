@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -275,5 +276,139 @@ func TestModelConsistency_ClientWriteFailureKeepsResponseDiagnostics(t *testing.
 	detail := waitRequestDetail(t, tracker, requestID, func(d tracking.RequestDetail) bool { return d.Status == "failed" })
 	if detail.ResponseModel != "claude-haiku-4-5" || detail.ResponseReasoning != "thinking:present" {
 		t.Fatalf("write failure must keep received response diagnostics, got model=%q reasoning=%q", detail.ResponseModel, detail.ResponseReasoning)
+	}
+}
+
+// 联网工具映射配置目标模型覆盖后：
+// 1. 直接命中主端点时把 gemini-4-neon 改写为 deepseek-flash 并记录完整诊断；
+// 2. 主端点因不支持模型返回 400（supported API model names）时，故障转移到异构备端点并叠加端点级改写规则。
+func TestModelConsistency_WebToolsTargetModelOverrideAndChainedFailover(t *testing.T) {
+	var primaryReceivedModel, backupReceivedModel string
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		primaryReceivedModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"The supported API model names are deepseek-v4-pro, but you passed deepseek-flash."}}`))
+	}))
+	t.Cleanup(primary.Close)
+
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		backupReceivedModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_web","type":"message","model":"claude-haiku-4-5","content":[{"type":"text","text":"search ok"}],"usage":{"input_tokens":10,"output_tokens":5}}`))
+	}))
+	t.Cleanup(backup.Close)
+
+	primaryCfg := endpointPipelineConfig("deepseek-web", primary.URL, 1)
+	backupCfg := endpointPipelineConfig("claude-web-backup", backup.URL, 2)
+	backupCfg.ModelRewriteRules = `[{"paths":["/v1/messages","/v1/messages/count_tokens"],"match":"exact","from":"deepseek-flash","to":"claude-haiku-4-5"}]`
+
+	handler, manager := newEndpointPipelineTestHandler(t, primaryCfg, backupCfg)
+	manager.SetRouteScopePolicy(pipelineRouteScopePolicy{scope: endpoint.RouteScope{
+		Kind:            endpoint.RouteScopeUpstreamGroup,
+		GroupID:         9,
+		GroupName:       "server_tool:web",
+		Members:         []string{"deepseek-web", "claude-web-backup"},
+		Mode:            endpoint.RouteModeAuto,
+		FallbackEnabled: true,
+		Model:           "gemini-4-neon",
+		MatchedKey:      "server_tool:web",
+		TargetModel:     "deepseek-flash",
+	}})
+	tracker := attachTracking(t, handler)
+
+	const requestID = "req-web-tools-chained"
+	reqBody := `{"model":"gemini-4-neon","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`
+	recorder := performTrackedClaudeRequest(t, handler, requestID, reqBody, false)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected backup 200, got %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if primaryReceivedModel != "deepseek-flash" {
+		t.Fatalf("primary must receive route target model deepseek-flash, got %q", primaryReceivedModel)
+	}
+	if backupReceivedModel != "claude-haiku-4-5" {
+		t.Fatalf("backup must receive chained rewritten model claude-haiku-4-5, got %q", backupReceivedModel)
+	}
+	detail := waitRequestDetail(t, tracker, requestID, func(d tracking.RequestDetail) bool { return d.Status == "completed" })
+	if detail.RequestModel != "gemini-4-neon" || detail.UpstreamModel != "claude-haiku-4-5" || detail.ResponseModel != "claude-haiku-4-5" {
+		t.Fatalf("unexpected model diagnostics: request=%q upstream=%q response=%q", detail.RequestModel, detail.UpstreamModel, detail.ResponseModel)
+	}
+}
+
+// 复现评审 P2：联网映射先改写为 web-alias，端点再改写为 bad-model 遭拒后，
+// 修正端点规则为 good-model，下一次请求应直接发往上游并返回 200，而非被旧负缓存 422 拦截。
+func TestModelConsistency_WebToolsEndpointRewriteFixDoesNotHitStale422(t *testing.T) {
+	var seenModels []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		seenModels = append(seenModels, model)
+		w.Header().Set("Content-Type", "application/json")
+		if model != "good-model" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"The supported API model names are good-model, but you passed ` + model + `."}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message","model":"good-model","content":[{"type":"text","text":"search ok"}],"usage":{"input_tokens":8,"output_tokens":4}}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	badRules := `[{"paths":["/v1/messages","/v1/messages/count_tokens"],"match":"exact","from":"web-alias","to":"bad-model"}]`
+	goodRules := `[{"paths":["/v1/messages","/v1/messages/count_tokens"],"match":"exact","from":"web-alias","to":"good-model"}]`
+	epCfg := endpointPipelineConfig("web-ep", upstream.URL, 1)
+	epCfg.ModelRewriteRules = badRules
+
+	handler, manager := newEndpointPipelineTestHandler(t, epCfg)
+	manager.SetRouteScopePolicy(pipelineRouteScopePolicy{scope: endpoint.RouteScope{
+		Kind:            endpoint.RouteScopeUpstreamGroup,
+		GroupID:         11,
+		GroupName:       "server_tool:web",
+		Members:         []string{"web-ep"},
+		Mode:            endpoint.RouteModeManualFixed,
+		Target:          "web-ep",
+		FallbackEnabled: false,
+		Model:           "gemini-4-neon",
+		MatchedKey:      "server_tool:web",
+		TargetModel:     "web-alias",
+	}})
+	tracker := attachTracking(t, handler)
+
+	reqBody := `{"model":"gemini-4-neon","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`
+
+	// 1. 首次请求因 bad-model 被拒，写入 (web-ep, bad-model) 负缓存
+	first := performTrackedClaudeRequest(t, handler, "req-stale-1", reqBody, false)
+	if first.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 after candidate rejection, got %d body=%s", first.Code, first.Body.String())
+	}
+
+	// 2. 修复前再次请求应命中 bad-model 负缓存直接返回 422（不再打上游）
+	second := performTrackedClaudeRequest(t, handler, "req-stale-2", reqBody, false)
+	if second.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 before fixing endpoint rule, got %d body=%s", second.Code, second.Body.String())
+	}
+	if len(seenModels) != 1 || seenModels[0] != "bad-model" {
+		t.Fatalf("expected upstream called once with bad-model before fix, got %v", seenModels)
+	}
+
+	// 3. 修正端点改写规则为 good-model 后，下一次请求必须立刻命中上游并返回 200
+	epCfg.ModelRewriteRules = goodRules
+	if err := manager.UpdateEndpointConfig("web-ep", epCfg); err != nil {
+		t.Fatalf("update endpoint rewrite rules failed: %v", err)
+	}
+	third := performTrackedClaudeRequest(t, handler, "req-stale-3", reqBody, false)
+	if third.Code != http.StatusOK {
+		t.Fatalf("expected 200 immediately after fixing rewrite rule, got %d body=%s", third.Code, third.Body.String())
+	}
+	if len(seenModels) != 2 || seenModels[1] != "good-model" {
+		t.Fatalf("expected upstream second call with good-model, got %v", seenModels)
+	}
+	detail := waitRequestDetail(t, tracker, "req-stale-3", func(d tracking.RequestDetail) bool { return d.Status == "completed" })
+	if detail.RequestModel != "gemini-4-neon" || detail.UpstreamModel != "good-model" || detail.ResponseModel != "good-model" {
+		t.Fatalf("unexpected model diagnostics after fix: request=%q upstream=%q response=%q", detail.RequestModel, detail.UpstreamModel, detail.ResponseModel)
 	}
 }

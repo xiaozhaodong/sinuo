@@ -55,8 +55,8 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 	scope := h.endpointManager.ResolveRouteScope(profile)
 	switch scope.Kind {
 	case endpoint.RouteScopeUpstreamGroup:
-		slog.Debug(fmt.Sprintf("🧭 [模型路由] [%s] model=%s key=%s web_tools=%v server_tools=%v -> 上游组 %s mode=%s target=%s",
-			connID, scope.Model, scope.MatchedKey, profile.WebTools, profile.ServerToolTypes, scope.GroupName, scope.Mode, scope.Target))
+		slog.Debug(fmt.Sprintf("🧭 [模型路由] [%s] model=%s key=%s target_model=%s web_tools=%v server_tools=%v -> 上游组 %s mode=%s target=%s",
+			connID, scope.Model, scope.MatchedKey, scope.TargetModel, profile.WebTools, profile.ServerToolTypes, scope.GroupName, scope.Mode, scope.Target))
 	case endpoint.RouteScopeUnassigned:
 		slog.Warn(fmt.Sprintf("🧭 [模型路由] [%s] model=%s web_tools=%v server_tools=%v 未分配上游组，返回 422", connID, scope.Model, profile.WebTools, profile.ServerToolTypes))
 	}
@@ -184,7 +184,7 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 		*r = *r.WithContext(context.WithValue(r.Context(), "selected_endpoint", ep.Config.Name))
 
 		resp, upstreamCancel, traceState, forwardErr := h.forwarder.ForwardForPipeline(
-			ctx, r, bodyBytes, target, isSSE, isSSE && shouldEnableEndpointTailDrain(r), lifecycleManager.bindAttemptTrace())
+			ctx, r, bodyBytes, target, scope.TargetModel, isSSE, isSSE && shouldEnableEndpointTailDrain(r), lifecycleManager.bindAttemptTrace())
 		recordEndpointUpstreamModel(lifecycleManager, traceState)
 		lifecycleManager.SetUpstreamResponse(resp)
 		releaseUpstream := func() {
@@ -233,7 +233,7 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 								ep = &endpoint.Endpoint{Config: target.Config()}
 								slog.Info(fmt.Sprintf("🔁 [429短重试] [%s] 端点 %s 等待 %s 后同端点重试", connID, ep.Config.Name, delay+pacedWait))
 								resp, upstreamCancel, traceState, forwardErr = h.forwarder.ForwardForPipeline(
-									ctx, r, bodyBytes, target, isSSE, isSSE && shouldEnableEndpointTailDrain(r), lifecycleManager.bindAttemptTrace())
+									ctx, r, bodyBytes, target, scope.TargetModel, isSSE, isSSE && shouldEnableEndpointTailDrain(r), lifecycleManager.bindAttemptTrace())
 								recordEndpointUpstreamModel(lifecycleManager, traceState)
 								lifecycleManager.SetUpstreamResponse(resp)
 								releaseUpstream = func() {
@@ -332,7 +332,8 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 			nextLegReason = decision.Reason
 			lifecycleManager.RecordFlowAttemptEnded(statusCode, decision.Reason)
 			lastErr = fmt.Errorf("%s: %s", decision.Reason, detail)
-			h.markEndpointFailure(ep.Config.Name, target.Revision(), target.FailureEpoch(), decision, profile, detail)
+			attemptProfile := profile.EffectiveProfileForEndpoint(scope.TargetModel, ep.Config.ModelRewriteRules)
+			h.markEndpointFailure(ep.Config.Name, target.Revision(), target.FailureEpoch(), decision, attemptProfile, detail)
 			h.endpointManager.RecordEndpointScheduleAttempt(connID, ep.Config.Name, endpoint.EndpointScheduleRuntimeTryNext, detail)
 			if i+1 < len(result.Candidates) && ctx.Err() == nil {
 				h.notifyFailover(FailoverEvent{
@@ -354,7 +355,8 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 			detail := endpointFailureDetail(forwardErr, resp, ep.Config.Name)
 			closeEndpointResponse(resp)
 			releaseUpstream()
-			h.markEndpointFailure(ep.Config.Name, target.Revision(), target.FailureEpoch(), decision, profile, detail)
+			attemptProfile := profile.EffectiveProfileForEndpoint(scope.TargetModel, ep.Config.ModelRewriteRules)
+			h.markEndpointFailure(ep.Config.Name, target.Revision(), target.FailureEpoch(), decision, attemptProfile, detail)
 			// 「真实码→500 + Retry-After」客户端重试控制转换仅此一份（§3.1）
 			*r = *r.WithContext(context.WithValue(r.Context(), "final_status_code", http.StatusInternalServerError))
 			lifecycleManager.FailRequest(decision.Reason, detail, http.StatusInternalServerError)

@@ -79,6 +79,7 @@ type ModelRouteBindingInfo struct {
 	AssignmentID   int64                    `json:"assignment_id"`
 	Kind           string                   `json:"kind"`
 	Model          string                   `json:"model"`
+	TargetModel    string                   `json:"target_model"`
 	Endpoints      []ModelRoutingMemberInfo `json:"endpoints"`
 	RouteMode      string                   `json:"route_mode"`
 	RouteTarget    string                   `json:"route_target"`
@@ -94,6 +95,7 @@ type ModelRouteBindingInfo struct {
 type ModelRouteBindingInput struct {
 	Kind        string   `json:"kind"`
 	Model       string   `json:"model"`
+	TargetModel string   `json:"target_model"`
 	Endpoints   []string `json:"endpoints"`
 	RouteMode   string   `json:"route_mode"`
 	RouteTarget string   `json:"route_target"`
@@ -246,7 +248,7 @@ func (a *App) ListModelRouteBindings() ([]ModelRouteBindingInfo, error) {
 			endpoints = append(endpoints, modelRoutingMemberInfo(svc.EndpointMember(name)))
 		}
 		result = append(result, ModelRouteBindingInfo{
-			AssignmentID: binding.AssignmentID, Kind: binding.Kind, Model: binding.Model, Endpoints: endpoints,
+			AssignmentID: binding.AssignmentID, Kind: binding.Kind, Model: binding.Model, TargetModel: binding.TargetModel, Endpoints: endpoints,
 			RouteMode: binding.RouteMode, RouteTarget: binding.RouteTarget,
 			Enabled: binding.Enabled, Note: binding.Note, SharedModels: binding.SharedModels,
 			LastEffective: binding.Runtime.LastEffectiveEndpoint, LastDecisionAt: formatTime(binding.Runtime.LastDecisionAt),
@@ -392,6 +394,7 @@ func modelRouteBindingInput(input ModelRouteBindingInput) service.ModelRouteBind
 	return service.ModelRouteBindingInput{
 		Kind:        input.Kind,
 		Model:       input.Model,
+		TargetModel: input.TargetModel,
 		Endpoints:   append([]string(nil), input.Endpoints...),
 		RouteMode:   input.RouteMode,
 		RouteTarget: input.RouteTarget,

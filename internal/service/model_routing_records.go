@@ -59,6 +59,7 @@ func normalizeAssignmentRecord(record *store.ModelRoutingAssignmentRecord) {
 		record.MatchType = modelrouting.MatchExact
 	}
 	record.ModelName = strings.TrimSpace(record.ModelName)
+	record.TargetModel = strings.TrimSpace(record.TargetModel)
 }
 
 func groupFromRecord(record *store.ModelUpstreamGroupRecord) (*modelrouting.Group, error) {
@@ -75,7 +76,7 @@ func groupFromRecord(record *store.ModelUpstreamGroupRecord) (*modelrouting.Grou
 
 func assignmentFromRecord(record *store.ModelRoutingAssignmentRecord) (*modelrouting.Assignment, error) {
 	return &modelrouting.Assignment{
-		ID: record.ID, ModelName: record.ModelName, GroupID: record.GroupID, Enabled: record.Enabled,
+		ID: record.ID, ModelName: record.ModelName, TargetModel: record.TargetModel, GroupID: record.GroupID, Enabled: record.Enabled,
 		Note: record.Note, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt,
 	}, nil
 }

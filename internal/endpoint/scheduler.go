@@ -526,7 +526,7 @@ func (m *Manager) PrepareRouteCandidates(ctx context.Context, profile RouteReque
 			record(target.config.Name, endpointDecisionSkipped, "manual_fixed_availability_disabled", time.Time{})
 			return result
 		}
-		if ok, reason, availableAt := m.classifyEndpointSnapshotRoutable(*target, profile); !ok {
+		if ok, reason, availableAt := m.classifyEndpointSnapshotRoutable(*target, profile, scope.TargetModel); !ok {
 			record(target.config.Name, endpointDecisionSkipped, "manual_fixed_"+reason, availableAt)
 			return result
 		}
@@ -545,7 +545,7 @@ func (m *Manager) PrepareRouteCandidates(ctx context.Context, profile RouteReque
 			record(scope.Target, endpointDecisionSkipped, "manual_preferred_target_missing", time.Time{})
 		} else if !target.config.IsAvailabilityEnabled() {
 			record(target.config.Name, endpointDecisionSkipped, "manual_preferred_availability_disabled", time.Time{})
-		} else if ok, reason, availableAt := m.classifyEndpointSnapshotRoutable(*target, profile); !ok {
+		} else if ok, reason, availableAt := m.classifyEndpointSnapshotRoutable(*target, profile, scope.TargetModel); !ok {
 			record(target.config.Name, endpointDecisionSkipped, "manual_preferred_"+reason, availableAt)
 		} else {
 			preferredTarget = target
@@ -572,7 +572,7 @@ func (m *Manager) PrepareRouteCandidates(ctx context.Context, profile RouteReque
 			record(candidate.config.Name, endpointDecisionSkipped, "auto_schedule_disabled", time.Time{})
 			continue
 		}
-		if ok, reason, availableAt := m.classifyEndpointSnapshotRoutable(candidate, profile); !ok {
+		if ok, reason, availableAt := m.classifyEndpointSnapshotRoutable(candidate, profile, scope.TargetModel); !ok {
 			record(candidate.config.Name, endpointDecisionSkipped, reason, availableAt)
 			continue
 		}
@@ -683,7 +683,7 @@ func orderEndpointScheduleDecisions(decisions []EndpointScheduleDecision, plans 
 	return ordered
 }
 
-func (m *Manager) classifyEndpointSnapshotRoutable(candidate endpointScheduleCandidateSnapshot, profile RouteRequestProfile) (bool, string, time.Time) {
+func (m *Manager) classifyEndpointSnapshotRoutable(candidate endpointScheduleCandidateSnapshot, profile RouteRequestProfile, routeTargetModel string) (bool, string, time.Time) {
 	now := time.Now()
 	blockingUntil := time.Time{}
 	if !candidate.status.GlobalCooldownUntil.IsZero() && now.Before(candidate.status.GlobalCooldownUntil) {
@@ -701,7 +701,8 @@ func (m *Manager) classifyEndpointSnapshotRoutable(candidate endpointScheduleCan
 			return false, "count_tokens_scoped_cooldown", until
 		}
 	}
-	if hit, failureClass, expiresAt := m.routeState.NegativeHitWithExpiry(candidate.config.Name, profile); hit {
+	effectiveProfile := profile.EffectiveProfileForEndpoint(routeTargetModel, candidate.config.ModelRewriteRules)
+	if hit, failureClass, expiresAt := m.routeState.NegativeHitWithExpiry(candidate.config.Name, effectiveProfile); hit {
 		return false, "negative_cache_" + failureClass, expiresAt
 	}
 	return true, "", time.Time{}

@@ -283,6 +283,46 @@ func TestForwarder_PrepareBodyForEndpoint_RewritesConfiguredClaudeModel(t *testi
 	}
 }
 
+func TestForwarder_PrepareBodyForEndpointWithModel_RouteAndChainedRewrite(t *testing.T) {
+	bodyBytes := []byte(`{"model":"gemini-4-neon","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`)
+
+	// 1. 仅路由级覆盖（目标端点无端点级改写规则）
+	plainEp := &endpoint.Endpoint{Config: config.EndpointConfig{Name: "deepseek"}}
+	got, upstream := prepareBodyForEndpointWithModel("/v1/messages", bodyBytes, plainEp, "deepseek-flash")
+	if upstream != "deepseek-flash" {
+		t.Fatalf("expected upstream model deepseek-flash, got %q", upstream)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(got, &payload); err != nil || payload["model"] != "deepseek-flash" {
+		t.Fatalf("expected rewritten body model deepseek-flash, got %s err=%v", string(got), err)
+	}
+
+	// 2. 链式改写：路由覆盖 deepseek-flash 后，再叠加异构备端点的精确规则 deepseek-flash -> claude-haiku-4-5
+	backupRules := `[{"paths":["/v1/messages","/v1/messages/count_tokens"],"match":"exact","from":"deepseek-flash","to":"claude-haiku-4-5"}]`
+	backupEp := &endpoint.Endpoint{Config: config.EndpointConfig{Name: "claude-backup", ModelRewriteRules: backupRules}}
+	got, upstream = prepareBodyForEndpointWithModel("/v1/messages", bodyBytes, backupEp, "deepseek-flash")
+	if upstream != "claude-haiku-4-5" {
+		t.Fatalf("expected chained upstream model claude-haiku-4-5, got %q", upstream)
+	}
+	payload = nil
+	if err := json.Unmarshal(got, &payload); err != nil || payload["model"] != "claude-haiku-4-5" {
+		t.Fatalf("expected chained body model claude-haiku-4-5, got %s err=%v", string(got), err)
+	}
+
+	// 3. 路由覆盖模型与请求原模型一致时视为无改写
+	sameBody := []byte(`{"model":"deepseek-flash","messages":[]}`)
+	if got, upstream := prepareBodyForEndpointWithModel("/v1/messages", sameBody, plainEp, "deepseek-flash"); !bytes.Equal(got, sameBody) || upstream != "" {
+		t.Fatalf("same model override must be a no-op, got body=%s upstream=%q", string(got), upstream)
+	}
+
+	// 4. 端点级规则损坏时不能丢弃路由级覆盖模型
+	brokenEp := &endpoint.Endpoint{Config: config.EndpointConfig{Name: "broken", ModelRewriteRules: `{"from":`}}
+	got, upstream = prepareBodyForEndpointWithModel("/v1/messages", bodyBytes, brokenEp, "deepseek-flash")
+	if upstream != "deepseek-flash" {
+		t.Fatalf("invalid endpoint rules must not drop route target model, got %q", upstream)
+	}
+}
+
 func TestForwarder_ForwardForPipelineUsesAdmittedSnapshotAfterLiveEdit(t *testing.T) {
 	oldRequest := make(chan http.Header, 1)
 	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +363,7 @@ func TestForwarder_ForwardForPipelineUsesAdmittedSnapshotAfterLiveEdit(t *testin
 
 	body := []byte(`{"model":"claude-test","messages":[]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
-	resp, _, _, err := forwarder.ForwardForPipeline(context.Background(), req, body, target, false, false, nil)
+	resp, _, _, err := forwarder.ForwardForPipeline(context.Background(), req, body, target, "", false, false, nil)
 	if err != nil {
 		t.Fatalf("forward admitted snapshot: %v", err)
 	}
@@ -399,7 +439,7 @@ func TestForwarder_ForwardForPipeline_NonSSETimeoutCoversResponseBody(t *testing
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader([]byte(`{"stream":false}`)))
 
-	resp, release, _, err := forwarder.ForwardForPipeline(context.Background(), req, []byte(`{"stream":false}`), target, false, false, nil)
+	resp, release, _, err := forwarder.ForwardForPipeline(context.Background(), req, []byte(`{"stream":false}`), target, "", false, false, nil)
 	if err != nil {
 		t.Fatalf("expected response headers before timeout, got %v", err)
 	}
@@ -441,7 +481,7 @@ func TestForwarder_ForwardForPipeline_SSEIgnoresEndpointTotalTimeout(t *testing.
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader([]byte(`{"stream":true}`)))
 
-	resp, release, _, err := forwarder.ForwardForPipeline(context.Background(), req, []byte(`{"stream":true}`), target, true, false, nil)
+	resp, release, _, err := forwarder.ForwardForPipeline(context.Background(), req, []byte(`{"stream":true}`), target, "", true, false, nil)
 	if err != nil {
 		t.Fatalf("SSE request should not use endpoint total timeout: %v", err)
 	}

@@ -13,7 +13,12 @@ const ModelCell = ({ binding }) => (
         <span className={`flex min-w-0 items-center gap-1.5 ${binding.note ? 'max-w-[70%] shrink-0' : 'flex-1'}`}>
           <Globe size={13} className="shrink-0 text-accent" />
           <span className="shrink-0 whitespace-nowrap">联网工具</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-muted" title="请求 tools 里带 web_search / web_fetch 时优先命中，不看模型名">web_search / web_fetch</span>
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-muted"
+            title={binding.target_model ? `覆盖模型：${binding.target_model}（请求 tools 里带 web_search / web_fetch 时优先命中）` : '请求 tools 里带 web_search / web_fetch 时优先命中，不看模型名'}
+          >
+            {binding.target_model ? `→ ${binding.target_model}` : 'web_search / web_fetch'}
+          </span>
         </span>
       ) : <span className={`min-w-0 truncate font-mono text-[12.5px] ${binding.note ? 'max-w-[70%] shrink-0' : 'flex-1'}`} title={binding.model}>{binding.model}</span>}
       {binding.note && <span className="min-w-0 flex-1 truncate text-[11px] text-fg-muted" title={binding.note}>{binding.note}</span>}

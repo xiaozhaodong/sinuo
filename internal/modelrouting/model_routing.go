@@ -90,13 +90,14 @@ type Group struct {
 
 // Assignment 分配：把一个模型显式指向一个上游组。
 type Assignment struct {
-	ID        int64     `json:"id"`
-	ModelName string    `json:"model_name"`
-	GroupID   int64     `json:"group_id"`
-	Enabled   bool      `json:"enabled"`
-	Note      string    `json:"note"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          int64     `json:"id"`
+	ModelName   string    `json:"model_name"`
+	TargetModel string    `json:"target_model"`
+	GroupID     int64     `json:"group_id"`
+	Enabled     bool      `json:"enabled"`
+	Note        string    `json:"note"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // Settings 模型路由单一开关。
@@ -438,6 +439,21 @@ func ValidateAssignment(assignment Assignment, matchType string, siblings []Assi
 				return fmt.Errorf("联网工具映射已经存在，只能配置一条")
 			}
 			return fmt.Errorf("模型 %q 已经分配过上游组", model)
+		}
+	}
+
+	if targetModel := strings.TrimSpace(assignment.TargetModel); targetModel != "" {
+		if normalized != WebToolsKey {
+			return fmt.Errorf("只有联网工具映射支持设置覆盖模型")
+		}
+		if len([]rune(targetModel)) > MaxModelNameLen {
+			return fmt.Errorf("覆盖模型名不能超过 %d 个字符", MaxModelNameLen)
+		}
+		if strings.IndexFunc(targetModel, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			return fmt.Errorf("覆盖模型名 %q 不能包含空白或控制字符", targetModel)
+		}
+		if IsReservedKey(targetModel) {
+			return fmt.Errorf("覆盖模型名不能以保留前缀 %q 开头", ReservedKeyPrefix)
 		}
 	}
 

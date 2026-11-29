@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"sinuo/internal/modelrewrite"
 )
 
 const (
@@ -33,6 +35,27 @@ type RouteRequestProfile struct {
 	// 模型路由据此优先命中「联网工具」映射。
 	ServerToolTypes []string
 	WebTools        bool
+}
+
+// WithEffectiveModel 返回应用路由层模型覆盖后的请求画像，供负缓存按实际出站模型隔离键。
+func (p RouteRequestProfile) WithEffectiveModel(targetModel string) RouteRequestProfile {
+	if targetModel = strings.TrimSpace(targetModel); targetModel != "" {
+		p.Model = targetModel
+	}
+	return p
+}
+
+// EffectiveProfileForEndpoint 计算某端点经「路由层覆盖 → 端点级模型改写」后的最终出站画像，
+// 供候选筛选与失败负缓存共用同一最终出站模型键；修正端点改写规则后旧负缓存立即失效。
+func (p RouteRequestProfile) EffectiveProfileForEndpoint(routeTargetModel, endpointRewriteRules string) RouteRequestProfile {
+	effective := p.WithEffectiveModel(routeTargetModel)
+	if effective.Model == "" || strings.TrimSpace(endpointRewriteRules) == "" || !modelRoutingAppliesTo(effective.Path) {
+		return effective
+	}
+	if target, rewritten, err := modelrewrite.Rewrite(endpointRewriteRules, effective.Path, effective.Model); err == nil && rewritten {
+		effective.Model = target
+	}
+	return effective
 }
 
 type RouteBlock struct {
@@ -290,6 +313,7 @@ func (m *Manager) GetRouteBlock(profile RouteRequestProfile) *RouteBlock {
 	}
 	ep.mutex.RLock()
 	hardEnabled := ep.Config.IsAvailabilityEnabled()
+	rewriteRules := ep.Config.ModelRewriteRules
 	ep.mutex.RUnlock()
 	if !hardEnabled {
 		return &RouteBlock{
@@ -300,7 +324,8 @@ func (m *Manager) GetRouteBlock(profile RouteRequestProfile) *RouteBlock {
 			Reason:     "manual_fixed_endpoint_disabled",
 		}
 	}
-	if hit, reason := m.routeState.HasNegativeHit(scope.Target, profile); hit {
+	effectiveProfile := profile.EffectiveProfileForEndpoint(scope.TargetModel, rewriteRules)
+	if hit, reason := m.routeState.HasNegativeHit(scope.Target, effectiveProfile); hit {
 		return &RouteBlock{
 			StatusCode: http.StatusUnprocessableEntity,
 			Code:       "endpoint_capability_mismatch",
@@ -311,7 +336,7 @@ func (m *Manager) GetRouteBlock(profile RouteRequestProfile) *RouteBlock {
 	}
 	// 复用统一的 path-aware 可路由判定：messages cooldown 不阻断 count_tokens，
 	// count_tokens scoped cooldown 也必须得到明确的 manual-fixed RouteBlock。
-	if routable, reason, availableAt := m.classifyEndpointRoutable(ep, profile); !routable {
+	if routable, reason, availableAt := m.classifyEndpointRoutable(ep, effectiveProfile); !routable {
 		return &RouteBlock{
 			StatusCode: http.StatusServiceUnavailable,
 			Code:       "route_blocked_manual_fixed",

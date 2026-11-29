@@ -38,13 +38,13 @@ func (f *trayBindingFake) UpdateCodexModelRouteBinding(_ int64, input CodexModel
 }
 
 func TestTray_ClaudePatchReadsCurrentMembersAndPreservesFields(t *testing.T) {
-	fake := &trayBindingFake{claude: []ModelRouteBindingInfo{{AssignmentID: 7, Kind: "web_tools", Model: "", Enabled: true,
+	fake := &trayBindingFake{claude: []ModelRouteBindingInfo{{AssignmentID: 7, Kind: "web_tools", Model: "", TargetModel: "deepseek-flash", Enabled: true,
 		Endpoints: []ModelRoutingMemberInfo{{Name: "new-member"}, {Name: "second"}}, Note: "主窗口刚刚编辑", RouteMode: "auto"}}}
 	action := tray.Action{Kind: "claude_binding", ID: 7, Mode: "manual_preferred", Target: "new-member"}
 	if err := updateTrayClaudeBinding(fake, action); err != nil {
 		t.Fatal(err)
 	}
-	want := ModelRouteBindingInput{Kind: "web_tools", Model: "", Endpoints: []string{"new-member", "second"},
+	want := ModelRouteBindingInput{Kind: "web_tools", Model: "", TargetModel: "deepseek-flash", Endpoints: []string{"new-member", "second"},
 		Enabled: true, Note: "主窗口刚刚编辑", RouteMode: "manual_preferred", RouteTarget: "new-member"}
 	if fake.writes != 1 || !reflect.DeepEqual(fake.claudeInput, want) {
 		t.Fatalf("必须一次写入且保留读回字段: %+v", fake)

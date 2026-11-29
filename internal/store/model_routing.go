@@ -38,15 +38,16 @@ type ModelUpstreamGroupRecord struct {
 
 // ModelRoutingAssignmentRecord 是模型到上游组分配的持久化记录。
 type ModelRoutingAssignmentRecord struct {
-	ID        int64     `json:"id"`
-	Family    string    `json:"family"`
-	MatchType string    `json:"match_type"`
-	ModelName string    `json:"model_name"`
-	GroupID   int64     `json:"group_id"`
-	Enabled   bool      `json:"enabled"`
-	Note      string    `json:"note"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          int64     `json:"id"`
+	Family      string    `json:"family"`
+	MatchType   string    `json:"match_type"`
+	ModelName   string    `json:"model_name"`
+	TargetModel string    `json:"target_model"`
+	GroupID     int64     `json:"group_id"`
+	Enabled     bool      `json:"enabled"`
+	Note        string    `json:"note"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // ModelRoutingStore 定义模型路由设置、组和分配的存储接口。
@@ -164,6 +165,11 @@ func (s *SQLiteModelRoutingStore) ensureSchema(ctx context.Context) error {
 				return err
 			}
 		}
+		if idx == 4 {
+			if err := ensureAssignmentTargetModelColumn(ctx, s.db); err != nil {
+				return err
+			}
+		}
 	}
 	s.schemaReady = true
 	return nil
@@ -196,6 +202,7 @@ func modelRoutingSchemaStatements() []string {
 			family TEXT NOT NULL DEFAULT 'claude' CHECK (family IN ('claude', 'codex')),
 			match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'prefix')),
 			model_name TEXT NOT NULL CHECK (length(trim(model_name)) > 0),
+			target_model TEXT NOT NULL DEFAULT '',
 			group_id INTEGER NOT NULL,
 			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
 			note TEXT NOT NULL DEFAULT '',
@@ -250,6 +257,33 @@ func ensureCodexEnabledColumn(ctx context.Context, db *sql.DB) error {
 	}
 	if _, err := db.ExecContext(ctx, `ALTER TABLE model_routing_settings ADD COLUMN codex_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return fmt.Errorf("add codex_enabled setting failed: %w", err)
+	}
+	return nil
+}
+
+func ensureAssignmentTargetModelColumn(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(model_routing_assignments)`)
+	if err != nil {
+		return fmt.Errorf("inspect model routing assignments schema failed: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var defaultValue interface{}
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultValue, &pk); err != nil {
+			return fmt.Errorf("scan model routing assignments schema failed: %w", err)
+		}
+		if name == "target_model" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate model routing assignments schema failed: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE model_routing_assignments ADD COLUMN target_model TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add target_model column failed: %w", err)
 	}
 	return nil
 }
@@ -395,7 +429,7 @@ func (s *SQLiteModelRoutingStore) ListAssignments(ctx context.Context) ([]*Model
 		return nil, err
 	}
 	rows, err := s.getQuerier().QueryContext(ctx, `
-		SELECT id, family, match_type, model_name, group_id, enabled, note,
+		SELECT id, family, match_type, model_name, target_model, group_id, enabled, note,
 			CAST(created_at AS TEXT), CAST(updated_at AS TEXT)
 		FROM model_routing_assignments ORDER BY id`)
 	if err != nil {
@@ -421,7 +455,7 @@ func (s *SQLiteModelRoutingStore) GetAssignment(ctx context.Context, id int64) (
 		return nil, err
 	}
 	return scanModelRoutingAssignment(s.getQuerier().QueryRowContext(ctx, `
-		SELECT id, family, match_type, model_name, group_id, enabled, note,
+		SELECT id, family, match_type, model_name, target_model, group_id, enabled, note,
 			CAST(created_at AS TEXT), CAST(updated_at AS TEXT)
 		FROM model_routing_assignments WHERE id = ?`, id))
 }
@@ -440,8 +474,8 @@ func (s *SQLiteModelRoutingStore) CreateAssignment(ctx context.Context, record *
 		record.MatchType = "exact"
 	}
 	result, err := s.getQuerier().ExecContext(ctx, `
-		INSERT INTO model_routing_assignments (family, match_type, model_name, group_id, enabled, note)
-		VALUES (?, ?, ?, ?, ?, ?)`, record.Family, record.MatchType, record.ModelName, record.GroupID, boolToInt(record.Enabled), record.Note)
+		INSERT INTO model_routing_assignments (family, match_type, model_name, target_model, group_id, enabled, note)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, record.Family, record.MatchType, record.ModelName, record.TargetModel, record.GroupID, boolToInt(record.Enabled), record.Note)
 	if err != nil {
 		return nil, fmt.Errorf("create model routing assignment failed: %w", err)
 	}
@@ -461,9 +495,9 @@ func (s *SQLiteModelRoutingStore) UpdateAssignment(ctx context.Context, record *
 	}
 	result, err := s.getQuerier().ExecContext(ctx, `
 		UPDATE model_routing_assignments
-		SET family = ?, match_type = ?, model_name = ?, group_id = ?, enabled = ?, note = ?,
+		SET family = ?, match_type = ?, model_name = ?, target_model = ?, group_id = ?, enabled = ?, note = ?,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')
-		WHERE id = ?`, record.Family, record.MatchType, record.ModelName, record.GroupID, boolToInt(record.Enabled), record.Note, record.ID)
+		WHERE id = ?`, record.Family, record.MatchType, record.ModelName, record.TargetModel, record.GroupID, boolToInt(record.Enabled), record.Note, record.ID)
 	if err != nil {
 		return fmt.Errorf("update model routing assignment failed: %w", err)
 	}
@@ -535,7 +569,7 @@ func scanModelRoutingAssignment(row modelRoutingRowScanner) (*ModelRoutingAssign
 	record := &ModelRoutingAssignmentRecord{}
 	var enabled int
 	var createdAt, updatedAt string
-	if err := row.Scan(&record.ID, &record.Family, &record.MatchType, &record.ModelName, &record.GroupID, &enabled, &record.Note, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&record.ID, &record.Family, &record.MatchType, &record.ModelName, &record.TargetModel, &record.GroupID, &enabled, &record.Note, &createdAt, &updatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}

@@ -463,6 +463,7 @@ const normalizeModelRouteBinding = (binding = {}) => ({
   assignment_id: parseEntityId(binding.assignment_id ?? binding.assignmentId),
   kind: binding.kind || binding.Kind || 'model',
   model: binding.model || binding.Model || '',
+  target_model: binding.target_model || binding.targetModel || '',
   endpoints: (binding.endpoints || binding.Endpoints || []).map(normalizeRoutingEndpoint),
   route_mode: binding.route_mode || binding.routeMode || 'auto',
   route_target: binding.route_target || binding.routeTarget || '',
@@ -478,6 +479,7 @@ const normalizeModelRouteBinding = (binding = {}) => ({
 const toModelRouteBindingPayload = (input = {}) => ({
   kind: input.kind || 'model',
   model: (input.model || '').trim(),
+  target_model: (input.kind || 'model') === 'web_tools' ? (input.target_model || input.targetModel || '').trim() : '',
   endpoints: (input.endpoints || []).map((name) => String(name).trim()).filter(Boolean),
   route_mode: input.route_mode || input.routeMode || 'auto',
   // 自动模式下后端拒收非空目标，这里先归零，避免用户切回自动时被校验打回。

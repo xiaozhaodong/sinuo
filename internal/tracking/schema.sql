@@ -614,6 +614,7 @@ CREATE TABLE IF NOT EXISTS model_routing_assignments (
     family TEXT NOT NULL DEFAULT 'claude' CHECK (family IN ('claude', 'codex')),
     match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'prefix')),
     model_name TEXT NOT NULL CHECK (length(trim(model_name)) > 0),
+    target_model TEXT NOT NULL DEFAULT '',
     group_id INTEGER NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     note TEXT NOT NULL DEFAULT '',

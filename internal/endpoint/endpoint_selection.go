@@ -31,9 +31,14 @@ func (m *Manager) shouldSkipByRouteProfile(endpoint *Endpoint, profile *RouteReq
 	if endpoint == nil || profile == nil {
 		return false
 	}
-	if hit, reason := m.routeState.HasNegativeHit(endpoint.Config.Name, *profile); hit {
+	endpoint.mutex.RLock()
+	name := endpoint.Config.Name
+	rewriteRules := endpoint.Config.ModelRewriteRules
+	endpoint.mutex.RUnlock()
+	effectiveProfile := profile.EffectiveProfileForEndpoint("", rewriteRules)
+	if hit, reason := m.routeState.HasNegativeHit(name, effectiveProfile); hit {
 		slog.Info(fmt.Sprintf("⏭️ [路由负向缓存] 跳过端点: %s, reason=%s, model=%s, path=%s",
-			endpoint.Config.Name, reason, profile.Model, profile.Path))
+			name, reason, effectiveProfile.Model, effectiveProfile.Path))
 		return true
 	}
 	return false

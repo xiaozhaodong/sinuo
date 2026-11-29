@@ -52,6 +52,7 @@ export const createBindingDraft = (binding) => ({
   assignmentId: binding?.assignment_id ?? null,
   kind: binding?.kind || 'model',
   model: isWebToolsBinding(binding) ? '' : binding?.model || '',
+  targetModel: isWebToolsBinding(binding) ? binding?.target_model || '' : '',
   endpoints: endpointNames(binding),
   routeMode: binding?.route_mode || 'auto',
   routeTarget: binding?.route_target || '',
@@ -85,6 +86,12 @@ export const validateBindingDraft = (draft, existingBindings = []) => {
   const others = existingBindings.filter((item) => item.assignment_id !== draft.assignmentId);
   if (draft.kind === 'web_tools') {
     if (others.some(isWebToolsBinding)) return '联网工具映射已经存在，只能配置一条';
+    const targetModel = (draft.targetModel || '').trim();
+    if (targetModel) {
+      if (targetModel.length > MODEL_NAME_MAX) return `覆盖模型名不能超过 ${MODEL_NAME_MAX} 个字符`;
+      if (/[\s\p{Cc}]/u.test(targetModel)) return '覆盖模型名不能包含空格或控制字符';
+      if (targetModel.toLowerCase().startsWith('server_tool:')) return '覆盖模型名不能以保留前缀 server_tool: 开头';
+    }
   } else {
     const model = (draft.model || '').trim();
     if (!model) return '请输入模型名';
@@ -109,6 +116,7 @@ export const validateBindingDraft = (draft, existingBindings = []) => {
 export const bindingPayload = (draft) => ({
   kind: draft.kind || 'model',
   model: draft.kind === 'web_tools' ? '' : (draft.model || '').trim(),
+  target_model: draft.kind === 'web_tools' ? (draft.targetModel || '').trim() : '',
   endpoints: draft.endpoints,
   route_mode: draft.routeMode,
   route_target: draft.routeMode === 'auto' ? '' : draft.routeTarget,

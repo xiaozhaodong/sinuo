@@ -28,6 +28,7 @@ const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = fal
   const [draft, setDraft] = useState(() => createBindingDraft(binding));
   const [error, setError] = useState('');
   const modelInputRef = useRef(null);
+  const targetModelInputRef = useRef(null);
 
   const noteInputRef = useRef(null);
 
@@ -79,19 +80,27 @@ const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = fal
     <Sheet title={draft.assignmentId ? '编辑模型映射' : '新建模型映射'}
       label={draft.assignmentId ? '编辑模型映射' : '新建模型映射'} width={640} closeLabel="关闭" overlayLabel="关闭编辑弹窗"
       subtitle={isWebTools ? '带 web_search / web_fetch 工具的 Claude 请求只会在这里选中的端点之间调度，优先于模型映射。' : '该模型的 Claude 请求只会在这里选中的端点之间调度。'}
-      onClose={onClose} initialFocusRef={isWebTools ? noteInputRef : modelInputRef}
+      onClose={onClose} initialFocusRef={isWebTools ? targetModelInputRef : modelInputRef}
       footerStart={error && <span role="alert" className="flex items-start gap-2 text-danger"><AlertTriangle size={14} className="shrink-0" />{error}</span>}
       footer={<><Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>取消</Button><Button size="sm" onClick={submit} loading={busy}>保存</Button></>}>
       <FormSection title="匹配方式">
         <FormFieldRow label="匹配方式">
           <CustomSelect options={kindOptions} value={draft.kind} disabled={busy || Boolean(draft.assignmentId)} size="sm" className="w-full"
-            onChange={(kind) => patch({ ...draft, kind, model: kind === 'web_tools' ? '' : draft.model })} />
+            onChange={(kind) => patch({ ...draft, kind, model: kind === 'web_tools' ? '' : draft.model, targetModel: kind === 'web_tools' ? draft.targetModel : '' })} />
         </FormFieldRow>
         <FormFieldRow label={isWebTools ? '匹配条件' : '模型名（精确匹配，大小写不敏感）'} htmlFor="model-binding-name">
           <input id="model-binding-name" ref={modelInputRef} className="desk-field w-full font-mono"
             value={isWebTools ? 'tools[].type = web_search_* / web_fetch_*' : draft.model} disabled={busy || isWebTools} readOnly={isWebTools}
             onChange={(event) => patch({ ...draft, model: event.target.value })} placeholder="claude-opus-4-5" />
         </FormFieldRow>
+        {isWebTools && (
+          <FormFieldRow label="覆盖模型（可选）" htmlFor="model-binding-target-model"
+            hint="留空保持请求原模型；填写后会将联网请求改写为该模型再发往上游，仍可叠加端点级模型改写。">
+            <input id="model-binding-target-model" ref={targetModelInputRef} className="desk-field w-full font-mono"
+              value={draft.targetModel} disabled={busy}
+              onChange={(event) => patch({ ...draft, targetModel: event.target.value })} placeholder="例如：deepseek-flash（留空不改写）" />
+          </FormFieldRow>
+        )}
         <FormFieldRow label="从现有模型复制端点">
           <CustomSelect options={copySources.map((item) => ({ value: item.assignment_id, label: `${bindingDisplayName(item)}（${item.endpoints.length} 个端点）` }))}
             value="" disabled={busy || copySources.length === 0} size="sm" placeholder={copySources.length === 0 ? '暂无可复制的模型' : '选择模型...'} className="w-full" onChange={copyFrom} />

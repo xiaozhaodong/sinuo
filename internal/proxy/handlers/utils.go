@@ -45,7 +45,17 @@ func IsModelUnsupportedError(errText string) bool {
 		strings.Contains(lower, "model is not supported") ||
 		strings.Contains(lower, "unsupported model") ||
 		strings.Contains(lower, "do not have access to model") ||
-		strings.Contains(lower, "does not have access to model")
+		strings.Contains(lower, "does not have access to model") ||
+		isSupportedModelListMismatchError(lower)
+}
+
+// isSupportedModelListMismatchError 匹配上游明确列举支持模型并拒绝所传模型的报错，
+// 如 "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed gemini-4-neon."。
+// 必须同时包含拒绝所传模型的子句，避免把 403 鉴权报错中提及模型文档/列表的提示误判为模型不支持。
+func isSupportedModelListMismatchError(lower string) bool {
+	hasSupportedList := strings.Contains(lower, "supported api model names are") ||
+		strings.Contains(lower, "supported model names are")
+	return hasSupportedList && strings.Contains(lower, "but you passed")
 }
 
 // GetStatusCodeFromError 从错误和响应中提取状态码

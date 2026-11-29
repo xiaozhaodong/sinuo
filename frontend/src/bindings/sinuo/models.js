@@ -642,6 +642,7 @@ import * as tracking$0 from "./internal/tracking/models.js";
  * @property {number} assignment_id
  * @property {string} kind
  * @property {string} model
+ * @property {string} target_model
  * @property {ModelRoutingMemberInfo[] | null} endpoints
  * @property {string} route_mode
  * @property {string} route_target
@@ -658,6 +659,7 @@ import * as tracking$0 from "./internal/tracking/models.js";
  * @typedef {Object} ModelRouteBindingInput
  * @property {string} kind
  * @property {string} model
+ * @property {string} target_model
  * @property {string[] | null} endpoints
  * @property {string} route_mode
  * @property {string} route_target

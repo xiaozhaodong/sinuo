@@ -799,6 +799,7 @@ func (s *SQLiteAdapter) ensureModelRoutingSchema(ctx context.Context) error {
 			family TEXT NOT NULL DEFAULT 'claude' CHECK (family IN ('claude', 'codex')),
 			match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'prefix')),
 			model_name TEXT NOT NULL CHECK (length(trim(model_name)) > 0),
+			target_model TEXT NOT NULL DEFAULT '',
 			group_id INTEGER NOT NULL,
 			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
 			note TEXT NOT NULL DEFAULT '',
@@ -831,6 +832,34 @@ func (s *SQLiteAdapter) ensureModelRoutingSchema(ctx context.Context) error {
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("failed to ensure model routing schema: %w", err)
+		}
+	}
+	// 旧库的 assignments 表可能已存在但还没有联网工具覆盖模型列。
+	var hasTargetModel bool
+	assignmentRows, err := s.db.QueryContext(ctx, `PRAGMA table_info(model_routing_assignments)`)
+	if err != nil {
+		return fmt.Errorf("inspect model routing assignments schema failed: %w", err)
+	}
+	for assignmentRows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var defaultValue interface{}
+		if err := assignmentRows.Scan(&cid, &name, &colType, &notNull, &defaultValue, &pk); err != nil {
+			_ = assignmentRows.Close()
+			return err
+		}
+		if name == "target_model" {
+			hasTargetModel = true
+		}
+	}
+	if err := assignmentRows.Err(); err != nil {
+		_ = assignmentRows.Close()
+		return fmt.Errorf("iterate model routing assignments schema failed: %w", err)
+	}
+	_ = assignmentRows.Close()
+	if !hasTargetModel {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE model_routing_assignments ADD COLUMN target_model TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add target_model column failed: %w", err)
 		}
 	}
 	return nil

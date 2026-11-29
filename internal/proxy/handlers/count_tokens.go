@@ -257,22 +257,23 @@ func (h *CountTokensHandler) attemptEndpoint(ctx context.Context, r *http.Reques
 
 	errorBody, _ := io.ReadAll(resp.Body)
 	errorText := string(errorBody)
+	attemptProfile := profile.EffectiveProfileForEndpoint("", ep.Config.ModelRewriteRules)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		// §10 规则 4：凭据两个 path 共用，认证失败写端点全局 auth cooldown
 		h.recordAuthCooldown(ep.Config.Name, target.Revision(), target.FailureEpoch(), connID)
 	case isCountTokensUnsupported(resp.StatusCode, errorText):
 		// 须在 403 鉴权和 >=500 之前判定：明确的路径能力错误不应连坐 messages。
-		h.recordCountTokensNegativeHit(ep.Config.Name, target.Revision(), endpoint.FailureClassCountTokensUnsupported, profile, errorText, connID)
+		h.recordCountTokensNegativeHit(ep.Config.Name, target.Revision(), endpoint.FailureClassCountTokensUnsupported, attemptProfile, errorText, connID)
 	case resp.StatusCode == http.StatusForbidden && IsModelUnsupportedError(errorText):
 		// 403 也可能表示当前模型不可用；按模型负缓存，不写全局 auth cooldown。
-		h.recordCountTokensNegativeHit(ep.Config.Name, target.Revision(), endpoint.FailureClassModelUnsupported, profile, errorText, connID)
+		h.recordCountTokensNegativeHit(ep.Config.Name, target.Revision(), endpoint.FailureClassModelUnsupported, attemptProfile, errorText, connID)
 	case resp.StatusCode == http.StatusForbidden:
 		h.recordAuthCooldown(ep.Config.Name, target.Revision(), target.FailureEpoch(), connID)
 	case resp.StatusCode == http.StatusTooManyRequests:
 		h.recordScopedSoftFailure(ep.Config.Name, target.Revision(), target.FailureEpoch(), endpoint.SoftFailureCategoryRateLimit, parseCountTokensRetryAfter(resp))
 	case resp.StatusCode >= http.StatusBadRequest && resp.StatusCode < http.StatusInternalServerError && IsModelUnsupportedError(errorText):
-		h.recordCountTokensNegativeHit(ep.Config.Name, target.Revision(), endpoint.FailureClassModelUnsupported, profile, errorText, connID)
+		h.recordCountTokensNegativeHit(ep.Config.Name, target.Revision(), endpoint.FailureClassModelUnsupported, attemptProfile, errorText, connID)
 	case resp.StatusCode >= http.StatusInternalServerError:
 		h.recordScopedSoftFailure(ep.Config.Name, target.Revision(), target.FailureEpoch(), endpoint.SoftFailureCategoryServerError, 0)
 	}

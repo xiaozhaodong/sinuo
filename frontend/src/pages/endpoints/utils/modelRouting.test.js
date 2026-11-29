@@ -35,6 +35,7 @@ test('draft is built from the binding view without leaking group concepts', () =
     assignmentId: 7,
     kind: 'model',
     model: 'claude-opus-4-5',
+    targetModel: '',
     endpoints: ['relay-a', 'relay-b'],
     routeMode: 'manual_fixed',
     routeTarget: 'relay-b',
@@ -42,7 +43,7 @@ test('draft is built from the binding view without leaking group concepts', () =
     note: '主力'
   });
   assert.deepEqual(createBindingDraft(), {
-    assignmentId: null, kind: 'model', model: '', endpoints: [], routeMode: 'auto', routeTarget: '', enabled: true, note: ''
+    assignmentId: null, kind: 'model', model: '', targetModel: '', endpoints: [], routeMode: 'auto', routeTarget: '', enabled: true, note: ''
   });
 });
 
@@ -128,7 +129,7 @@ test('patchBindingPayload keeps the endpoint set and normalizes the target', () 
     note: '主力'
   };
   assert.deepEqual(patchBindingPayload(binding, { route_mode: 'auto' }), {
-    kind: 'model', model: 'claude-opus-4-5', endpoints: ['relay-a', 'relay-b'], route_mode: 'auto', route_target: '', enabled: true, note: '主力'
+    kind: 'model', model: 'claude-opus-4-5', target_model: '', endpoints: ['relay-a', 'relay-b'], route_mode: 'auto', route_target: '', enabled: true, note: '主力'
   });
   assert.equal(patchBindingPayload(binding, { route_mode: 'manual_preferred', route_target: 'relay-a' }).route_target, 'relay-a');
   assert.equal(patchBindingPayload(binding, { route_mode: 'manual_preferred' }).route_target, '');
@@ -137,17 +138,21 @@ test('patchBindingPayload keeps the endpoint set and normalizes the target', () 
 });
 
 test('web tools binding: draft, validation, payload and labels', () => {
-  const webBinding = { assignment_id: 5, kind: 'web_tools', model: 'server_tool:web', endpoints: [{ name: 'relay-web' }] };
+  const webBinding = { assignment_id: 5, kind: 'web_tools', model: 'server_tool:web', target_model: 'deepseek-flash', endpoints: [{ name: 'relay-web' }] };
   assert.equal(isWebToolsBinding(webBinding), true);
   assert.equal(isWebToolsBinding({ model: 'claude-opus-4-5' }), false);
   assert.equal(bindingDisplayName(webBinding), '联网工具（web_search / web_fetch）');
   assert.equal(bindingDisplayName({ model: 'claude-opus-4-5' }), 'claude-opus-4-5');
 
-  // 保留键不进入草稿的模型输入框。
+  // 保留键不进入草稿的模型输入框；覆盖模型正常回显。
   const draft = createBindingDraft(webBinding);
   assert.equal(draft.kind, 'web_tools');
   assert.equal(draft.model, '');
+  assert.equal(draft.targetModel, 'deepseek-flash');
   assert.equal(validateBindingDraft(draft, [webBinding]), '');
+  assert.equal(validateBindingDraft({ ...draft, targetModel: '' }, [webBinding]), '');
+  assert.equal(validateBindingDraft({ ...draft, targetModel: 'deepseek flash' }, [webBinding]), '覆盖模型名不能包含空格或控制字符');
+  assert.equal(validateBindingDraft({ ...draft, targetModel: 'server_tool:web' }, [webBinding]), '覆盖模型名不能以保留前缀 server_tool: 开头');
 
   // 同时只能有一条联网映射；与模型映射互不算重复。
   const another = { ...draft, assignmentId: null };
@@ -156,9 +161,14 @@ test('web tools binding: draft, validation, payload and labels', () => {
   assert.equal(validateBindingDraft({ ...draftOf(), assignmentId: null }, [webBinding]), '');
   assert.equal(validateBindingDraft({ ...draftOf(), model: 'server_tool:web' }), '模型名不能以保留前缀 server_tool: 开头');
 
-  const payload = bindingPayload({ ...draft, model: 'should-be-dropped' });
+  const payload = bindingPayload({ ...draft, model: 'should-be-dropped', targetModel: '  deepseek-flash  ' });
   assert.equal(payload.kind, 'web_tools');
   assert.equal(payload.model, '');
+  assert.equal(payload.target_model, 'deepseek-flash');
   assert.deepEqual(payload.endpoints, ['relay-web']);
-  assert.equal(patchBindingPayload(webBinding, { enabled: false }).kind, 'web_tools');
+  assert.equal(bindingPayload({ ...draftOf(), targetModel: 'should-be-dropped' }).target_model, '');
+
+  const patched = patchBindingPayload(webBinding, { enabled: false });
+  assert.equal(patched.kind, 'web_tools');
+  assert.equal(patched.target_model, 'deepseek-flash');
 });

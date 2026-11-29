@@ -82,3 +82,75 @@ func TestModelRoutingService_WebToolsBinding(t *testing.T) {
 		t.Fatalf("dedicated web tools group should be reclaimed: %d groups", len(groups))
 	}
 }
+
+func TestModelRoutingService_WebToolsTargetModel(t *testing.T) {
+	service, _ := newModelRoutingServiceForTest(t, func(name string) bool { return name == "endpoint-gemini" || name == "endpoint-deepseek" })
+	ctx := context.Background()
+	if err := service.Initialize(ctx); err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if _, err := service.CreateBinding(ctx, ModelRouteBindingInput{
+		Model:       "gemini-4-neon",
+		TargetModel: "deepseek-flash",
+		Endpoints:   []string{"endpoint-gemini"},
+		RouteMode:   modelrouting.RouteModeAuto,
+		Enabled:     true,
+	}); err == nil {
+		t.Fatal("plain model binding must reject target_model")
+	}
+	if _, err := service.CreateBinding(ctx, ModelRouteBindingInput{
+		Model:     "gemini-4-neon",
+		Endpoints: []string{"endpoint-gemini"},
+		RouteMode: modelrouting.RouteModeAuto,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("create model binding failed: %v", err)
+	}
+	webID, err := service.CreateBinding(ctx, ModelRouteBindingInput{
+		Kind:        modelrouting.BindingKindWebTools,
+		TargetModel: " deepseek-flash ",
+		Endpoints:   []string{"endpoint-deepseek"},
+		RouteMode:   modelrouting.RouteModeAuto,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("create web tools binding with target_model failed: %v", err)
+	}
+	if _, err := service.UpdateSettings(ctx, store.ModelRoutingSettingsPatch{ClaudeEnabled: boolPtr(true)}); err != nil {
+		t.Fatalf("enable model routing failed: %v", err)
+	}
+
+	scope, ok := service.ResolveScope("gemini-4-neon", true)
+	if !ok || scope.MatchedKey != modelrouting.WebToolsKey || scope.TargetModel != "deepseek-flash" {
+		t.Fatalf("web tools scope should expose target_model deepseek-flash, got %+v ok=%v", scope, ok)
+	}
+	plainScope, ok := service.ResolveScope("gemini-4-neon", false)
+	if !ok || plainScope.TargetModel != "" || plainScope.MatchedKey != "gemini-4-neon" {
+		t.Fatalf("plain scope must not carry target_model, got %+v ok=%v", plainScope, ok)
+	}
+
+	if err := service.UpdateBinding(ctx, webID, ModelRouteBindingInput{
+		Kind:        modelrouting.BindingKindWebTools,
+		TargetModel: "deepseek-v4-pro",
+		Endpoints:   []string{"endpoint-deepseek"},
+		RouteMode:   modelrouting.RouteModeAuto,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("update target_model failed: %v", err)
+	}
+	if scope, ok := service.ResolveScope("gemini-4-neon", true); !ok || scope.TargetModel != "deepseek-v4-pro" {
+		t.Fatalf("updated target_model not applied: %+v ok=%v", scope, ok)
+	}
+
+	if err := service.UpdateBinding(ctx, webID, ModelRouteBindingInput{
+		Kind:      modelrouting.BindingKindWebTools,
+		Endpoints: []string{"endpoint-deepseek"},
+		RouteMode: modelrouting.RouteModeAuto,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("clear target_model failed: %v", err)
+	}
+	if scope, ok := service.ResolveScope("gemini-4-neon", true); !ok || scope.TargetModel != "" {
+		t.Fatalf("cleared target_model should be empty: %+v ok=%v", scope, ok)
+	}
+}
