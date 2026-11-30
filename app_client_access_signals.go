@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -176,8 +177,21 @@ func (s *accessSignals) describe(now time.Time, result *clientaccess.Result) {
 	}
 }
 
-func (a *App) describeAccessResult(r *clientaccess.Result) {
+func (a *App) describeAccessResult(ctx context.Context, r *clientaccess.Result) {
 	a.accessSignals.describe(time.Now(), r)
+	r.MainPort = a.GetPortInfo().ActualPort
+	a.mu.RLock()
+	if c := a.config; c != nil {
+		r.RequireMainAuth = c.Auth.Enabled
+	}
+	a.mu.RUnlock()
+	if count, err := a.countSchedulableCodexAccounts(ctx); err == nil {
+		r.PoolAvailableCount = count
+		r.PoolStatusError = ""
+	} else {
+		r.PoolAvailableCount = 0
+		r.PoolStatusError = err.Error()
+	}
 	if r.Since.IsZero() || a.coreDatabase == nil || r.State != "status" {
 		return
 	}

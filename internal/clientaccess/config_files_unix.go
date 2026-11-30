@@ -10,17 +10,18 @@ import (
 const configOpenFlags = syscall.O_NONBLOCK
 const configDefaultMode = 0600
 
-func createPrivateConfigStage(dir string) (*os.File, error) {
-	return os.CreateTemp(dir, ".sinuo-config-*")
+func createPrivateConfigStage(dirRoot *os.Root) (*os.File, string, error) {
+	return openPrivateStageInRoot(dirRoot)
 }
 
-func preserveConfigStageMode(stage *os.File, source configFile) error {
+func preserveConfigStageMode(_ *os.Root, stage *os.File, source configFile) error {
 	return stage.Chmod(source.Mode)
 }
 
-func replaceConfigFile(stage, path string, exists bool) error {
+func replaceConfigFile(dirRoot *os.Root, stageName, targetName string, exists bool) (stageRemoved bool, err error) {
 	if !exists {
-		return os.Link(stage, path)
+		return false, dirRoot.Link(stageName, targetName)
 	}
-	return os.Rename(stage, path)
+	err = dirRoot.Rename(stageName, targetName)
+	return err == nil, err
 }

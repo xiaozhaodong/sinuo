@@ -2,6 +2,7 @@ package clientaccess
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/url"
@@ -16,6 +17,10 @@ import (
 type configProviderField struct {
 	name  string
 	value configValue
+}
+
+func mainProxyBaseURL(port int) string {
+	return "http://127.0.0.1:" + strconv.Itoa(port) + "/v1"
 }
 
 func (p *ConfigPlan) planProvider() {
@@ -34,7 +39,7 @@ func (p *ConfigPlan) planProvider() {
 		p.block(p.main, p.providerTable(), errors.New("主端口无效"))
 		return
 	}
-	baseURL := "http://127.0.0.1:" + strconv.Itoa(p.opts.MainPort) + "/v1"
+	baseURL := mainProxyBaseURL(p.opts.MainPort)
 	desired := []configProviderField{
 		{"name", configScalar("OpenAI")},
 		{"base_url", configScalar(baseURL)},
@@ -63,7 +68,11 @@ func (p *ConfigPlan) planProvider() {
 	}
 	p.main.createTable = true
 	for _, field := range desired {
-		p.change(p.main, configFieldPath(p.providerTable(), field.name), configValue{}, field.value, false)
+		path := configFieldPath(p.providerTable(), field.name)
+		p.change(p.main, path, configValue{}, field.value, false)
+		if !field.value.present {
+			p.next.recordManagedField(p.main.file, path, configValue{})
+		}
 	}
 }
 
@@ -98,10 +107,16 @@ func (p *ConfigPlan) planSubscriptionURL() {
 			p.block(p.main, subscriptionAddress, err)
 			return
 		}
-		p.change(p.main, subscriptionAddress, before, saved, false)
+		savedURL := saved.stringValue()
+		if (!p.opts.Standard && !isLocalSubscriptionProxyURL(savedURL)) || p.verifiesSubscriptionURL(savedURL) {
+			p.change(p.main, subscriptionAddress, before, saved, false)
+			p.next.PausedURL = ConfigFieldValue{}
+			p.next.PausedAssignment = nil
+			return
+		}
+		// 暂停时保存的旧本机订阅地址已随密钥轮换失效，丢弃并改走正常校验/重签发路径。
 		p.next.PausedURL = ConfigFieldValue{}
 		p.next.PausedAssignment = nil
-		return
 	}
 	if p.verifiesSubscriptionURL(before.stringValue()) {
 		return
@@ -122,10 +137,10 @@ func (p *ConfigPlan) planSubscriptionURL() {
 	p.change(p.main, subscriptionAddress, before, configScalar(p.opts.SubscriptionURL), false)
 }
 
-func (p *ConfigPlan) verifiesSubscriptionURL(raw string) bool {
+func isLocalSubscriptionProxyURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.User != nil || u.ForceQuery || u.RawQuery != "" ||
-		strings.Contains(raw, "#") || u.RawPath != "" || p.opts.VerifySubscriptionURL == nil {
+		strings.Contains(raw, "#") || u.RawPath != "" {
 		return false
 	}
 	ip := net.ParseIP(u.Hostname())
@@ -134,7 +149,11 @@ func (p *ConfigPlan) verifiesSubscriptionURL(raw string) bool {
 	}
 	key, prefix := strings.CutPrefix(u.Path, service.CodexSubscriptionProxyCapabilityPrefix)
 	key, suffix := strings.CutSuffix(key, service.CodexSubscriptionProxyCapabilitySuffix)
-	return prefix && suffix && key != "" && !strings.Contains(key, "/") && p.opts.VerifySubscriptionURL(raw)
+	return prefix && suffix && key != "" && !strings.Contains(key, "/")
+}
+
+func (p *ConfigPlan) verifiesSubscriptionURL(raw string) bool {
+	return isLocalSubscriptionProxyURL(raw) && p.opts.VerifySubscriptionURL != nil && p.opts.VerifySubscriptionURL(raw)
 }
 
 // overwriteProvider 把已有 sinuo 表整段改写成主端口配置：受管字段写成期望值，其余键删除。
@@ -147,9 +166,11 @@ func (p *ConfigPlan) overwriteProvider(desired []configProviderField) {
 		path := configFieldPath(p.providerTable(), field.name)
 		current := p.field(p.main, path)
 		if field.name == "experimental_bearer_token" && !field.value.present && current.present && p.opts.Action != ConfigMaintain {
+			p.next.recordManagedField(p.main.file, path, current)
 			continue
 		}
-		p.change(p.main, path, current, field.value, true)
+		p.changeField(p.main, path, current, field.value, true, false)
+		p.next.recordManagedField(p.main.file, path, field.value)
 	}
 	for _, key := range keys {
 		if !want[key] {
@@ -162,13 +183,122 @@ func (p *ConfigPlan) overwriteProvider(desired []configProviderField) {
 	}
 }
 
+func isLoopbackMainBaseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.ForceQuery || u.RawQuery != "" ||
+		strings.Contains(raw, "#") || u.RawPath != "" || u.Path != "/v1" || u.Port() == "" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
+}
+
+func (p *ConfigPlan) managedTableMatchesSinuo(tableName string, f *ConfigBaselineFile) bool {
+	tablePath := []string{"model_providers", tableName}
+	if !p.hasTable(p.main, tablePath) {
+		return false
+	}
+	keys, clean := p.tableKeys(tablePath)
+	p.main.guards[configKey(tablePath)+"#keys"] = strings.Join(keys, ",")
+	if !clean {
+		return false
+	}
+	for _, key := range keys {
+		fieldPath := configFieldPath(tablePath, key)
+		if checkRecordedField(fieldPath) != nil {
+			return false
+		}
+		if val, err := p.main.doc.field(fieldPath); err != nil {
+			return false
+		} else {
+			p.main.guards[configKey(fieldPath)] = fmt.Sprint(val.saved(fieldPath, false).Present) + val.saved(fieldPath, false).Digest
+		}
+	}
+	baseURL, err := p.main.doc.stringField(configFieldPath(tablePath, "base_url"))
+	if err != nil || !isLoopbackMainBaseURL(baseURL.stringValue()) {
+		return false
+	}
+	if wireAPI, err := p.main.doc.stringField(configFieldPath(tablePath, "wire_api")); err != nil || (wireAPI.present && wireAPI.stringValue() != "responses") {
+		return false
+	}
+	if catalogURL, err := p.main.doc.stringField(configFieldPath(tablePath, "model_catalog_url")); err != nil || (catalogURL.present && catalogURL.stringValue() != baseURL.stringValue()+"/models") {
+		return false
+	}
+	if reqAuth, err := p.main.doc.field(configFieldPath(tablePath, "requires_openai_auth")); err != nil {
+		return false
+	} else if reqAuth.present {
+		if b, ok := reqAuth.value.(bool); !ok || !b {
+			return false
+		}
+	}
+	if ws, err := p.main.doc.field(configFieldPath(tablePath, "supports_websockets")); err != nil {
+		return false
+	} else if ws.present {
+		if b, ok := ws.value.(bool); !ok || b {
+			return false
+		}
+	}
+	if f != nil {
+		recorded := make(map[string]ConfigFieldRecord)
+		for _, rec := range f.Fields {
+			if len(rec.Path) != 3 || rec.Path[0] != "model_providers" || rec.Path[1] != tableName {
+				continue
+			}
+			recorded[rec.Path[2]] = rec
+			cur, err := p.main.doc.field(rec.Path)
+			if err != nil || !cur.saved(rec.Path, false).equal(rec.After) {
+				return false
+			}
+		}
+		// 两个地址都没有旧记录可核对时，只接受 Sinuo 为当前主端口生成的完整地址。
+		if !recorded["base_url"].After.Present && !recorded["model_catalog_url"].After.Present &&
+			(p.opts.MainPort < 1 || p.opts.MainPort > 65535 || baseURL.stringValue() != mainProxyBaseURL(p.opts.MainPort)) {
+			return false
+		}
+		if len(recorded) > 0 {
+			for _, key := range keys {
+				if _, ok := recorded[key]; ok {
+					continue
+				}
+				// 兼容旧版（HEAD 410fe00 及更早版本）maintain 改端口/规范化时从基线删掉已变更字段记录的情况：
+				// base_url / model_catalog_url / wire_api / requires_openai_auth / supports_websockets 已在上方严格校验，
+				// name / stream_max_retries 仅放行 Sinuo 默认值；experimental_bearer_token 及其他键绝不放行。
+				switch key {
+				case "base_url", "model_catalog_url", "wire_api", "requires_openai_auth", "supports_websockets":
+					continue
+				case "name":
+					if v, err := p.main.doc.stringField(configFieldPath(tablePath, key)); err == nil && v.present && v.stringValue() == "OpenAI" {
+						continue
+					}
+				case "stream_max_retries":
+					if v, err := p.main.doc.field(configFieldPath(tablePath, key)); err == nil && v.present {
+						if n, ok := v.value.(int64); ok && n == 20 {
+							continue
+						}
+					}
+				}
+				return false
+			}
+		} else {
+			if tok, err := p.main.doc.field(configFieldPath(tablePath, "experimental_bearer_token")); err != nil || tok.present {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // providerKeys 列出 sinuo 表里能按行删除的直接键；clean 为 false 表示还有子表等写法。
 func (p *ConfigPlan) providerKeys() (keys []string, clean bool) {
-	value, _, _ := p.main.doc.lookup(p.providerTable())
+	return p.tableKeys(p.providerTable())
+}
+
+func (p *ConfigPlan) tableKeys(tablePath []string) (keys []string, clean bool) {
+	value, _, _ := p.main.doc.lookup(tablePath)
 	table, _ := value.(map[string]any)
 	clean = true
 	for _, key := range slices.Sorted(maps.Keys(table)) {
-		if _, ok := p.main.doc.fields[configKey(configFieldPath(p.providerTable(), key))]; ok {
+		if _, ok := p.main.doc.fields[configKey(configFieldPath(tablePath, key))]; ok {
 			keys = append(keys, key)
 		} else {
 			clean = false

@@ -38,8 +38,8 @@ func (a *App) accessManager() *clientaccess.Manager {
 // CodexClientAccess 接受操作及后端预览标识，实际补丁和历史清单由后端重新核验。
 func (a *App) CodexClientAccess(ctx context.Context, in clientaccess.Input) (clientaccess.Result, error) {
 	r, err := a.accessManager().Do(ctx, in)
-	if err == nil {
-		a.describeAccessResult(&r)
+	if err == nil && in.Action != "progress" {
+		a.describeAccessResult(ctx, &r)
 	}
 	return r, err
 }
@@ -51,19 +51,26 @@ func (e accessEndpoint) Snapshot(ctx context.Context) (clientaccess.Listener, er
 	if svc == nil || rt == nil {
 		return clientaccess.Listener{}, errors.New("订阅入口尚未就绪")
 	}
-	s, err := svc.Load(ctx)
+	obs, err := e.a.observeSubscriptionProxy(ctx)
 	if err != nil {
 		return clientaccess.Listener{}, err
 	}
-	v := rt.Status()
-	c := s.Config
-	l := clientaccess.Listener{Settings: clientaccess.Settings{Enabled: c.Enabled, Mode: c.Mode, ListenHost: c.ListenHost, ListenPort: c.ListenPort, WSCompression: c.WSCompression}, Initialized: s.Initialized, Revision: c.Revision, State: v.State, ListenAddr: v.ListenAddr, ActiveRequests: v.ActiveRequests, ActiveWebSockets: v.ActiveWebSockets}
-	if v.State == "running" && (v.Revision != c.Revision || v.ListenAddr != c.ListenAddr() || !c.Enabled) {
+	v, c := obs.runtime, obs.config.Config
+	accessHash := ""
+	if c.LocalAccessHash != nil {
+		accessHash = strings.TrimSpace(*c.LocalAccessHash)
+	}
+	l := clientaccess.Listener{Settings: clientaccess.Settings{Enabled: c.Enabled, Mode: c.Mode, ListenHost: c.ListenHost, ListenPort: c.ListenPort, WSCompression: c.WSCompression}, Initialized: obs.config.Initialized, Revision: c.Revision, State: v.State, ListenAddr: v.ListenAddr, ActiveRequests: v.ActiveRequests, ActiveWebSockets: v.ActiveWebSockets, AccessHash: accessHash}
+	if obs.reconciled {
 		l.State = "inconsistent"
 	}
 	return l, nil
 }
 func (e accessEndpoint) Change(ctx context.Context, w clientaccess.Settings, rev int64, secret string) (clientaccess.Listener, error) {
+	return e.ChangeChecked(ctx, w, rev, "", secret)
+}
+
+func (e accessEndpoint) ChangeChecked(ctx context.Context, w clientaccess.Settings, rev int64, expectedCurrentHash, secret string) (clientaccess.Listener, error) {
 	s, rt := e.a.subscriptionProxyDeps()
 	if s == nil || rt == nil {
 		return clientaccess.Listener{}, errors.New("订阅入口尚未就绪")
@@ -72,7 +79,7 @@ func (e accessEndpoint) Change(ctx context.Context, w clientaccess.Settings, rev
 	if err := e.a.validateSubscriptionProxyListenChange(input); err != nil {
 		return clientaccess.Listener{}, err
 	}
-	saved, err := s.SavePrepared(ctx, input, rev, secret)
+	saved, err := s.SavePreparedWithExpectedHash(ctx, input, rev, expectedCurrentHash, secret)
 	if err != nil {
 		return clientaccess.Listener{}, err
 	}
@@ -87,6 +94,10 @@ func (e accessEndpoint) Change(ctx context.Context, w clientaccess.Settings, rev
 	return e.Snapshot(ctx)
 }
 func (e accessEndpoint) Restore(ctx context.Context, original clientaccess.Listener, rev int64) error {
+	return e.RestoreChecked(ctx, original, rev, "")
+}
+
+func (e accessEndpoint) RestoreChecked(ctx context.Context, original clientaccess.Listener, rev int64, expectedCurrentHash string) error {
 	s, rt := e.a.subscriptionProxyDeps()
 	if s == nil || rt == nil {
 		return errors.New("恢复入口所需服务不可用")
@@ -96,19 +107,24 @@ func (e accessEndpoint) Restore(ctx context.Context, original clientaccess.Liste
 		if err != nil {
 			return err
 		}
-		if live.Revision != rev {
+		if live.Revision != rev || (expectedCurrentHash != "" && live.AccessHash != expectedCurrentHash) {
 			return service.ErrCodexSubscriptionProxyRevisionConflict
 		}
 		state, err := s.Load(ctx)
 		if err != nil {
 			return err
 		}
-		if state.Config.Revision != rev {
+		var storedHash string
+		if state.Config.LocalAccessHash != nil {
+			storedHash = *state.Config.LocalAccessHash
+		}
+		if state.Config.Revision != rev || (expectedCurrentHash != "" && storedHash != expectedCurrentHash) {
 			return service.ErrCodexSubscriptionProxyRevisionConflict
 		}
 		cfg := state.Config
-		if live.Settings != original.Settings {
-			saved, err := s.Save(ctx, service.CodexSubscriptionProxyConfigInput(original.Settings), rev)
+		needHashRestore := original.AccessHash != "" && live.AccessHash != original.AccessHash
+		if !live.Initialized || live.Settings != original.Settings || needHashRestore {
+			saved, err := s.RestoreSettingsWithExpectedHash(ctx, service.CodexSubscriptionProxyConfigInput(original.Settings), rev, expectedCurrentHash, original.AccessHash)
 			if err != nil {
 				return err
 			}
@@ -119,21 +135,25 @@ func (e accessEndpoint) Restore(ctx context.Context, original clientaccess.Liste
 		if original.State == "running" {
 			err = e.a.applyCodexSubscriptionProxySnapshot(op, cfg)
 		} else {
-			err = rt.Stop(op)
+			_, err = e.a.updateSubscriptionProxyRuntime(op, subscriptionStop, &cfg)
 		}
 		e.a.emitCodexSubscriptionProxyStatus()
 		if err != nil {
 			return err
 		}
 		restored, err := e.Snapshot(ctx)
-		if err == nil && (restored.Settings != original.Settings || !restored.SameAvailability(original)) {
+		if err == nil && (!restored.Initialized || restored.Settings != original.Settings || !restored.SameAvailability(original) || (original.AccessHash != "" && restored.AccessHash != original.AccessHash)) {
 			err = errors.New("入口尚未恢复到操作前的监听状态")
 		}
 		return err
 	}
-	// 保留首次初始化的意图直到停止已核验，失败后仍可按同一版本重试。
+	// 保留首次初始化的意图直到停止已核验，失败后仍可按同一版本重试，并同步核对预期当前密钥哈希防 ABA。
 	current, err := s.Load(ctx)
-	if err == nil && (!current.Initialized || current.Config.Revision != rev || rev != 1) {
+	var currentHash string
+	if err == nil && current.Config.LocalAccessHash != nil {
+		currentHash = *current.Config.LocalAccessHash
+	}
+	if err == nil && (!current.Initialized || current.Config.Revision != rev || rev != 1 || (expectedCurrentHash != "" && currentHash != expectedCurrentHash)) {
 		err = service.ErrCodexSubscriptionProxyRevisionConflict
 	}
 	if err != nil {
@@ -141,10 +161,7 @@ func (e accessEndpoint) Restore(ctx context.Context, original clientaccess.Liste
 	}
 	op, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	err = rt.Stop(op)
-	if err == nil {
-		err = s.UndoInitialization(ctx, rev)
-	}
+	_, err = e.a.updateSubscriptionProxyRuntime(op, subscriptionUndoInitialization, &current.Config)
 	e.a.emitCodexSubscriptionProxyStatus()
 	return err
 }
@@ -166,7 +183,7 @@ func (e accessEndpoint) Options(ctx context.Context, w clientaccess.Settings, in
 	cfg.ListenHost = input.ListenHost
 	cfg.ListenPort = input.ListenPort
 	hash := cfg.AccessHashBytes()
-	if !state.Initialized && initial != "" {
+	if initial != "" {
 		hash = service.HashCodexSubscriptionProxyAccessSecret(initial)
 		supplied = initial
 	}
@@ -205,6 +222,33 @@ func (e accessEndpoint) Options(ctx context.Context, w clientaccess.Settings, in
 	}
 	return out, nil
 }
+func (a *App) countSchedulableCodexAccounts(ctx context.Context) (int, error) {
+	a.mu.RLock()
+	st := a.accountPoolStore
+	enabled := a.config != nil && a.config.AccountPool.Enabled
+	a.mu.RUnlock()
+	if !enabled || st == nil {
+		return 0, nil
+	}
+	now := time.Now()
+	if counter, ok := st.(interface {
+		CountSchedulableAccountsWithCredential(context.Context, time.Time) (int, error)
+	}); ok {
+		return counter.CountSchedulableAccountsWithCredential(ctx, now)
+	}
+	accounts, err := st.ListSchedulableAccounts(ctx, now)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, acct := range accounts {
+		if strings.TrimSpace(acct.CredentialRaw) != "" {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (e accessEndpoint) MainReady(ctx context.Context) error {
 	a := e.a
 	a.mu.RLock()
@@ -221,14 +265,12 @@ func (e accessEndpoint) MainReady(ctx context.Context) error {
 		return fmt.Errorf("主端口未在监听：%w", err)
 	}
 	conn.Close()
-	accounts, err := st.ListSchedulableAccounts(ctx, time.Now())
+	count, err := a.countSchedulableCodexAccounts(ctx)
 	if err != nil {
 		return err
 	}
-	for _, acct := range accounts {
-		if strings.TrimSpace(acct.CredentialRaw) != "" {
-			return nil
-		}
+	if count > 0 {
+		return nil
 	}
 	return errors.New("主端口账号池没有可调度且已配置凭据的账号")
 }

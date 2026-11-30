@@ -2,6 +2,7 @@ package clientaccess
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -17,13 +18,33 @@ import (
 	"github.com/google/uuid"
 )
 
+func hexHashAccessSecret(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	return hex.EncodeToString(service.HashCodexSubscriptionProxyAccessSecret(secret))
+}
+
+func hasHeadGrowth(r *codexhistory.Report) bool {
+	return r != nil && r.Logs.GrownFiles > 0
+}
+
 // SameAvailability 比较入口是否实际服务。恢复到已停止即可还原原先启动失败的入口。
 func (l Listener) SameAvailability(other Listener) bool {
 	return l.State == other.State || l.State == "stopped" && other.State == "failed"
 }
 
 func sameIntent(l Listener, t *transaction) bool {
-	return l.Initialized && l.Settings == t.Intent.Desired && l.Revision == t.ExpectedRevision
+	if !l.Initialized || l.Settings != t.Intent.Desired || l.Revision != t.ExpectedRevision {
+		return false
+	}
+	if l.AccessHash != "" && (t.ExpectedAccessHash == "" || l.AccessHash != t.ExpectedAccessHash) {
+		return false
+	}
+	if t.ExpectedAccessHash != "" && l.AccessHash != t.ExpectedAccessHash {
+		return false
+	}
+	return true
 }
 func settled(l Listener) bool {
 	return l.Enabled && l.State == "running" || !l.Enabled && l.State == "stopped"
@@ -37,6 +58,7 @@ func (m *Manager) validateFiles(ctx context.Context, s *state, p *preview) error
 	fresh := *p
 	fresh.report.Issues = nil
 	fresh.report.Diff = nil
+	fresh.report.StandardConflicts = nil
 	if fresh.accessSecret == "" {
 		fresh.accessSecret = fresh.initialSecret
 	}
@@ -57,7 +79,8 @@ func (m *Manager) precheck(ctx context.Context, s *state, p *preview, deferSwitc
 	if err != nil {
 		return err
 	}
-	if l.Settings != p.before.Settings || l.Revision != p.before.Revision || l.State != p.before.State {
+	if l.Settings != p.before.Settings || l.Revision != p.before.Revision || l.State != p.before.State ||
+		(p.before.AccessHash != "" && l.AccessHash != p.before.AccessHash) {
 		return errors.New("入口配置或运行状态已变化，请重新预览")
 	}
 	if p.cfg == nil {
@@ -88,9 +111,12 @@ func (m *Manager) precheck(ctx context.Context, s *state, p *preview, deferSwitc
 	}
 	return nil
 }
-func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch bool) (Result, error) {
+func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch, confirmHeadGrowth bool) (Result, error) {
 	if deferSwitch && !p.report.CanDefer {
 		return Result{}, errors.New("该预览不能提前启停入口")
+	}
+	if hasHeadGrowth(p.report.History) && !confirmHeadGrowth {
+		return Result{}, errors.New("请先确认首行增长可能带来的偏移风险")
 	}
 	if err := m.precheck(ctx, s, p, deferSwitch); err != nil {
 		return Result{}, err
@@ -102,16 +128,28 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 		r.Token = ""
 		r.Operation = p.intent.Operation
 		if p.writesListener() {
-			l, err := m.endpoint.Change(ctx, p.intent.Desired, p.before.Revision, p.initialSecret)
-			if err == nil && (!settled(l) || l.Settings != p.intent.Desired || l.Revision != p.before.Revision+1) {
+			expectedHash := p.before.AccessHash
+			if p.initialSecret != "" {
+				expectedHash = hexHashAccessSecret(p.initialSecret)
+			}
+			l, err := m.changeEndpoint(ctx, p.intent.Desired, p.before.Revision, p.before.AccessHash, p.initialSecret)
+			if err == nil && (!settled(l) || l.Settings != p.intent.Desired || l.Revision != p.before.Revision+1 || (expectedHash != "" && l.AccessHash != "" && l.AccessHash != expectedHash)) {
 				err = errors.New("入口实际状态与预览不一致")
 			}
 			if err != nil {
-				current, readErr := m.endpoint.Snapshot(context.WithoutCancel(ctx))
-				if readErr == nil && current.Revision == p.before.Revision+1 && current.Settings == p.intent.Desired {
-					readErr = m.endpoint.Restore(context.WithoutCancel(ctx), p.before, current.Revision)
+				if !errors.Is(err, service.ErrCodexSubscriptionProxyRevisionConflict) {
+					current, readErr := m.endpoint.Snapshot(context.WithoutCancel(ctx))
+					if readErr == nil && current.Revision == p.before.Revision+1 && current.Settings == p.intent.Desired &&
+						(expectedHash == "" || current.AccessHash == "" || current.AccessHash == expectedHash) {
+						restoreExpected := expectedHash
+						if restoreExpected == "" {
+							restoreExpected = current.AccessHash
+						}
+						readErr = m.restoreEndpoint(context.WithoutCancel(ctx), p.before, current.Revision, restoreExpected)
+					}
+					err = errors.Join(err, readErr)
 				}
-				return Result{}, errors.Join(err, readErr)
+				return Result{}, err
 			}
 			r.Listener = l
 			if p.initialSecret != "" {
@@ -126,15 +164,24 @@ func (m *Manager) confirm(ctx context.Context, s *state, p *preview, deferSwitch
 	}
 	if t == nil {
 		t = &transaction{
-			Pending:          Pending{ID: uuid.NewString(), Operation: p.intent.Operation, Target: p.report.Target, State: "recovery", OriginalEnabled: p.before.Enabled},
-			FromProvider:     p.report.CurrentProvider,
-			Original:         p.before,
-			ExpectedRevision: p.before.Revision,
-			BaselineKey:      baselineKey(p.intent.Home, p.intent.Profile),
+			Pending:            Pending{ID: uuid.NewString(), Operation: p.intent.Operation, Target: p.report.Target, State: "recovery", OriginalEnabled: p.before.Enabled},
+			FromProvider:       p.report.CurrentProvider,
+			Original:           p.before,
+			OriginalAccessHash: p.before.AccessHash,
+			ExpectedRevision:   p.before.Revision,
+			ExpectedAccessHash: p.before.AccessHash,
+			BaselineKey:        baselineKey(p.intent.Home, p.intent.Profile),
 		}
 	}
 	if t.FromProvider == "" {
 		t.FromProvider = p.report.CurrentProvider
+	}
+	if hasHeadGrowth(p.report.History) && p.history != nil {
+		t.HeadGrowthConfirmed = true
+		t.ConfirmedHistoryFingerprint = p.history.Fingerprint
+	} else {
+		t.HeadGrowthConfirmed = false
+		t.ConfirmedHistoryFingerprint = ""
 	}
 	if !deferSwitch {
 		if err := m.beforeSwitch(p, t, s); err != nil {
@@ -356,15 +403,33 @@ func accessURL(want Settings, secret string) string {
 	return service.BuildCodexSubscriptionProxyAccessURL(service.CodexSubscriptionProxyConfig{ListenHost: want.ListenHost, ListenPort: want.ListenPort}, secret)
 }
 func (m *Manager) change(ctx context.Context, s *state, t *transaction, p *preview) error {
-	// 先记录将要提交的意图版本；保存成功而监听失败时，补偿也能找到该写入。
+	// 先记录将要提交的意图版本与预期哈希；保存成功而监听失败时，补偿可凭哈希与版本准确确认写入归属。
 	t.ListenerAttempt = true
 	t.ExpectedRevision = p.before.Revision + 1
+	if p.initialSecret != "" {
+		t.ExpectedAccessHash = hexHashAccessSecret(p.initialSecret)
+	} else {
+		t.ExpectedAccessHash = p.before.AccessHash
+	}
 	if err := m.save(s); err != nil {
 		return err
 	}
-	l, err := m.endpoint.Change(ctx, p.intent.Desired, p.before.Revision, p.initialSecret)
+	l, err := m.changeEndpoint(ctx, p.intent.Desired, p.before.Revision, p.before.AccessHash, p.initialSecret)
 	if err != nil {
+		// 明确 CAS 版本冲突表示本批没有写库，绝不能去撤销另一写入者的提交。
+		if errors.Is(err, service.ErrCodexSubscriptionProxyRevisionConflict) {
+			t.ListenerAttempt = false
+			t.ExpectedRevision = p.before.Revision
+			t.ExpectedAccessHash = p.before.AccessHash
+			_ = m.save(s)
+		}
 		return err
+	}
+	if t.ExpectedAccessHash == "" && l.AccessHash != "" {
+		t.ExpectedAccessHash = l.AccessHash
+		if err := m.save(s); err != nil {
+			return err
+		}
 	}
 	if !sameApplied(l, t) {
 		return errors.New("入口未达到预期监听状态或意图版本")
@@ -395,12 +460,12 @@ func (m *Manager) finish(ctx context.Context, s *state, t *transaction) error {
 			s.RetireSnapshot = s.LastSwitch.ID
 		}
 		s.LastSwitch = t
-		s.RestoreStarted, s.RestoreDone, s.RestoreHistory = false, false, false
+		s.RestoreStarted, s.RestoreDone, s.RestoreHistory, s.UndoStarted = false, false, false, false
 	}
-	return m.end(ctx, s, t)
+	return m.end(ctx, s, t, false)
 }
-func (m *Manager) end(ctx context.Context, s *state, t *transaction) error {
-	if s.RetireSnapshot == "" && (s.LastSwitch == nil || s.LastSwitch.ID != t.ID) {
+func (m *Manager) end(ctx context.Context, s *state, t *transaction, preserveSnapshot bool) error {
+	if !preserveSnapshot && s.RetireSnapshot == "" && (s.LastSwitch == nil || s.LastSwitch.ID != t.ID) {
 		// 维护、解除接入或失败补偿完成后，其临时原文快照已无恢复用途。
 		if _, err := os.Stat(filepath.Join(m.snapshotDir(t), "before.json")); err == nil {
 			s.RetireSnapshot = t.ID
@@ -468,6 +533,28 @@ func (m *Manager) failed(ctx context.Context, s *state, t *transaction, r Result
 	}
 	return r, nil
 }
+func (m *Manager) verifyListenerForCompensate(ctx context.Context, t *transaction) error {
+	if !t.ListenerAttempt {
+		return nil
+	}
+	l, err := m.endpoint.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	originalHashMatch := (!t.Original.Initialized && !l.Initialized) ||
+		(t.Original.Initialized && ((l.AccessHash == "" && t.OriginalAccessHash == "") || (t.OriginalAccessHash != "" && l.AccessHash == t.OriginalAccessHash)))
+	originalIntent := l.Settings == t.Original.Settings && l.Initialized == t.Original.Initialized && originalHashMatch
+	originalRevision := l.Revision == t.Original.Revision
+	restoring := originalIntent && t.ListenerRestoring && l.Revision == t.ExpectedRevision+1
+	if originalIntent && (originalRevision || restoring) && l.SameAvailability(t.Original) {
+		return nil
+	}
+	if !sameIntent(l, t) && !restoring {
+		return errors.New("入口版本或设置已被他人更改，保留当前监听并等待核对")
+	}
+	return nil
+}
+
 func (m *Manager) undoListener(ctx context.Context, s *state, t *transaction) error {
 	if !t.ListenerAttempt {
 		return nil
@@ -476,7 +563,9 @@ func (m *Manager) undoListener(ctx context.Context, s *state, t *transaction) er
 	if err != nil {
 		return err
 	}
-	originalIntent := l.Settings == t.Original.Settings && l.Initialized == t.Original.Initialized
+	originalHashMatch := (!t.Original.Initialized && !l.Initialized) ||
+		(t.Original.Initialized && ((l.AccessHash == "" && t.OriginalAccessHash == "") || (t.OriginalAccessHash != "" && l.AccessHash == t.OriginalAccessHash)))
+	originalIntent := l.Settings == t.Original.Settings && l.Initialized == t.Original.Initialized && originalHashMatch
 	originalRevision := l.Revision == t.Original.Revision
 	restoring := originalIntent && t.ListenerRestoring && l.Revision == t.ExpectedRevision+1
 	if originalIntent && (originalRevision || restoring) && l.SameAvailability(t.Original) {
@@ -486,13 +575,22 @@ func (m *Manager) undoListener(ctx context.Context, s *state, t *transaction) er
 	if !sameIntent(l, t) && !restoring {
 		return errors.New("入口版本或设置已被他人更改，保留当前监听并等待核对")
 	}
+	expectedCurrent := t.ExpectedAccessHash
+	if restoring {
+		expectedCurrent = t.OriginalAccessHash
+	}
+	if l.AccessHash != "" && expectedCurrent == "" {
+		return errors.New("旧事务缺少本批密钥摘要，无法确认当前订阅入口归属，已保留现状")
+	}
 	if !t.ListenerRestoring {
 		t.ListenerRestoring = true
 		if err := m.save(s); err != nil {
 			return err
 		}
 	}
-	if err := m.endpoint.Restore(ctx, t.Original, l.Revision); err != nil {
+	orig := t.Original
+	orig.AccessHash = t.OriginalAccessHash
+	if err := m.restoreEndpoint(ctx, orig, l.Revision, expectedCurrent); err != nil {
 		return err
 	}
 	t.ListenerAttempt = false
@@ -503,6 +601,9 @@ func (m *Manager) compensate(ctx context.Context, s *state, t *transaction) erro
 		if err := m.undoListener(ctx, s, t); err != nil {
 			return err
 		}
+	}
+	if err := m.verifyListenerForCompensate(ctx, t); err != nil {
+		return err
 	}
 	restored := false
 	if len(t.Files) > 0 {
@@ -557,7 +658,7 @@ func (m *Manager) compensate(ctx context.Context, s *state, t *transaction) erro
 	if err := m.undoListener(ctx, s, t); err != nil {
 		return err
 	}
-	return m.end(ctx, s, t)
+	return m.end(ctx, s, t, false)
 }
 func scope(t *transaction) []codexhistory.Store {
 	if t.History != nil {
@@ -598,9 +699,9 @@ func (m *Manager) pendingAction(ctx context.Context, s *state, in Input) (Result
 		}
 	case "keep":
 		if !waiting(t) {
-			return Result{}, errors.New("批次已开始写入，请先按本批记录恢复")
+			return m.keepLegacyListener(ctx, s, t)
 		}
-		if err := m.end(ctx, s, t); err != nil {
+		if err := m.end(ctx, s, t, false); err != nil {
 			return Result{}, err
 		}
 	case "reverse", "restore":
@@ -640,5 +741,15 @@ func (m *Manager) continuePending(ctx context.Context, s *state, t *transaction)
 		}
 		return r, nil
 	}
-	return m.confirm(ctx, s, p, false)
+	if hasHeadGrowth(p.report.History) && (!t.HeadGrowthConfirmed || t.ConfirmedHistoryFingerprint == "" || t.ConfirmedHistoryFingerprint != p.history.Fingerprint) {
+		t.State = "review"
+		t.Message = "本批包含首行增长的历史会话，请重新查看预览并确认偏移风险。"
+		r.Pending = &t.Pending
+		r.Message = strings.TrimSpace(t.Message + " " + r.Message)
+		if err := m.save(s); err != nil {
+			return Result{}, err
+		}
+		return r, nil
+	}
+	return m.confirm(ctx, s, p, false, t.HeadGrowthConfirmed)
 }

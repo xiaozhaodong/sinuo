@@ -1,7 +1,9 @@
 package clientaccess
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
@@ -9,10 +11,29 @@ import (
 const configOpenFlags = 0
 const configDefaultMode = 0666
 
-func createPrivateConfigStage(dir string) (*os.File, error) {
-	f, err := os.CreateTemp(dir, ".sinuo-config-*")
+var procReOpenFile = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReOpenFile")
+
+func reopenHandleForAccess(orig windows.Handle, desiredAccess uint32) (windows.Handle, error) {
+	r1, _, err := procReOpenFile.Call(
+		uintptr(orig),
+		uintptr(desiredAccess),
+		uintptr(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE),
+		0,
+	)
+	h := windows.Handle(r1)
+	if h == windows.InvalidHandle {
+		if err == nil || err == windows.ERROR_SUCCESS {
+			err = windows.ERROR_ACCESS_DENIED
+		}
+		return windows.InvalidHandle, err
+	}
+	return h, nil
+}
+
+func createPrivateConfigStage(dirRoot *os.Root) (*os.File, string, error) {
+	f, name, err := openPrivateStageInRoot(dirRoot)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// 在写入任何配置字节前，将临时文件的 DACL 收窄至当前用户。
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -25,18 +46,29 @@ func createPrivateConfigStage(dir string) (*os.File, error) {
 		}
 	}
 	if err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return nil, err
+		_ = f.Close()
+		_ = dirRoot.Remove(name)
+		return nil, "", err
 	}
-	return f, nil
+	return f, name, nil
 }
 
-func preserveConfigStageMode(f *os.File, source configFile) error {
+func preserveConfigStageMode(dirRoot *os.Root, f *os.File, source configFile) error {
 	if source.Identity == "" {
 		return nil
 	}
-	sd, err := windows.GetNamedSecurityInfo(source.Path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	src, err := dirRoot.Open(filepath.Base(source.Path))
+	if err != nil {
+		return err
+	}
+	readHandle, err := reopenHandleForAccess(windows.Handle(src.Fd()), windows.READ_CONTROL)
+	if err != nil {
+		_ = src.Close()
+		return err
+	}
+	sd, err := windows.GetSecurityInfo(readHandle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	_ = windows.CloseHandle(readHandle)
+	_ = src.Close()
 	if err != nil {
 		return err
 	}
@@ -59,21 +91,44 @@ func setConfigStageDACL(file *os.File, sd *windows.SECURITY_DESCRIPTOR) error {
 	if control&windows.SE_DACL_PROTECTED != 0 {
 		flags = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 	}
-	return windows.SetNamedSecurityInfo(file.Name(), windows.SE_FILE_OBJECT, flags, nil, nil, dacl, nil)
+	dacHandle, err := reopenHandleForAccess(windows.Handle(file.Fd()), windows.WRITE_DAC)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(dacHandle)
+	return windows.SetSecurityInfo(dacHandle, windows.SE_FILE_OBJECT, flags, nil, nil, dacl, nil)
 }
 
-func replaceConfigFile(stage, path string, exists bool) error {
-	source, err := windows.UTF16PtrFromString(stage)
+func replaceConfigFile(dirRoot *os.Root, stageName, targetName string, exists bool) (stageRemoved bool, err error) {
+	if !exists {
+		err := dirRoot.Link(stageName, targetName)
+		if err == nil {
+			return false, nil
+		}
+		if !errors.Is(err, windows.ERROR_NOT_SUPPORTED) && !errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
+			return false, err
+		}
+		return renameConfigFileNoReplace(dirRoot, stageName, targetName)
+	}
+	err = dirRoot.Rename(stageName, targetName)
+	return err == nil, err
+}
+
+func renameConfigFileNoReplace(dirRoot *os.Root, stageName, targetName string) (bool, error) {
+	from, err := windows.UTF16PtrFromString(filepath.Join(dirRoot.Name(), stageName))
 	if err != nil {
-		return err
+		return false, err
 	}
-	dest, err := windows.UTF16PtrFromString(path)
+	to, err := windows.UTF16PtrFromString(filepath.Join(dirRoot.Name(), targetName))
 	if err != nil {
-		return err
+		return false, err
 	}
-	flags := uint32(windows.MOVEFILE_WRITE_THROUGH)
-	if exists {
-		flags |= windows.MOVEFILE_REPLACE_EXISTING
+	// 不传 MOVEFILE_REPLACE_EXISTING，使不支持硬链接的卷（如 FAT32/exFAT）在目标并发新建时原子失败而不覆盖。
+	if err := windows.MoveFileEx(from, to, 0); err != nil {
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_FILE_EXISTS) {
+			return false, os.ErrExist
+		}
+		return false, err
 	}
-	return windows.MoveFileEx(source, dest, flags)
+	return true, nil
 }

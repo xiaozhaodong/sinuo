@@ -635,3 +635,56 @@ func mustCreateTestAccount(t *testing.T, st *SQLiteAccountPoolStore, name string
 	}
 	return record
 }
+
+func TestSQLiteAccountPoolStore_CountSchedulableAccountsWithCredential(t *testing.T) {
+	st := newTestSQLiteAccountPoolStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	insert := func(name, cred, state string, enabled int, cooldown *time.Time) {
+		t.Helper()
+		_, err := st.db.ExecContext(ctx, `
+			INSERT INTO upstream_accounts (
+				provider_type, account_name, credential_raw, base_url,
+				priority, enabled, state, cooldown_until, fingerprint
+			) VALUES ('api_key', ?, ?, 'https://api.openai.com', 10, ?, ?, ?, ?)
+		`, name, cred, enabled, state, nullableTime(cooldown), "fp-"+name)
+		if err != nil {
+			t.Fatalf("insert %s failed: %v", name, err)
+		}
+	}
+
+	pastCooldown := now.Add(-5 * time.Minute)
+	futureCooldown := now.Add(5 * time.Minute)
+
+	insert("valid-normal", "sk-valid-1", "active", 1, nil)
+	insert("valid-expired-cooldown", "sk-valid-2", "active", 1, &pastCooldown)
+	insert("valid-padded-ws", "\n\t{\"token\":\"abc\"}\r\n", "active", 1, nil)
+	insert("valid-unicode-padded", "\u00a0sk-unicode\u3000", "active", 1, nil)
+	insert("excluded-future-cooldown", "sk-cool", "active", 1, &futureCooldown)
+	insert("excluded-disabled", "sk-off", "active", 0, nil)
+	insert("excluded-disabled-auth", "sk-auth", "disabled_auth", 1, nil)
+	insert("excluded-empty", "", "active", 1, nil)
+	insert("excluded-spaces", "   ", "active", 1, nil)
+	insert("excluded-tabs-newlines", "\t\n\r \v\f", "active", 1, nil)
+	insert("excluded-unicode-spaces", "\u00a0\u3000", "active", 1, nil)
+
+	count, err := st.CountSchedulableAccountsWithCredential(ctx, now)
+	if err != nil {
+		t.Fatalf("CountSchedulableAccountsWithCredential failed: %v", err)
+	}
+
+	list, err := st.ListSchedulableAccounts(ctx, now)
+	if err != nil {
+		t.Fatalf("ListSchedulableAccounts failed: %v", err)
+	}
+	wantCount := 0
+	for _, rec := range list {
+		if strings.TrimSpace(rec.CredentialRaw) != "" {
+			wantCount++
+		}
+	}
+	if wantCount != 4 || count != wantCount {
+		t.Fatalf("SQLite TRIM count=%d mismatch with Go strings.TrimSpace list count=%d", count, wantCount)
+	}
+}

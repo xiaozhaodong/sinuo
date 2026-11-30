@@ -8,6 +8,8 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"time"
 
@@ -59,34 +61,155 @@ func (a *App) setupCodexSubscriptionProxy(ctx context.Context) {
 
 // startCodexSubscriptionProxy 按持久化配置启动新入口；未初始化或未启用时不监听。
 func (a *App) startCodexSubscriptionProxy(ctx context.Context) {
-	settings, runtime := a.subscriptionProxyDeps()
-	if runtime == nil || settings == nil {
-		return
-	}
-	state, err := settings.Load(ctx)
+	obs, err := a.updateSubscriptionProxyRuntime(ctx, subscriptionApply, nil)
 	if err != nil {
-		a.logger.Error("❌ Codex 订阅代理配置读取失败，未启动", "error", err)
-		return
-	}
-	if !state.Initialized || !state.Config.Enabled {
-		return
-	}
-	if err := a.applyCodexSubscriptionProxySnapshot(ctx, state.Config); err != nil {
 		a.logger.Error("❌ Codex 订阅代理启动失败", "error", err)
-		a.emitCodexSubscriptionProxyStatus()
+	} else if obs.runtime.State == proxy.SubscriptionProxyStateRunning {
+		a.logger.Info("✅ Codex 订阅代理已启动", "listen", obs.runtime.ListenAddr, "mode", obs.runtime.Mode)
+	} else {
 		return
 	}
-	a.logger.Info("✅ Codex 订阅代理已启动", "listen", state.Config.ListenAddr(), "mode", state.Config.Mode)
 	a.emitCodexSubscriptionProxyStatus()
 }
 
-// applyCodexSubscriptionProxySnapshot 把持久化配置转成运行态快照并应用。
-// 运行中修改监听地址由运行态拒绝，调用方应先把错误回传给前端。
-func (a *App) applyCodexSubscriptionProxySnapshot(ctx context.Context, cfg service.CodexSubscriptionProxyConfig) error {
-	_, runtime := a.subscriptionProxyDeps()
-	if runtime == nil {
-		return nil
+type subscriptionRuntimeAction uint8
+
+const (
+	subscriptionReconcile subscriptionRuntimeAction = iota
+	subscriptionApply
+	subscriptionStop
+	subscriptionUndoInitialization
+)
+
+type subscriptionProxyObservation struct {
+	config     service.CodexSubscriptionProxyConfigState
+	runtime    proxy.SubscriptionProxyStatus
+	reconciled bool
+}
+
+// 查询先读一次现状。发现分歧时，由写入口在锁内重新读库，旧快照不能用来更新监听。
+func (a *App) observeSubscriptionProxy(ctx context.Context) (subscriptionProxyObservation, error) {
+	settings, runtime := a.subscriptionProxyDeps()
+	obs := subscriptionProxyObservation{runtime: runtime.Status()}
+	if settings == nil {
+		return obs, nil
 	}
+	state, err := settings.Load(ctx)
+	if err != nil {
+		return obs, err
+	}
+	obs.config, obs.runtime = state, runtime.Status()
+	if obs.runtime.State != proxy.SubscriptionProxyStateRunning || subscriptionRuntimeMatches(runtime.Snapshot(), state) {
+		return obs, nil
+	}
+	op, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	return a.updateSubscriptionProxyRuntime(op, subscriptionReconcile, nil)
+}
+
+func subscriptionRuntimeMatches(live *proxy.SubscriptionProxySnapshot, state service.CodexSubscriptionProxyConfigState) bool {
+	c := state.Config
+	return live != nil && state.Initialized && c.Enabled &&
+		live.Revision == c.Revision && live.ListenAddr() == c.ListenAddr() &&
+		live.Mode == c.Mode && live.WSCompression == c.WSCompression &&
+		subtle.ConstantTimeCompare(live.AccessHash, c.AccessHashBytes()) == 1
+}
+
+func sameSubscriptionProxyConfig(a, b service.CodexSubscriptionProxyConfig) bool {
+	sameHash := subtle.ConstantTimeCompare(a.AccessHashBytes(), b.AccessHashBytes()) == 1
+	a.LocalAccessHash, b.LocalAccessHash = nil, nil
+	return sameHash && a == b
+}
+
+// updateSubscriptionProxyRuntime 串行化监听变更。正常操作只对自己保存或核验过的配置执行指定动作；
+// 跨进程写者若在应用期间改变配置，则按最新持久意图重新对账。
+func (a *App) updateSubscriptionProxyRuntime(ctx context.Context, action subscriptionRuntimeAction, expected *service.CodexSubscriptionProxyConfig) (subscriptionProxyObservation, error) {
+	a.subscriptionProxyUpdateMu.Lock()
+	defer a.subscriptionProxyUpdateMu.Unlock()
+
+	settings, runtime := a.subscriptionProxyDeps()
+	obs := subscriptionProxyObservation{runtime: runtime.Status()}
+	if settings == nil || runtime == nil {
+		return obs, nil
+	}
+	state, err := settings.Load(ctx)
+	if err != nil {
+		return obs, err
+	}
+
+	var runningAddr string
+	if obs.runtime.State == proxy.SubscriptionProxyStateRunning {
+		runningAddr = obs.runtime.ListenAddr
+	}
+	var updateErr error
+	for {
+		obs.config = state
+		if err := ctx.Err(); err != nil {
+			return obs, errors.Join(updateErr, err)
+		}
+		if expected != nil && (!state.Initialized || !sameSubscriptionProxyConfig(state.Config, *expected)) {
+			updateErr = errors.Join(updateErr, service.ErrCodexSubscriptionProxyRevisionConflict)
+			action, expected = subscriptionReconcile, nil
+		}
+		cfg := state.Config
+		var opErr error
+		switch action {
+		case subscriptionReconcile:
+			// 查询只对账已运行过的监听，避免把一次状态读取变成启动命令。
+			if runningAddr == "" || subscriptionRuntimeMatches(runtime.Snapshot(), state) {
+				return obs, updateErr
+			}
+			obs.reconciled = true
+			if !state.Initialized || !cfg.Enabled || runningAddr != cfg.ListenAddr() {
+				opErr = runtime.Stop(ctx)
+			} else if opErr = applySubscriptionProxyConfig(ctx, runtime, cfg); opErr != nil {
+				opErr = errors.Join(opErr, runtime.Stop(ctx))
+			}
+		case subscriptionApply:
+			if !state.Initialized {
+				return obs, nil
+			}
+			opErr = applySubscriptionProxyConfig(ctx, runtime, cfg)
+		case subscriptionStop:
+			opErr = runtime.Stop(ctx)
+		case subscriptionUndoInitialization:
+			// 停止失败时保留初始化的配置，供原批次重试。
+			opErr = runtime.Stop(ctx)
+			if opErr == nil {
+				var hash string
+				if cfg.LocalAccessHash != nil {
+					hash = *cfg.LocalAccessHash
+				}
+				opErr = settings.UndoInitializationWithHash(ctx, cfg.Revision, hash)
+				if opErr == nil {
+					obs.config = service.CodexSubscriptionProxyConfigState{Config: service.DefaultCodexSubscriptionProxyConfig()}
+					expected = nil
+				}
+			}
+		}
+		obs.runtime = runtime.Status()
+		if obs.runtime.State == proxy.SubscriptionProxyStateRunning {
+			runningAddr = obs.runtime.ListenAddr
+		}
+		fresh, loadErr := settings.Load(ctx)
+		if loadErr != nil {
+			return obs, errors.Join(updateErr, opErr, loadErr)
+		}
+		if fresh.Initialized == obs.config.Initialized && sameSubscriptionProxyConfig(fresh.Config, obs.config.Config) {
+			return obs, errors.Join(updateErr, opErr)
+		}
+		updateErr = errors.Join(updateErr, opErr)
+		state, action = fresh, subscriptionReconcile
+	}
+}
+
+// applyCodexSubscriptionProxySnapshot 应用已保存的配置，并拒绝使用被并发写入替换的快照。
+func (a *App) applyCodexSubscriptionProxySnapshot(ctx context.Context, cfg service.CodexSubscriptionProxyConfig) error {
+	_, err := a.updateSubscriptionProxyRuntime(ctx, subscriptionApply, &cfg)
+	return err
+}
+
+func applySubscriptionProxyConfig(ctx context.Context, runtime *proxy.CodexSubscriptionProxyRuntime, cfg service.CodexSubscriptionProxyConfig) error {
 	snapshot, err := codexSubscriptionProxySnapshot(cfg)
 	if err != nil {
 		return err
@@ -94,8 +217,10 @@ func (a *App) applyCodexSubscriptionProxySnapshot(ctx context.Context, cfg servi
 	return runtime.Apply(ctx, snapshot)
 }
 
-// stopCodexSubscriptionProxy 停用新入口；不触碰旧入口与共用服务。
+// stopCodexSubscriptionProxy 关闭应用时停用新入口。
 func (a *App) stopCodexSubscriptionProxy(ctx context.Context) {
+	a.subscriptionProxyUpdateMu.Lock()
+	defer a.subscriptionProxyUpdateMu.Unlock()
 	_, runtime := a.subscriptionProxyDeps()
 	if runtime == nil {
 		return

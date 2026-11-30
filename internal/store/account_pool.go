@@ -634,6 +634,29 @@ func (s *SQLiteAccountPoolStore) ListSchedulableAccounts(ctx context.Context, no
 	return normalizeAccountGroupRecords(out), nil
 }
 
+// CountSchedulableAccountsWithCredential 轻量统计可调度且已配置凭据的账号数量，不读取 credential_raw。
+func (s *SQLiteAccountPoolStore) CountSchedulableAccountsWithCredential(ctx context.Context, now time.Time) (int, error) {
+	if err := s.ensureSchemaCompatibility(ctx); err != nil {
+		return 0, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	const query = `
+		SELECT COUNT(*)
+		FROM upstream_accounts
+		WHERE enabled = 1
+			AND state != 'disabled_auth'
+			AND (cooldown_until IS NULL OR cooldown_until <= ?)
+			AND TRIM(COALESCE(credential_raw, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13) || char(160) || char(12288)) != ''
+	`
+	var count int
+	if err := s.getQuerier().QueryRowContext(ctx, query, formatDBTime(now)).Scan(&count); err != nil {
+		return 0, fmt.Errorf("统计可调度账号数量失败: %w", err)
+	}
+	return count, nil
+}
+
 // FindAccountByFingerprint 按指纹查询账号
 func (s *SQLiteAccountPoolStore) FindAccountByFingerprint(ctx context.Context, fingerprint string) (*UpstreamAccountRecord, error) {
 	if err := s.ensureSchemaCompatibility(ctx); err != nil {

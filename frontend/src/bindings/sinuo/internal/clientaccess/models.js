@@ -22,6 +22,8 @@ import * as codexhistory$0 from "../codexhistory/models.js";
  * @property {string} [profile]
  * @property {string[] | null} [stores]
  * @property {boolean} [linked]
+ * @property {boolean} [standard]
+ * @property {boolean} [confirmHeadGrowth]
  * @property {boolean} [adopt]
  * @property {boolean} [correctURL]
  * @property {string} [accessSecret]
@@ -53,6 +55,7 @@ import * as codexhistory$0 from "../codexhistory/models.js";
  * @property {string} target
  * @property {string} state
  * @property {boolean} originalEnabled
+ * @property {boolean} [canKeepCurrent]
  * @property {string} [message]
  */
 
@@ -64,6 +67,7 @@ import * as codexhistory$0 from "../codexhistory/models.js";
  * @property {SwitchSummary | null} [lastSwitchSummary]
  * @property {string[] | null} [restoreConfigPaths]
  * @property {boolean} [canUndoRestore]
+ * @property {boolean} [restoreIncomplete]
  * @property {codexhistory$0.StageProgress | null} [progress]
  * @property {string} [batchId]
  * @property {string} [operation]
@@ -92,6 +96,15 @@ import * as codexhistory$0 from "../codexhistory/models.js";
  * @property {string} [requestID]
  * @property {string} [generationRequestID]
  * @property {boolean} [suggestMain]
+ * @property {number} [mainPort]
+ * @property {boolean} [requireMainAuth]
+ * @property {number} poolAvailableCount
+ * @property {string} [poolStatusError]
+ * @property {string} [configHome]
+ * @property {boolean} profileLegacy
+ * @property {boolean} configExists
+ * @property {boolean} [autoRotatedSecret]
+ * @property {Diff[] | null} [standardConflicts]
  */
 
 /**

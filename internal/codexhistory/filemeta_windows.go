@@ -30,6 +30,21 @@ func fileLinkCount(path string, info os.FileInfo) (uint64, error) {
 	return uint64(stat.NumberOfLinks), nil
 }
 
+func fileIdentityFromFile(f *os.File) (string, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("路径不是普通文件 %s", f.Name())
+	}
+	var stat windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &stat); err != nil {
+		return "", &os.PathError{Op: "读取文件身份", Path: f.Name(), Err: err}
+	}
+	return fmt.Sprintf("%x:%08x%08x:%x", stat.VolumeSerialNumber, stat.FileIndexHigh, stat.FileIndexLow, stat.CreationTime.Nanoseconds()), nil
+}
+
 func windowsFileMetadata(path string) (windows.ByHandleFileInformation, os.FileInfo, error) {
 	var stat windows.ByHandleFileInformation
 	name, err := windows.UTF16PtrFromString(path)

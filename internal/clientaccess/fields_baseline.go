@@ -99,6 +99,26 @@ func (b *ConfigBaseline) update(file configFile, rec ConfigFieldRecord, detach b
 	return true
 }
 
+// recordManagedField 确保受管 provider 表的当前字段状态（包括预期缺失字段）被基线记录，
+// 不删除也不覆盖已有原值。
+func (b *ConfigBaseline) recordManagedField(file configFile, path []string, val configValue) {
+	f := b.file(file)
+	if f == nil {
+		return
+	}
+	after := val.saved(path, false)
+	index := slices.IndexFunc(f.Fields, func(existing ConfigFieldRecord) bool { return slices.Equal(path, existing.Path) })
+	if index >= 0 {
+		f.Fields[index].After = after
+		return
+	}
+	f.Fields = append(f.Fields, ConfigFieldRecord{
+		Path:   slices.Clone(path),
+		Before: val.saved(path, true),
+		After:  after,
+	})
+}
+
 // WithFileRecords 投影原子替换后的文件身份。records 应按写入顺序传入。
 func (b *ConfigBaseline) WithFileRecords(records []ConfigFileRecord) *ConfigBaseline {
 	next := b.clone()

@@ -47,6 +47,7 @@ import { subscriptionProxyConfigInput } from './subscriptionProxyOperations.js';
 import { describeClientAccessHero, shortenHomePath } from './codexAccessFormat.js';
 import CodexAccessInfoSection from './CodexAccessInfoSection.jsx';
 import CodexPrivacySection from './CodexPrivacySection.jsx';
+import CodexStandardAccessView from './CodexStandardAccessView.jsx';
 import { useCodexClientAccess } from './CodexClientAccess.jsx';
 import CodexHistorySection, {
   CodexHistoryLicenseFooter,
@@ -97,13 +98,25 @@ const StatusFact = ({ label, value, mono = false }) => (
   </div>
 );
 
-const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, historyInvoke }) => {
+const extractAccessSecret = (accessUrl = '') => {
+  const match = String(accessUrl).match(/\/subscription\/([^/]+)\/backend-api\/codex$/);
+  return match ? match[1] : '';
+};
+
+const CodexSubscriptionProxyCard = ({
+  active = true,
+  headerTarget = null,
+  historyInvoke,
+  onOpenAccountsTab = null,
+  onStandardViewChange = null
+}) => {
   const clientAccess = useCodexClientAccess();
   const accessStatus = clientAccess?.status;
   const openAccess = clientAccess?.open;
+  const historyEnabled = Boolean(historyInvoke) || isWailsEnvironment();
   const historyState = useCodexHistoryState({
     ...(historyInvoke ? { invoke: historyInvoke } : {}),
-    enabled: Boolean(historyInvoke) || isWailsEnvironment()
+    enabled: historyEnabled
   });
 
   const [config, setConfig] = useState(null);
@@ -121,13 +134,25 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
   // secret 必须留着：普通保存不再回传明文，改监听地址后要用它重建接入地址。
   const [accessInfo, setAccessInfo] = useState(null);
   const [copiedKey, setCopiedKey] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualVariant, setManualVariant] = useState('no-account');
+  const prevActiveRef = useRef(active);
+  const [awaitingActiveHistory, setAwaitingActiveHistory] = useState(false);
+  const activeRefreshSeqRef = useRef(0);
+  const latestStatusEventRef = useRef(null);
+  const operationRef = useRef(null);
 
   // 运行态独立读取：保存成功不代表启动成功，结论只能来自这里。
   const refreshRuntime = useCallback(async () => {
+    const eventAtStart = latestStatusEventRef.current;
     try {
       const nextStatus = await getCodexSubscriptionProxyStatus();
-      setStatus(nextStatus);
-      setStatusError('');
+      const event = latestStatusEventRef.current;
+      if (event === eventAtStart || event.revision <= nextStatus.revision) {
+        setStatus(nextStatus);
+        setStatusError('');
+      }
       return nextStatus;
     } catch (err) {
       setStatusError(resolveErrorMessage(err, '运行态读取失败'));
@@ -175,12 +200,63 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
     ]);
   }, [clientAccess, historyState, load]);
 
+  const refreshHistory = historyState.refresh;
+
+  // 从「账号池」等页签切回「客户端接入」时主动刷新状态与历史盘点；历史刷新在途期间暂不放行旧标准单屏，避免旧报告误导操作。
+  useEffect(() => {
+    if (active && !prevActiveRef.current) {
+      void clientAccess?.refresh?.();
+      if (historyEnabled) {
+        const seq = ++activeRefreshSeqRef.current;
+        setAwaitingActiveHistory(true);
+        Promise.resolve(refreshHistory()).finally(() => {
+          if (activeRefreshSeqRef.current === seq) {
+            setAwaitingActiveHistory(false);
+          }
+        });
+      }
+    }
+    prevActiveRef.current = active;
+  }, [active, clientAccess, historyEnabled, refreshHistory]);
+
+  // 接入完成后重置高级视图开关，确保日后解除接入时能自然回到标准接入单屏。
+  useEffect(() => {
+    if (accessStatus?.managed && showAdvanced) {
+      setShowAdvanced(false);
+    }
+  }, [accessStatus?.managed, showAdvanced]);
+
+  const historyPendingInitial = historyEnabled && (awaitingActiveHistory || (!historyState.report && !historyState.error));
+  const historyReady = !historyEnabled || (!awaitingActiveHistory && Boolean(historyState.report) && !historyState.error);
+  const hasUnfinished = (historyState.report?.unfinished?.length || 0) > 0;
+  const canShowStandardView = Boolean(
+    clientAccess
+    && accessStatus
+    && !accessStatus.managed
+    && !accessStatus.pending
+    && !accessStatus.canUndoRestore
+    && historyReady
+    && !hasUnfinished
+  );
+  const showingStandard = !loadError
+    && !loading
+    && !historyPendingInitial
+    && canShowStandardView
+    && !showAdvanced;
+
+  useEffect(() => {
+    onStandardViewChange?.(showingStandard);
+  }, [onStandardViewChange, showingStandard]);
+
   // 从托盘、请求页或统一 Sheet 执行的联动也会更新启用状态与会话归属。保留尚未保存的表单编辑。
   const accessRevision = accessStatus?.listener?.revision;
+  const statusRevision = Number(status?.revision || 0);
+  const accessUninitialized = Boolean(accessStatus?.listener && accessStatus.listener.initialized === false);
+  const statusUninitialized = Boolean(status && (status.state === 'uninitialized' || status.initialized === false));
   const accessProvider = accessStatus?.currentProvider;
   const accessLastSwitch = accessStatus?.lastSwitch;
-  const refreshHistory = historyState.refresh;
   const prevSyncMarkerRef = useRef('');
+  const lastReloadSignalRef = useRef('');
   useEffect(() => {
     const marker = `${accessProvider || ''}|${accessLastSwitch || ''}|${accessStatus?.canUndoRestore ? '1' : '0'}`;
     if (prevSyncMarkerRef.current && prevSyncMarkerRef.current !== marker) {
@@ -190,31 +266,61 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
   }, [accessLastSwitch, accessProvider, accessStatus?.canUndoRestore, refreshHistory]);
 
   useEffect(() => {
-    if (!config || !(accessRevision > config.revision) || busy) return undefined;
+    if (!config || busy) return undefined;
+    const configRev = Number(config.revision || 0);
+    const liveRev = Number(accessRevision || 0);
+    const eventRev = statusRevision;
+    const preSaveRev = Number(accessInfo?.previousRevision || 0);
+    const matchesConfigOrPreSave = (rev) => !rev || rev === configRev || (preSaveRev > 0 && rev === preSaveRev);
+    const stoppedWithoutRev = status?.state === 'stopped' && eventRev === 0 && Boolean(config.initialized);
+    const needsReload = !matchesConfigOrPreSave(eventRev)
+      || !matchesConfigOrPreSave(liveRev)
+      || (config.initialized && (accessUninitialized || statusUninitialized))
+      || (!config.initialized && (eventRev > 0 || liveRev > 0))
+      || stoppedWithoutRev;
+    if (!needsReload) {
+      lastReloadSignalRef.current = '';
+      return undefined;
+    }
+    const signal = `${eventRev}|${liveRev}|${accessUninitialized ? 1 : 0}|${statusUninitialized ? 1 : 0}|${stoppedWithoutRev ? 1 : 0}|${status?.state || ''}`;
+    if (lastReloadSignalRef.current === signal) return undefined;
+    lastReloadSignalRef.current = signal;
     let activeEffect = true;
     getCodexSubscriptionProxyConfig().then((next) => {
       if (!activeEffect) return;
       setConfig(next);
       setForm((previous) => (sameForm(previous, config) ? formFromConfig(next) : previous));
       void refreshRuntime();
+      void clientAccess?.refresh?.();
     }).catch((err) => {
       if (activeEffect) setLoadError(resolveErrorMessage(err, 'Codex 客户端接入配置刷新失败'));
     });
     return () => { activeEffect = false; };
-  }, [accessRevision, busy, config, refreshRuntime]);
+  }, [
+    accessInfo?.previousRevision,
+    accessRevision,
+    accessUninitialized,
+    busy,
+    clientAccess,
+    config,
+    refreshRuntime,
+    status?.state,
+    statusRevision,
+    statusUninitialized
+  ]);
 
-  // 运行态摘要事件：只在本卡片没有自己的操作在飞时套用，
-  // 避免和「保存后独立读回运行态」的结果互相覆盖。
-  const busyRef = useRef(false);
-  useEffect(() => {
-    busyRef.current = busy;
-  }, [busy]);
-
+  // 操作期间暂存运行态事件，等一次性签发与两次回读都有结果后再核对版本。
   useEffect(() => {
     if (!isWailsEnvironment()) return undefined;
     const unsubscribe = subscribeToEvent('codex-subscription-proxy:status', (payload) => {
-      if (busyRef.current) return;
-      setStatus(normalizeCodexSubscriptionProxyStatus(payload || {}));
+      const next = normalizeCodexSubscriptionProxyStatus(payload || {});
+      latestStatusEventRef.current = next;
+      const operation = operationRef.current;
+      if (operation) {
+        if (!operation.event || next.revision >= operation.event.revision) operation.event = next;
+        return;
+      }
+      setStatus(next);
       setStatusError('');
     });
     return () => {
@@ -222,42 +328,120 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
     };
   }, []);
 
+  const beginOperation = useCallback(() => {
+    if (operationRef.current) return false;
+    operationRef.current = { event: null };
+    setBusy(true);
+    setNotice(null);
+    return true;
+  }, []);
+
+  const finishOperation = useCallback((...revisions) => {
+    const event = operationRef.current?.event;
+    operationRef.current = null;
+    const latestReadback = Math.max(0, ...revisions.map((revision) => Number(revision || 0)));
+    if (event && event.revision >= latestReadback) {
+      setStatus(event);
+      setStatusError('');
+      setAccessInfo((current) => (current?.revision && event.revision > current.revision ? null : current));
+    }
+    setBusy(false);
+  }, []);
+
   const applySaveResult = useCallback(async (result, intent, flags = {}) => {
     setConfig(result.config);
     setForm(formFromConfig(result.config));
+    const nextRevision = Number(result.config?.revision || 0);
     if (result.accessUrl) {
-      // 初始化/轮换：以服务端返回的权威地址为准。
+      // 初始化/轮换：以服务端返回的权威地址与版本为准；记录操作前版本 previousRevision，
+      // 防止随后并行刷新运行态与全局接入状态返回前的短暂旧版本号把刚签发的一次性地址误清掉。
+      const prevRev = Number(flags.expectedRevision || 0);
       setAccessInfo({
         secret: result.accessSecret,
         url: result.accessUrl,
-        address: listenAddressKey(result.config)
+        address: listenAddressKey(result.config),
+        revision: nextRevision,
+        previousRevision: nextRevision > 0 && prevRev > 0 && nextRevision !== prevRev ? prevRev : 0
+      });
+    } else {
+      setAccessInfo((prev) => {
+        if (!prev?.secret) return prev;
+        const prevRev = Number(prev.revision || 0);
+        if (flags.expectedRevision && prevRev > 0 && prevRev !== Number(flags.expectedRevision)) {
+          return null;
+        }
+        const address = listenAddressKey(result.config);
+        return {
+          secret: prev.secret,
+          url: prev.address === address ? prev.url : buildSubscriptionProxyAccessURL(result.config, prev.secret),
+          address,
+          revision: nextRevision > 0 ? nextRevision : prevRev,
+          previousRevision: nextRevision > 0 && prevRev > 0 && nextRevision !== prevRev ? prevRev : 0
+        };
       });
     }
-    const nextStatus = await refreshRuntime();
+    const [nextStatus, nextAccess] = await Promise.all([
+      refreshRuntime(),
+      clientAccess?.refresh?.()
+    ]);
     setNotice(result.runtimeError
       ? { type: 'error', text: `新接入地址已生成，请保存。监听未能应用当前设置。${result.runtimeError}` }
       : buildSubscriptionProxyNotice({ intent, config: result.config, status: nextStatus, ...flags }));
-  }, [refreshRuntime]);
+    return [nextRevision, nextStatus?.revision, nextAccess?.listener?.revision];
+  }, [clientAccess, refreshRuntime]);
 
-  // 普通保存不回传明文，但监听地址可能已变：用内存中的密钥按新地址重建，
-  // 否则复制出来的仍是旧端口。只在地址确实变化时重建，不覆盖服务端权威地址。
+  // 若独立入口密钥已在卡片外被轮换、删除或重置重建，立即使内存中缓存的旧接入地址失效，防止继续展示或复制；
+  // 同一凭据在普通保存递增版本后，允许尚未刷新完毕的全局 accessStatus 短暂停留在保存前版本 previousRevision，
+  // 一旦全局状态同步到新版本即收紧回精确匹配。
   useEffect(() => {
-    if (!accessInfo?.secret || !config) return;
+    if (!accessInfo || busy) return;
+    const knownRev = Number(accessInfo.revision || 0);
+    const preSaveRev = Number(accessInfo.previousRevision || 0);
+    const configRev = Number(config?.revision || 0);
+    const liveRev = Number(accessRevision || 0);
+    const eventRev = statusRevision;
+    const matchesKnownOrPreSave = (rev) => !rev || rev === knownRev || (preSaveRev > 0 && rev === preSaveRev);
+    if (
+      (config && !config.initialized)
+      || statusUninitialized
+      || accessUninitialized
+      || (knownRev > 0 && (
+        (configRev > 0 && configRev !== knownRev)
+        || !matchesKnownOrPreSave(liveRev)
+        || !matchesKnownOrPreSave(eventRev)
+      ))
+    ) {
+      setAccessInfo(null);
+      return;
+    }
+    if (
+      preSaveRev > 0
+      && knownRev > 0
+      && configRev === knownRev
+      && (!liveRev || liveRev === knownRev)
+      && (!eventRev || eventRev === knownRev)
+    ) {
+      setAccessInfo((prev) => (prev && prev.previousRevision ? { ...prev, previousRevision: 0 } : prev));
+      return;
+    }
+    if (!accessInfo.secret || !config) return;
     const address = listenAddressKey(config);
     if (accessInfo.address === address) return;
     setAccessInfo({
       secret: accessInfo.secret,
       url: buildSubscriptionProxyAccessURL(config, accessInfo.secret),
-      address
+      address,
+      revision: knownRev || configRev,
+      previousRevision: preSaveRev
     });
-  }, [accessInfo, config]);
+  }, [accessInfo, accessRevision, accessUninitialized, busy, config, statusRevision, statusUninitialized]);
 
   const runAction = useCallback(async (action, intent, flags) => {
-    setBusy(true);
-    setNotice(null);
+    if (!beginOperation()) return;
+    let revisions = [flags?.expectedRevision];
     try {
       const result = await action();
-      await applySaveResult(result, intent, flags);
+      revisions = await applySaveResult(result, intent, flags);
     } catch (err) {
       const message = resolveErrorMessage(err, '操作失败');
       setNotice({
@@ -266,9 +450,9 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
         action: isRevisionConflict(message) ? 'refresh' : ''
       });
     } finally {
-      setBusy(false);
+      finishOperation(...revisions);
     }
-  }, [applySaveResult]);
+  }, [applySaveResult, beginOperation, finishOperation]);
 
   const formDirty = config !== null && !sameForm(form, config);
 
@@ -319,6 +503,7 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
       () => saveCodexSubscriptionProxyConfig(nextInput, current.revision),
       'save',
       {
+        expectedRevision: current.revision,
         modeChanged: current.mode !== form.mode,
         listenChanged: current.listenHost !== form.listenHost || current.listenPort !== Number(form.listenPort)
       }
@@ -335,7 +520,9 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
     });
     if (!ok) return;
     const current = config;
-    runAction(() => rotateCodexSubscriptionProxyAccess(current.revision), 'rotate');
+    runAction(() => rotateCodexSubscriptionProxyAccess(current.revision), 'rotate', {
+      expectedRevision: current.revision
+    });
   }, [config, busy, confirm, runAction]);
 
   const handleCopy = useCallback(async (key, text) => {
@@ -347,6 +534,111 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
       setNotice({ type: 'error', text: '复制失败，请手动选中复制。' });
     }
   }, []);
+
+  const handleLaunchStandard = useCallback(({ operation, profile = '', manualVariant: targetManual = 'no-account' }) => {
+    if (!config || busy || !openAccess) return;
+    const isEntry = operation === 'attach-subscription';
+    const listenChanged = config.listenHost !== form.listenHost || config.listenPort !== Number(form.listenPort);
+    const request = {
+      operation,
+      profile,
+      standard: true,
+      onOpenManualConfig: () => {
+        setManualVariant(targetManual);
+        setManualOpen(true);
+      }
+    };
+    if (isEntry && (!config.initialized || listenChanged || config.mode !== 'subscription')) {
+      const validationError = validateSubscriptionProxyForm(form);
+      if (validationError) {
+        setNotice({ type: 'error', text: validationError });
+        return;
+      }
+      request.revision = config.revision;
+      request.settings = subscriptionProxyConfigInput({
+        ...config,
+        mode: 'subscription',
+        listenHost: form.listenHost,
+        listenPort: Number(form.listenPort),
+        enabled: true
+      });
+    }
+    setNotice(null);
+    openAccess(request);
+  }, [busy, config, form, openAccess]);
+
+  const handleStartManualEntry = useCallback(async () => {
+    if (!config || busy || !clientAccess?.invoke) return;
+    const validationError = validateSubscriptionProxyForm(form);
+    if (validationError) {
+      setNotice({ type: 'error', text: validationError });
+      return;
+    }
+    if (config.initialized && status?.state === 'running') {
+      const ok = await confirm({
+        title: '重新签发手动接入地址',
+        message: '将按「订阅直通」模式重新签发独立入口地址，旧接入地址将立即失效。确定继续吗？',
+        confirmText: '确认重新签发',
+        danger: true
+      });
+      if (!ok) return;
+    }
+    if (!beginOperation()) return;
+    let revisions = [config.revision];
+    try {
+      const nextInput = subscriptionProxyConfigInput({
+        ...config,
+        mode: 'subscription',
+        listenHost: form.listenHost,
+        listenPort: Number(form.listenPort),
+        enabled: true
+      });
+      const res = await clientAccess.invoke({
+        action: 'startManualEntry',
+        revision: config.revision,
+        settings: nextInput
+      });
+      const [nextConfig, nextStatus, nextAccess] = await Promise.all([
+        getCodexSubscriptionProxyConfig().catch(() => null),
+        refreshRuntime(),
+        clientAccess.refresh?.()
+      ]);
+      if (nextConfig) {
+        setConfig(nextConfig);
+        setForm(formFromConfig(nextConfig));
+      }
+      const issuedRevision = Number(res?.listener?.revision || 0);
+      const observedRevision = Number(nextConfig?.revision || 0);
+      revisions = [issuedRevision, observedRevision, nextStatus?.revision, nextAccess?.listener?.revision];
+      if (res?.accessURL && (!issuedRevision || !observedRevision || observedRevision === issuedRevision)) {
+        setAccessInfo({
+          secret: extractAccessSecret(res.accessURL),
+          url: res.accessURL,
+          address: listenAddressKey({
+            listenHost: res.listener?.listen_host || nextInput.listen_host,
+            listenPort: res.listener?.listen_port || nextInput.listen_port
+          }),
+          revision: issuedRevision || observedRevision,
+          previousRevision: 0
+        });
+      } else if (issuedRevision && observedRevision && observedRevision !== issuedRevision) {
+        setAccessInfo(null);
+      }
+      setNotice({
+        type: 'success',
+        text: res?.message || '独立入口已按订阅直通模式启动并生成新接入地址。'
+      });
+    } catch (err) {
+      const message = resolveErrorMessage(err, '启动独立入口失败');
+      setNotice({
+        type: 'error',
+        text: isRevisionConflict(message) ? `${message}（请先刷新配置，不会自动覆盖）` : message,
+        action: isRevisionConflict(message) ? 'refresh' : ''
+      });
+    } finally {
+      finishOperation(...revisions);
+    }
+  }, [beginOperation, busy, clientAccess, config, confirm, finishOperation, form, refreshRuntime, status?.state]);
 
   const toolbarPortal = headerTarget && active && createPortal(
     <ToolbarButton
@@ -374,7 +666,7 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
     );
   }
 
-  if (loading) {
+  if (loading || (historyPendingInitial && !showAdvanced && !accessStatus?.managed && !accessStatus?.pending && !accessStatus?.canUndoRestore)) {
     return (
       <>
         {toolbarPortal}
@@ -404,6 +696,48 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
     : hero.tone === 'indigo'
       ? 'border-accent-line bg-accent-soft text-accent-fg'
       : 'border-line bg-surface-sub text-fg-muted';
+
+  if (showingStandard) {
+    return (
+      <div>
+        {toolbarPortal}
+        {notice && (
+          <div className={`mt-5 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${NOTICE_CLASSES[notice.type] || NOTICE_CLASSES.info}`}>
+            {notice.type === 'success'
+              ? <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
+              : <AlertCircle size={14} className="mt-0.5 shrink-0" />}
+            <span className="min-w-0 flex-1">{notice.text}</span>
+            {notice.action === 'refresh' && (
+              <Button variant="secondary" size="sm" icon={RefreshCw} onClick={handleRefreshAll} disabled={busy}>
+                刷新配置
+              </Button>
+            )}
+          </div>
+        )}
+        <CodexStandardAccessView
+          config={config}
+          status={status}
+          accessStatus={accessStatus}
+          form={form}
+          setForm={setForm}
+          busy={busy}
+          accessInfo={accessInfo}
+          copiedKey={copiedKey}
+          onCopy={handleCopy}
+          onStartManualEntry={handleStartManualEntry}
+          onLaunchStandard={handleLaunchStandard}
+          onOpenAccountsTab={onOpenAccountsTab}
+          onRetryStatus={clientAccess?.refresh}
+          onShowAdvanced={() => setShowAdvanced(true)}
+          manualOpen={manualOpen}
+          onManualOpenChange={setManualOpen}
+          manualVariant={manualVariant}
+          onManualVariantChange={setManualVariant}
+        />
+        {confirmDialog}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -453,7 +787,15 @@ const CodexSubscriptionProxyCard = ({ active = true, headerTarget = null, histor
       )}
 
       {/* 1. 本机 Codex 接入总览（可视化当前链路 + 主切换入口 + 联动开关） */}
-      <FormSection title="本机 Codex 接入" description="统一管理客户端配置、入口联动与路由方向">
+      <FormSection
+        title="本机 Codex 接入"
+        description="统一管理客户端配置、入口联动与路由方向"
+        actions={canShowStandardView ? (
+          <Button variant="ghost" size="sm" onClick={() => setShowAdvanced(false)}>
+            ← 返回标准接入
+          </Button>
+        ) : null}
+      >
         <div className="flex items-center gap-3.5 px-3.5 py-3.5">
           <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border ${heroIconStyle}`}>
             <Cable size={18} />

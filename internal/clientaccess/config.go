@@ -27,8 +27,9 @@ type ConfigOptions struct {
 	RequireMainAuth                                       bool
 	SubscriptionURL                                       string            `json:"-"`
 	VerifySubscriptionURL                                 func(string) bool `json:"-"`
-	AllowURLReplacement, AdoptExisting                    bool
-	Baseline, SharedBaseline                              *ConfigBaseline `json:"-"`
+	AllowURLReplacement, AdoptExisting, Standard          bool
+	Baseline, SharedBaseline                              *ConfigBaseline   `json:"-"`
+	SharedBaselines                                       []*ConfigBaseline `json:"-"`
 	sharedURLPeer, discoveryPeer                          *ConfigBaselineFile
 }
 
@@ -46,20 +47,21 @@ type ConfigChange struct {
 }
 
 type ConfigPlan struct {
-	Home            string         `json:"home"`
-	Profile         string         `json:"profile"`
-	CurrentProvider string         `json:"currentProvider"`
-	TargetProvider  string         `json:"targetProvider"`
-	SelectionPath   string         `json:"selectionPath"`
-	Fingerprint     string         `json:"fingerprint"`
-	Changes         []ConfigChange `json:"changes"`
-	Conflicts       []ConfigChange `json:"conflicts,omitempty"`
-	Blockers        []string       `json:"blockers"`
-	Notes           []string       `json:"notes"`
-	NeedsSecret     bool           `json:"needsSecret"`
-	NeedsMainToken  bool           `json:"needsMainToken"`
-	CanAdopt        bool           `json:"canAdopt"`
-	CanCorrectURL   bool           `json:"canCorrectURL"`
+	Home              string         `json:"home"`
+	Profile           string         `json:"profile"`
+	CurrentProvider   string         `json:"currentProvider"`
+	TargetProvider    string         `json:"targetProvider"`
+	SelectionPath     string         `json:"selectionPath"`
+	Fingerprint       string         `json:"fingerprint"`
+	Changes           []ConfigChange `json:"changes"`
+	Conflicts         []ConfigChange `json:"conflicts,omitempty"`
+	StandardConflicts []ConfigChange `json:"standardConflicts,omitempty"`
+	Blockers          []string       `json:"blockers"`
+	Notes             []string       `json:"notes"`
+	NeedsSecret       bool           `json:"needsSecret"`
+	NeedsMainToken    bool           `json:"needsMainToken"`
+	CanAdopt          bool           `json:"canAdopt"`
+	CanCorrectURL     bool           `json:"canCorrectURL"`
 
 	opts    ConfigOptions
 	main    *configInput
@@ -201,19 +203,142 @@ func (p *ConfigPlan) checkOverrides(input *configInput, parent []string) {
 		if err != nil {
 			p.block(input, path, err)
 		} else if exists {
-			p.block(input, path, errors.New("profile 覆盖了主配置的接入字段，请手动处理"))
+			const msg = "profile 覆盖了主配置的接入字段，请手动处理"
+			if p.opts.Standard {
+				p.recordStandardConflict(input, path, configScalar("（已配置）"), msg)
+			} else {
+				p.block(input, path, errors.New(msg))
+			}
 		}
 	}
 }
 
-func (p *ConfigPlan) effectiveProvider(selection configValue) string {
+func (p *ConfigPlan) recordStandardConflict(input *configInput, path []string, before configValue, reason string) {
+	field := strings.Join(path, ".")
+	for _, existing := range p.StandardConflicts {
+		if existing.Path == input.file.LogicalPath && existing.Field == field {
+			return
+		}
+	}
+	p.StandardConflicts = append(p.StandardConflicts, ConfigChange{
+		Path:   input.file.LogicalPath,
+		Field:  field,
+		Before: displayConfigValue(path, before),
+		After:  reason,
+	})
+	p.block(input, path, errors.New(reason))
+}
+
+// isOwnedManagedTable 按实际文件路径、确切表名和共享基线判断主配置中的受管表是否归 Sinuo 管理。
+// 旧版 sinuo/sinuo1 登记不会误认领用户自建的 sinuoo 表，其他 Profile 合法登记的共享表也不会被误报。
+func (p *ConfigPlan) isOwnedManagedTable(tableName string) bool {
+	if tableName == "" || !IsManagedProvider(tableName) {
+		return false
+	}
+	check := func(b *ConfigBaseline) bool {
+		if b == nil || b.Home != p.Home {
+			return false
+		}
+		f := b.find(p.main.file.LogicalPath)
+		if f == nil || !f.ProviderRegistered {
+			return false
+		}
+		if f.Path != "" && p.main.file.Path != "" && f.Path != p.main.file.Path {
+			return false
+		}
+		owned := p.ownedProvider(f)
+		if len(owned) != 2 || owned[1] != tableName {
+			return false
+		}
+		return p.managedTableMatchesSinuo(tableName, f)
+	}
+	if check(p.opts.Baseline) {
+		return true
+	}
+	return check(p.opts.SharedBaseline) || slices.ContainsFunc(p.opts.SharedBaselines, check)
+}
+
+// effectiveProviderSource 返回最终生效的 provider 及其真实来源文件与字段路径（含 Profile 继承主配置的情况）。
+func (p *ConfigPlan) effectiveProviderSource(selection configValue) (string, *configInput, []string, configValue) {
+	srcInput, srcPath, srcVal := p.selects, p.key, selection
 	if !selection.present && (p.selects != p.main || len(p.key) != 1) {
-		selection = p.stringField(p.main, mainSelection)
+		srcInput = p.main
+		srcPath = mainSelection
+		srcVal = p.stringField(p.main, mainSelection)
 	}
-	if strings.TrimSpace(selection.stringValue()) == "" {
-		return "openai"
+	if strings.TrimSpace(srcVal.stringValue()) == "" {
+		return "openai", srcInput, srcPath, srcVal
 	}
-	return selection.stringValue()
+	return srcVal.stringValue(), srcInput, srcPath, srcVal
+}
+
+// checkStandardEnrollConflicts 是状态检查、标准订阅预览、标准主端口预览三处共用的冲突判定入口。
+func (p *ConfigPlan) checkStandardEnrollConflicts(selection configValue) bool {
+	if p.opts.Action != ConfigEnroll || !p.opts.Standard {
+		return false
+	}
+	provider, srcInput, srcPath, srcVal := p.effectiveProviderSource(selection)
+	if provider != "openai" {
+		if !IsManagedProvider(provider) {
+			p.recordStandardConflict(srcInput, srcPath, srcVal, "当前已配置第三方 model_provider，标准接入不会覆盖")
+		} else if !p.isOwnedManagedTable(provider) {
+			p.recordStandardConflict(srcInput, srcPath, srcVal, "当前选用了非 Sinuo 管理的 "+provider+" provider，标准接入不会覆盖")
+		}
+	}
+	urlBefore := p.stringField(p.main, subscriptionAddress)
+	if urlBefore.present && !p.verifiesSubscriptionURL(urlBefore.stringValue()) {
+		p.recordStandardConflict(p.main, subscriptionAddress, urlBefore, "当前已配置外部 openai_base_url，标准接入不会覆盖")
+	}
+	if p.hasTable(p.main, managedProviderTable) && !p.isOwnedManagedTable(ManagedProvider) {
+		p.recordStandardConflict(p.main, managedProviderTable, configScalar("（已存在自定义表）"), "已存在非 Sinuo 管理的 "+ManagedProvider+" 表，标准接入不会覆盖")
+	}
+	if p.opts.Baseline != nil {
+		if bf := p.opts.Baseline.find(p.main.file.LogicalPath); bf != nil {
+			if owned := p.ownedProvider(bf); len(owned) == 2 && owned[1] != ManagedProvider && p.hasTable(p.main, owned) && !p.isOwnedManagedTable(owned[1]) {
+				p.recordStandardConflict(p.main, owned, configScalar("（已存在自定义表）"), "已存在非 Sinuo 管理的 "+owned[1]+" 表，标准接入不会覆盖")
+			}
+		}
+	}
+	return len(p.StandardConflicts) > 0
+}
+
+func (p *ConfigPlan) isLegacyProfile() bool {
+	return p.Profile != "" && p.selects == p.main && len(p.key) == 3 && p.key[0] == "profiles"
+}
+
+// InspectStandardConfigDetail 只读检查本机配置是否存在、生效 Profile 是否位于 config.toml 旧式表，以及标准接入冲突字段。
+func InspectStandardConfigDetail(opts ConfigOptions) (configExists, profileLegacy bool, conflicts []ConfigChange, err error) {
+	if !filepath.IsAbs(opts.Home) {
+		return false, false, nil, errors.New("Codex 配置根必须为绝对路径")
+	}
+	opts.Home = filepath.Clean(opts.Home)
+	opts.Action = ConfigEnroll
+	opts.Standard = true
+	p := &ConfigPlan{Home: opts.Home, opts: opts}
+	if err := p.load(); err != nil {
+		return false, false, nil, err
+	}
+	for _, in := range p.inputs {
+		if in.file.Identity != "" {
+			configExists = true
+			break
+		}
+	}
+	profileLegacy = p.isLegacyProfile()
+	selection := p.stringField(p.selects, p.key)
+	p.checkStandardEnrollConflicts(selection)
+	return configExists, profileLegacy, p.StandardConflicts, nil
+}
+
+// InspectStandardConfig 只读检查本机配置是否存在，以及是否包含会阻断标准首次接入的自定义字段。
+func InspectStandardConfig(opts ConfigOptions) (configExists bool, conflicts []ConfigChange, err error) {
+	configExists, _, conflicts, err = InspectStandardConfigDetail(opts)
+	return configExists, conflicts, err
+}
+
+func (p *ConfigPlan) effectiveProvider(selection configValue) string {
+	provider, _, _, _ := p.effectiveProviderSource(selection)
+	return provider
 }
 
 func (p *ConfigPlan) planSwitch() {
@@ -231,6 +356,9 @@ func (p *ConfigPlan) planSwitch() {
 	if p.opts.Action != ConfigMaintain && p.TargetProvider != "openai" && p.TargetProvider != ManagedProvider {
 		p.TargetProvider = ""
 		p.Blockers = append(p.Blockers, "请选择订阅入口或主端口")
+		return
+	}
+	if p.checkStandardEnrollConflicts(selection) {
 		return
 	}
 	for _, in := range p.inputs {
@@ -333,17 +461,21 @@ func (p *ConfigPlan) block(input *configInput, path []string, err error) {
 }
 
 func (p *ConfigPlan) change(input *configInput, path []string, before, after configValue, detach bool) {
+	p.changeField(input, path, before, after, detach, detach)
+}
+
+func (p *ConfigPlan) changeField(input *configInput, path []string, before, after configValue, allowSensitiveBefore, detachBaseline bool) {
 	beforeSaved, afterSaved := before.saved(path, true), after.saved(path, false)
 	if beforeSaved.equal(afterSaved) {
 		return
 	}
 	diff := newConfigChange(input.file.LogicalPath, path, before, after)
 	p.Changes = append(p.Changes, diff)
-	if beforeSaved.Present && beforeSaved.Literal == "" && !detach {
+	if beforeSaved.Present && beforeSaved.Literal == "" && !allowSensitiveBefore {
 		p.block(input, path, errors.New("原值可能包含敏感内容，无法安全自动恢复，请手动处理"))
 		return
 	}
-	if !p.next.update(input.file, ConfigFieldRecord{Path: path, Before: beforeSaved, After: afterSaved}, detach) {
+	if !p.next.update(input.file, ConfigFieldRecord{Path: path, Before: beforeSaved, After: afterSaved}, detachBaseline) {
 		p.block(input, path, errors.New("配置文件的实际路径已变化，请手动核对"))
 		return
 	}
@@ -377,7 +509,7 @@ func (p *ConfigPlan) fingerprint() string {
 		}
 		files = append(files, x)
 	}
-	payload, _ := json.Marshal([]any{p.Home, p.Profile, p.opts.Action, p.CurrentProvider, p.TargetProvider, files, p.Blockers, p.Conflicts})
+	payload, _ := json.Marshal([]any{p.Home, p.Profile, p.opts.Action, p.CurrentProvider, p.TargetProvider, files, p.Blockers, p.Conflicts, p.StandardConflicts})
 	return configHash(payload)
 }
 

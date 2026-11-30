@@ -63,4 +63,12 @@ func FileIdentity(path string) (string, error) {
 	return id, nil
 }
 
+// FileIdentityFromFile 基于已打开的普通文件句柄返回稳定文件身份。
+func FileIdentityFromFile(f *os.File) (string, error) {
+	if f == nil {
+		return "", os.ErrInvalid
+	}
+	return fileIdentityFromFile(f)
+}
+
 func SyncDirectory(path string) error { return syncHistoryBackupDirectory(path) }

@@ -196,35 +196,22 @@ func (a *App) subscriptionSaveResult(ctx context.Context, result service.CodexSu
 
 // GetCodexSubscriptionProxyStatus 返回运行态与访问密钥配置状态。
 func (a *App) GetCodexSubscriptionProxyStatus() (CodexSubscriptionProxyStatusInfo, error) {
-	info := CodexSubscriptionProxyStatusInfo{State: proxy.SubscriptionProxyStateStopped}
-	settings, runtime := a.subscriptionProxyDeps()
-	if runtime != nil {
-		status := runtime.Status()
-		info.State = status.State
-		info.Enabled = status.Enabled
-		info.Mode = status.Mode
-		info.Revision = status.Revision
-		info.ListenAddr = status.ListenAddr
-		info.ActiveRequests = status.ActiveRequests
-		info.ActiveWebSockets = status.ActiveWebSockets
-		info.LastError = status.LastError
+	ctx, cancel := codexSubscriptionProxyAPIContext()
+	defer cancel()
+	obs, err := a.observeSubscriptionProxy(ctx)
+	current, cfg := obs.runtime, obs.config.Config
+	info := CodexSubscriptionProxyStatusInfo{
+		State: current.State, Enabled: current.Enabled, Mode: current.Mode, Revision: current.Revision,
+		ListenAddr: current.ListenAddr, ActiveRequests: current.ActiveRequests, ActiveWebSockets: current.ActiveWebSockets,
+		LastError: current.LastError, AccessConfigured: cfg.AccessConfigured(),
 	}
-	if settings != nil {
-		ctx, cancel := codexSubscriptionProxyAPIContext()
-		defer cancel()
-		state, err := settings.Load(ctx)
-		if err != nil {
-			return info, err
-		}
-		info.AccessConfigured = state.Config.AccessConfigured()
-		if info.Mode == "" {
-			info.Mode = state.Config.Mode
-		}
-		if info.Revision == 0 {
-			info.Revision = state.Config.Revision
-		}
+	if info.Mode == "" {
+		info.Mode = cfg.Mode
 	}
-	return info, nil
+	if info.Revision == 0 {
+		info.Revision = cfg.Revision
+	}
+	return info, err
 }
 
 // validateSubscriptionProxyListenChange 运行中且仍要启用时，拒绝修改监听地址。

@@ -549,6 +549,9 @@ func (m *Manager) openOwnedBatch(id string, linked bool) (*batch, error) {
 	b := &batch{dir: filepath.Join(m.root, id), plan: &plan{}}
 	b.step, err = loadBatchProgress(dir, id)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("历史批次 %s 缺少进度记录 progress.json", id)
+		}
 		return nil, err
 	}
 	if b.step.linked() != linked {
@@ -558,6 +561,9 @@ func (m *Manager) openOwnedBatch(id string, linked bool) (*batch, error) {
 		return nil, errors.New("批次已结束或记录不一致")
 	}
 	if err = readJournalJSON(dir, "manifest.json", b.plan); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("历史批次 %s 缺少清单 manifest.json", id)
+		}
 		return nil, err
 	}
 	if b.step.LastDB < -1 || b.step.LastDB >= len(b.plan.Stores) || b.step.LastLog < -1 || b.step.LastLog >= len(b.plan.Logs) ||

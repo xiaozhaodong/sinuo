@@ -198,7 +198,7 @@ export function UnfinishedBatchesCallout({ unfinished = [], onInspect, busy = fa
   );
 }
 
-function SnapshotRow({ snap, isLatest, busy, onAction, onDiscard }) {
+function SnapshotRow({ snap, isLatest, busy, disableDiscard = false, onAction, onDiscard }) {
   const timeText = snap.timestamp ? (isLatest ? formatShortTime(snap.timestamp) : formatFullTime(snap.timestamp)) : '';
   const summaryLine = formatSnapshotSummaryLine(snap);
   return (
@@ -224,17 +224,19 @@ function SnapshotRow({ snap, isLatest, busy, onAction, onDiscard }) {
       <Button size="sm" variant="secondary" disabled={busy} onClick={() => onAction(snap)}>
         {snap.canUndoRestore ? '撤回上次还原' : '预览还原…'}
       </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        icon={Trash2}
-        className="text-danger hover:bg-danger-soft"
-        disabled={busy}
-        title="永久清理本批备份"
-        onClick={() => onDiscard(snap)}
-      >
-        清理
-      </Button>
+      {!disableDiscard && (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Trash2}
+          className="text-danger hover:bg-danger-soft"
+          disabled={busy}
+          title="永久清理本批备份"
+          onClick={() => onDiscard(snap)}
+        >
+          清理
+        </Button>
+      )}
     </FormRow>
   );
 }
@@ -344,6 +346,7 @@ export default function CodexHistorySection({ historyState, onAfterMutation, act
     accessStatus: clientAccess?.status,
     completed: report?.completed || []
   });
+  const restoreIncomplete = Boolean(clientAccess?.status?.restoreIncomplete);
   const latestSnapshot = snapshots[0] || null;
   const olderSnapshots = snapshots.slice(1);
 
@@ -761,6 +764,7 @@ export default function CodexHistorySection({ historyState, onAfterMutation, act
               snap={latestSnapshot}
               isLatest
               busy={busy}
+              disableDiscard={latestSnapshot.kind === 'linked' && restoreIncomplete}
               onAction={handleSnapshotAction}
               onDiscard={handleDiscardSnapshot}
             />
@@ -777,6 +781,7 @@ export default function CodexHistorySection({ historyState, onAfterMutation, act
                       snap={snap}
                       isLatest={false}
                       busy={busy}
+                      disableDiscard={snap.kind === 'linked' && restoreIncomplete}
                       onAction={handleSnapshotAction}
                       onDiscard={handleDiscardSnapshot}
                     />

@@ -35,6 +35,7 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
   // 离开整个 Codex 管理页时组件仍会卸载，避免扩大明文留存范围。
   const [clientAccessVisited, setClientAccessVisited] = useState(activeTab === 'client-access');
   const [clientAccessActionsTarget, setClientAccessActionsTarget] = useState(null);
+  const [showingStandardAccess, setShowingStandardAccess] = useState(false);
   const [accountActionsTarget, setAccountActionsTarget] = useState(null);
   const [routingActionsTarget, setRoutingActionsTarget] = useState(null);
   const [routingVisited, setRoutingVisited] = useState(activeTab === 'routing');
@@ -121,11 +122,18 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
         hidden={activeTab !== 'client-access'}
         className="min-h-0 flex-1 overflow-y-auto bg-pane px-7 pb-12"
       >
-        <div className="mx-auto max-w-[680px]">
+        <div className="mx-auto max-w-[740px]">
           {clientAccessVisited && (
             <>
-              <CodexSubscriptionProxyCard active={activeTab === 'client-access'} headerTarget={clientAccessActionsTarget} />
-              <SubscriptionBillingSection name="chatgpt-subscription" label="Codex 订阅直通" />
+              <CodexSubscriptionProxyCard
+                active={activeTab === 'client-access'}
+                headerTarget={clientAccessActionsTarget}
+                onOpenAccountsTab={() => handleTabChange('accounts')}
+                onStandardViewChange={setShowingStandardAccess}
+              />
+              {!showingStandardAccess && (
+                <SubscriptionBillingSection name="chatgpt-subscription" label="Codex 订阅直通" />
+              )}
             </>
           )}
         </div>

@@ -25,7 +25,7 @@ test('Codex 管理页按顺序承载账号池、客户端接入、模型路由�
   );
   assert.match(source, /label: '客户端接入'/);
   assert.match(source, /<AccountPoolPage embedded active=\{activeTab === 'accounts'\} headerTarget=\{accountActionsTarget\}[^>]*\/>/);
-  assert.match(source, /<CodexSubscriptionProxyCard active=\{activeTab === 'client-access'\} headerTarget=\{clientAccessActionsTarget\} \/>/);
+  assert.match(source, /<CodexSubscriptionProxyCard[\s\S]*active=\{activeTab === 'client-access'\}[\s\S]*headerTarget=\{clientAccessActionsTarget\}[\s\S]*\/>/);
   assert.doesNotMatch(source, /id:\s*'session-sync'/);
   assert.match(source, /<PageToolbar>[\s\S]*<PageTabs tabs=\{TABS\}[\s\S]*<\/PageToolbar>/);
   assert.match(source, /role="tabpanel"/);
@@ -43,6 +43,7 @@ test('客户端接入页融合会话历史与工具栏刷新，全局通知走 T
   assert.match(pageSource, /if \(activeTab === 'client-access' && !clientAccessVisited\) setClientAccessVisited\(true\)/);
   assert.match(cardSource, /headerTarget && active && createPortal\(/);
   assert.match(cardSource, /CodexHistorySection/);
+  assert.match(cardSource, /CodexStandardAccessView/);
   assert.match(cardSource, /UnfinishedBatchesCallout/);
   assert.match(cardSource, /CodexHistoryLicenseFooter/);
   assert.doesNotMatch(appSource, /<CodexClientAccessNotice/);

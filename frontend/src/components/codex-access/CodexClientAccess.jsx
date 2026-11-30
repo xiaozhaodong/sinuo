@@ -8,8 +8,7 @@ import {
   ArrowRight,
   Cable,
   CheckCircle2,
-  Clock,
-  Copy
+  Clock
 } from 'lucide-react';
 import Sheet from '@components/desktop/Sheet.jsx';
 import { Button } from '@components/ui';
@@ -41,6 +40,16 @@ import {
   WorkflowStepper
 } from './HistoryReport.jsx';
 import { subscriptionProxyStateMeta } from './subscriptionProxyViewModel.js';
+import {
+  isFreshCodexEnvironment,
+  resolveCodexConfigPaths,
+  summarizeHeadGrowth
+} from './standardAccessSnippets.js';
+import {
+  HeadGrowthRiskCard,
+  OnceAccessURLBlock,
+  StandardConflictBlock
+} from './StandardAccessSheetBlocks.jsx';
 
 const AccessContext = createContext(null);
 const pendingOutcomes = {
@@ -262,6 +271,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
   const [recoveryID, setRecoveryID] = useState('');
   const [generationCheckText, setGenerationCheckText] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [confirmGrowth, setConfirmGrowth] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(intent.result ? '' : 'status');
   const [cancelSent, setCancelSent] = useState(false);
@@ -303,6 +313,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
     if (input.action === 'preview') previewToken.current = input.token || '';
     setError('');
     setConfirmed(false);
+    setConfirmGrowth(false);
     setCancelSent(false);
     setGenerationCheckText('');
     try {
@@ -339,6 +350,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
         action: 'preview',
         operation: nextOperation,
         profile: options.profile,
+        ...(intent.standard ? { standard: true } : {}),
         ...(!options.token && (intent.settings || !options.useCurrentRevision) && intent.revision !== undefined ? { revision: intent.revision } : {}),
         ...(!options.token && intent.settings ? { settings: intent.settings } : {}),
         ...(options.stores !== null && options.stores !== undefined ? { stores: options.stores } : {}),
@@ -350,7 +362,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
       });
     }
     return undefined;
-  }, [intent.revision, intent.settings, run]);
+  }, [intent.revision, intent.settings, intent.standard, run]);
 
   useEffect(() => {
     active.current = true;
@@ -380,7 +392,9 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
     if (latest?.batchId === report.pending.id && !['preview', 'needsSelection'].includes(latest.state)) {
       queueMicrotask(() => updateReport({ ...latest, pending: liveStatus.pending }));
     } else if (liveStatus.pending?.id === report.pending.id
-      && (liveStatus.pending.state !== report.pending.state || liveStatus.pending.message !== report.pending.message)) {
+      && (liveStatus.pending.state !== report.pending.state
+        || liveStatus.pending.message !== report.pending.message
+        || liveStatus.pending.canKeepCurrent !== report.pending.canKeepCurrent)) {
       queueMicrotask(() => updateReport(liveStatus));
     }
   }, [busy, liveStatus, report, updateReport]);
@@ -487,17 +501,24 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
   const picker = state === 'needsSelection' && report?.history?.discovery;
   const showOptions = state === 'status' && !pending && !operation;
   const listenerOnly = report?.linked === false && (operation === 'enable' || operation === 'disable');
+  const standardConflicts = isPreview ? (report?.standardConflicts || []) : [];
+  const isStandardConflict = standardConflicts.length > 0;
   const hasIssues = Boolean(report?.issues?.length || report?.needsSecret || report?.needsMainToken);
-  const askAdopt = Boolean(report?.canAdopt && hasIssues);
-  const askURL = Boolean(report?.canCorrectURL && hasIssues);
+  const askAdopt = Boolean(!isStandardConflict && report?.canAdopt && hasIssues);
+  const askURL = Boolean(!isStandardConflict && report?.canCorrectURL && hasIssues);
   const isBlockedLogs = isPreview && Boolean(report?.history?.excludedIds > 0);
   const canExecute = isPreview && Boolean(report?.token) && !hasIssues && !isBlockedLogs && !error;
   const writesClient = !listenerOnly && Boolean(report?.target || report?.diff?.length);
+  const isFreshEnv = isPreview && writesClient && isFreshCodexEnvironment(report, { writesClient });
+  const growthSummary = isPreview && !isBlockedLogs && !hasIssues && !isStandardConflict && (!report?.running || report?.canDefer)
+    ? summarizeHeadGrowth(report?.history, report?.target)
+    : null;
   const isExecuting = ['execute', 'restoreCompleted', 'restore', 'reverse', 'undoRestore'].includes(busy);
   const isResultState = ['complete', 'partial', 'blocked', 'failed', 'interrupted', 'rolledBack', 'reversed', 'restored', 'kept'].includes(state);
-  const asksExit = (canExecute && writesClient && !report?.running)
+  const asksExit = (canExecute && writesClient && !report?.running && !isFreshEnv)
     || isRestorePreview
     || (pending && !isPreview && pending.state !== 'review');
+  const needsGrowthConfirm = Boolean(canExecute && growthSummary && !confirmGrowth);
   const canKeep = pending && ['waiting', 'review'].includes(pending.state);
   const reverse = canKeep
     && ((intent.operation === 'enable' && pending.operation === 'disable')
@@ -518,6 +539,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
     setProfile(value);
     setSelected(null);
     setConfirmed(false);
+    setConfirmGrowth(false);
     setAdopt(false);
     setCorrectURL(false);
     setAccessSecret('');
@@ -564,9 +586,11 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
       );
     }
     if (isPreview) {
+      if (isStandardConflict) return <span className="tone-rose inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">非标准配置</span>;
       if (isBlockedLogs) return <span className="tone-rose inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">已阻止</span>;
       if (report?.running) return <span className="tone-amber inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">Codex 运行中</span>;
       if (hasIssues) return <span className="tone-amber inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">需先核对</span>;
+      if (growthSummary) return <span className="tone-amber inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">需确认偏移风险</span>;
       return <span className="tone-indigo inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">待确认</span>;
     }
     if (picker) return <span className="tone-amber inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">选择会话库</span>;
@@ -676,14 +700,20 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
     if (showOptions) {
       return <span className="text-fg-muted">所有操作先预览影响范围，确认后才会写入磁盘。</span>;
     }
+    if (isPreview && isStandardConflict) {
+      return <span className="text-fg-muted">清理第三方接入字段后，点击右侧重新检测。</span>;
+    }
     if (isPreview && report?.running) {
-      return <span className="text-warn">退出 Codex 后点击右侧「重新检测」，或选择延后切换。</span>;
+      return <span className="text-warn">{report?.canDefer ? '退出 Codex 后点击右侧「重新检测」，或选择延后切换。' : '完全退出 Codex 后点击右侧「重新检测」即可立即写入。'}</span>;
     }
     if (isBlockedLogs) {
       return <span className="text-danger">处理缺失或冲突日志后，点击右侧重新预览。</span>;
     }
     if (isPreview && hasIssues) {
       return <span className="text-fg-muted">完成上述确认后将重新计算安全预览。</span>;
+    }
+    if (isPreview && isFreshEnv) {
+      return <span className="text-fg-muted">随时可在接入后「解除接入」清除受管字段或通过快照整体回退。</span>;
     }
     if (isResultState && report?.lastSwitch) {
       return <span className="text-fg-muted">如发现异常，可点击右侧「预览还原」回退本批改动。</span>;
@@ -696,12 +726,14 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
     <>
       {!isExecuting && (
         <Button
-          variant="secondary"
+          variant={intent.standard && isResultState && state === 'complete' ? 'primary' : 'secondary'}
           size="sm"
           disabled={Boolean(busy && busy !== 'preview')}
           onClick={close}
         >
-          {selectionReady || isRestorePreview || busy === 'preview' ? '取消' : '关闭'}
+          {selectionReady || isRestorePreview || busy === 'preview'
+            ? '取消'
+            : (intent.standard && isResultState && state === 'complete' ? '完成，进入管理页' : '关闭')}
         </Button>
       )}
       {busy === 'execute' && report?.token && (
@@ -712,7 +744,17 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
       {!report && error && (
         <Button size="sm" disabled={Boolean(busy)} onClick={refreshProfile}>刷新状态</Button>
       )}
-      {state === 'status' && !pending && report?.lastSwitch && (
+      {state === 'status' && !pending && report?.lastSwitch && report?.restoreIncomplete && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={Boolean(busy)}
+          onClick={() => void run({ action: 'keepRestoreCurrent', token: report.lastSwitch })}
+        >
+          保留现状并解除锁定
+        </Button>
+      )}
+      {state === 'status' && !pending && report?.lastSwitch && !report?.restoreIncomplete && (
         <Button size="sm" variant="ghost" className="text-danger hover:bg-danger-soft" disabled={Boolean(busy)} onClick={handleDiscardBackup}>
           清理备份…
         </Button>
@@ -745,7 +787,11 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
           disabled={Boolean(busy) || (needsInput && !profileChanged)}
           onClick={() => preview(operation, pending?.id || recoveryID)}
         >
-          {picker ? '确认所选库并预览' : (isPreview && report?.running && !hasIssues ? '重新检测' : '重新预览')}
+          {picker
+            ? '确认所选库并预览'
+            : isStandardConflict
+              ? '我已恢复默认，重新检测'
+              : (isPreview && report?.running && !hasIssues ? '重新检测' : '重新预览')}
         </Button>
       )}
       {pending && !isPreview && !isExecuting && (
@@ -774,8 +820,12 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
         <Button
           variant="secondary"
           size="sm"
-          disabled={Boolean(busy) || profileChanged}
-          onClick={() => run({ action: 'defer', token: report.token })}
+          disabled={Boolean(busy) || profileChanged || needsGrowthConfirm}
+          onClick={() => run({
+            action: 'defer',
+            token: report.token,
+            ...(growthSummary ? { confirmHeadGrowth: true } : {})
+          })}
         >
           先启停入口，退出后切换
         </Button>
@@ -787,10 +837,14 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
         <Button
           size="sm"
           variant="primary"
-          disabled={Boolean(busy) || profileChanged || (asksExit && !confirmed)}
-          onClick={() => run({ action: 'execute', token: report.token })}
+          disabled={Boolean(busy) || profileChanged || (asksExit && !confirmed) || needsGrowthConfirm}
+          onClick={() => run({
+            action: 'execute',
+            token: report.token,
+            ...(growthSummary ? { confirmHeadGrowth: true } : {})
+          })}
         >
-          确认执行
+          {intent.standard ? '确认接入' : '确认执行'}
         </Button>
       )}
     </>
@@ -809,6 +863,14 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
         />
       );
     }
+
+    const resolvedMainConfigPath = resolveCodexConfigPaths({
+      configPaths: report?.configPaths,
+      configHome: report?.configHome || '',
+      profile: report?.profile || profile || '',
+      profileLegacy: Boolean(report?.profileLegacy),
+      standardConflicts: report?.standardConflicts || []
+    }).mainPath;
 
     return (
       <div className="space-y-3.5">
@@ -829,24 +891,15 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
           </Callout>
         )}
 
-        {/* 一次性接入地址高对比卡片：无论即时完成还是延后待办，只要本次返回明文就立即展示 */}
+        {/* 一次性接入地址：标准首次接入完成后折叠收为备用，避免本机已写入后重复粘贴；其他场景高对比展开 */}
         {accessURL && (
-          <div className="overflow-hidden rounded-[10px] border border-warn-line bg-surface">
-            <div className="flex items-center justify-between gap-3 border-b border-warn-line bg-warn-soft px-3.5 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] font-semibold text-warn">一次性接入地址（仅展示这一次）</div>
-                <div className="mt-0.5 text-[11.5px] text-warn/90">关闭窗口后无法再查看明文密钥；如需配置其他设备请先复制保存。</div>
-              </div>
-              <Button size="sm" variant="secondary" icon={Copy} onClick={copyURL}>
-                {copiedURL ? '已复制' : '复制地址'}
-              </Button>
-            </div>
-            <div className="p-3">
-              <code className="selectable block break-all rounded-md border border-line-soft bg-pane px-2.5 py-2 font-mono text-[11.5px] text-fg">
-                {accessURL}
-              </code>
-            </div>
-          </div>
+          <OnceAccessURLBlock
+            url={accessURL}
+            copied={copiedURL}
+            onCopy={copyURL}
+            collapsible={Boolean(intent.standard && isResultState && state === 'complete')}
+            configPath={resolvedMainConfigPath}
+          />
         )}
 
         {/* 1. 选择目标视图 */}
@@ -1010,14 +1063,18 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
                   </span>
                 </div>
               )}
-              {canKeep && (
+              {(canKeep || pending.canKeepCurrent) && (
                 <div className="flex min-h-11 items-center justify-between gap-4 px-3.5 py-2">
                   <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] text-fg">放弃切换、保持当前状态</div>
-                    <div className="text-[11.5px] text-fg-muted">取消本条待办，保留已经启停的独立入口，不再自动修改 Codex 配置。</div>
+                    <div className="text-[12.5px] text-fg">{pending.canKeepCurrent ? '结束旧批次' : '放弃切换、保持当前状态'}</div>
+                    <div className="text-[11.5px] text-fg-muted">
+                      {pending.canKeepCurrent
+                        ? '核对配置和会话历史后解除锁定，保留当前独立入口与备份。'
+                        : '取消本条待办，保留已经启停的独立入口，不再自动修改 Codex 配置。'}
+                    </div>
                   </div>
                   <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => run({ action: 'keep', token: pending.id })}>
-                    保留现状
+                    {pending.canKeepCurrent ? '保留当前入口' : '保留现状'}
                   </Button>
                 </div>
               )}
@@ -1033,7 +1090,16 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
         )}
 
         {/* 4. 变更预览 & 选库视图 */}
-        {selectionReady && report && (
+        {selectionReady && report && (isStandardConflict ? (
+          <StandardConflictBlock
+            conflicts={standardConflicts}
+            configPath={resolvedMainConfigPath}
+            onOpenManual={intent.onOpenManualConfig ? () => {
+              const openManual = intent.onOpenManualConfig;
+              void close().then(() => openManual());
+            } : null}
+          />
+        ) : (
           <>
             {/* Codex 运行中警告 */}
             {isPreview && report.running && (
@@ -1146,6 +1212,32 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
             {/* 3 列 KPI 摘要 */}
             {isPreview && <KpiGrid items={buildPreviewKpis()} />}
 
+            {/* 全新空白环境提示 */}
+            {isFreshEnv && (
+              <Callout tone="info" title="全新空白环境：将自动创建所需目录与配置文件">
+                当前未发现已有配置与历史会话，无需退出进程或同步会话。首次打开 Codex 后登录 ChatGPT 账号即可直接使用；后续「解除接入」会清除受管字段（保留空配置文件与目录），如需整份撤回可使用「还原快照」。
+              </Callout>
+            )}
+
+            {/* 已初始化入口未接管自动轮换提示 */}
+            {isPreview && report.autoRotatedSecret && (
+              <Callout tone="info" title="独立入口此前已初始化，本次将自动签发新密钥写入">
+                无需手动翻找旧的一次性地址，确认后 Sinuo 会签发新密钥并直接写入 {resolvedMainConfigPath}。
+                {'\n'}注意：若其他设备、其他 Profile 或手动配置正在使用旧接入地址，确认后旧地址将立即失效。
+              </Callout>
+            )}
+
+            {/* 不等长历史首行增长风险二次确认盒 */}
+            {growthSummary && (
+              <HeadGrowthRiskCard
+                summary={growthSummary}
+                target={report.target}
+                checked={confirmGrowth}
+                disabled={Boolean(busy)}
+                onChange={setConfirmGrowth}
+              />
+            )}
+
             {/* 后端补充提示（如联动已关闭、同步范围说明等） */}
             {report.message && (
               <Callout tone="info">{report.message}</Callout>
@@ -1170,7 +1262,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
               </div>
             )}
           </>
-        )}
+        ))}
 
         {/* 5. 执行结果视图 */}
         {isResultState && !pending && report && (
@@ -1208,7 +1300,11 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-fg">
-                      <span>{report.generationRequestID ? '已验证实际对话链路生效' : '下一步：重新打开 Codex 验证续聊'}</span>
+                      <span>
+                        {report.generationRequestID
+                          ? '已验证实际对话链路生效'
+                          : (intent.standard ? '最后一步：重启 Codex 并验证首条请求' : '下一步：重新打开 Codex 验证续聊')}
+                      </span>
                       {report.generationRequestID && (
                         <span className="tone-emerald rounded border px-1.5 text-[10.5px] leading-[17px]">已通过</span>
                       )}
@@ -1217,7 +1313,9 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
                       {report.generationRequestID ? (
                         <>已捕获切换后的已完成生成请求：<code className="selectable font-mono text-fg-body">{report.generationRequestID}</code></>
                       ) : (
-                        generationCheckText || '重新打开 Codex 任选一条历史会话发出新消息，然后点击右侧按钮确认已走目标入口。'
+                        generationCheckText || (intent.standard
+                          ? '重启 Codex（桌面端 ⌘Q 退出重开 / CLI 新开终端 / IDE 重载窗口）后，新建对话发一句 “hi”，再点右侧核对。'
+                          : '重新打开 Codex 任选一条历史会话发出新消息，然后点击右侧按钮确认已走目标入口。')
                       )}
                     </div>
                   </div>
@@ -1227,7 +1325,7 @@ function ClientAccessSheet({ intent, liveStatus, invoke, onChange, onResultSeen,
                     </span>
                   ) : (
                     <Button size="sm" variant="secondary" disabled={Boolean(busy)} onClick={verifyGeneration}>
-                      核对生成请求
+                      {intent.standard ? '核对首条请求' : '核对生成请求'}
                     </Button>
                   )}
                 </div>

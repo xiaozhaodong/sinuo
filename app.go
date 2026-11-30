@@ -109,6 +109,7 @@ type App struct {
 
 	// v9: Codex 订阅代理独立入口（独立回环 listener；只读依赖旧入口的账号池与隐私服务）
 	subscriptionProxyMu              sync.RWMutex
+	subscriptionProxyUpdateMu        sync.Mutex
 	subscriptionProxySettingsService *service.CodexSubscriptionProxySettingsService
 	subscriptionProxyHandler         *proxy.CodexSubscriptionProxyHandler
 	subscriptionProxyRuntime         *proxy.CodexSubscriptionProxyRuntime
@@ -351,12 +352,12 @@ func (a *App) shutdown(ctx context.Context) {
 	a.shutdownDone = done
 	server, requests := a.proxyServer, a.proxyRequests
 	appUpdate := a.appUpdate
-	subscriptionRuntime := a.subscriptionProxyRuntime
 	claudeCodeEntryRuntime := a.claudeCodeEntryRuntime
 	a.mu.Unlock()
 	defer close(done)
 
 	a.logger.Info("🛑 正在关闭 Sinuo...")
+	_, subscriptionRuntime := a.subscriptionProxyDeps()
 	if subscriptionRuntime != nil {
 		a.accessManager().Close()
 	}
@@ -367,11 +368,7 @@ func (a *App) shutdown(ctx context.Context) {
 	// 0. 先停 Codex 订阅代理新入口：它持有独立 listener 与 WS 连接，
 	//    停用只关闭自己的资源，不影响仍被旧入口使用的账号池与追踪服务。
 	if subscriptionRuntime != nil {
-		stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		if err := subscriptionRuntime.Stop(stopCtx); err != nil {
-			a.logger.Error("Codex 订阅代理停用失败", "error", err)
-		}
-		cancel()
+		a.stopCodexSubscriptionProxy(ctx)
 	}
 
 	// 0.5 停 Claude Code 专用入口：它复用主端口的代理处理器，须先于主端口停止

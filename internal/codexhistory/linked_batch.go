@@ -56,6 +56,15 @@ func (m *Manager) ExecuteLinked(ctx context.Context, id string, previous LinkedP
 	})
 }
 
+// LinkedBatchState 返回联动历史批次的持久化状态与收尾标记，不做快照内容重扫。
+func (m *Manager) LinkedBatchState(id string) (state string, finished bool, err error) {
+	b, err := m.openOwnedBatch(id, true)
+	if err != nil {
+		return "", false, err
+	}
+	return b.step.State, b.step.finished(), nil
+}
+
 // InspectLinked 只对账，不续做历史写入，也不放行其它入口恢复本批。
 func (m *Manager) InspectLinked(ctx context.Context, id string) (Report, error) {
 	ctx, done, err := m.start(ctx, id)

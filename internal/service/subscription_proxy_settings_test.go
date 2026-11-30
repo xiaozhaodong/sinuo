@@ -461,3 +461,176 @@ func TestSettingsStore_InsertIfAbsentAndCompareAndSwap(t *testing.T) {
 		t.Fatalf("value must be v2, got %+v", got)
 	}
 }
+
+func TestCodexSubscriptionProxySettings_SavePreparedRotateAndRestoreHash(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newCodexSubscriptionProxySettingsTestEnv(t)
+
+	first, err := svc.Save(ctx, CodexSubscriptionProxyConfigInput{
+		Enabled:       false,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}, 0)
+	if err != nil || first.Config.LocalAccessHash == nil {
+		t.Fatalf("init save failed: err=%v cfg=%+v", err, first.Config)
+	}
+	origHash := *first.Config.LocalAccessHash
+
+	nextSecret, nextHashHex, err := GenerateCodexSubscriptionProxyAccessSecret()
+	if err != nil {
+		t.Fatalf("generate secret: %v", err)
+	}
+	rotated, err := svc.SavePrepared(ctx, CodexSubscriptionProxyConfigInput{
+		Enabled:       true,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}, first.Config.Revision, nextSecret)
+	if err != nil {
+		t.Fatalf("SavePrepared rotate failed: %v", err)
+	}
+	if rotated.Config.LocalAccessHash == nil || *rotated.Config.LocalAccessHash != nextHashHex || rotated.AccessSecret != nextSecret {
+		t.Fatalf("expected rotated hash %q and secret returned, got %+v", nextHashHex, rotated)
+	}
+
+	if _, err := svc.RestoreSettings(ctx, CodexSubscriptionProxyConfigInput{
+		Enabled:       false,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}, rotated.Config.Revision, "not-a-valid-sha256"); !errors.Is(err, ErrCodexSubscriptionProxyInvalidConfig) {
+		t.Fatalf("expected invalid config error for bad hash, got %v", err)
+	}
+
+	restored, err := svc.RestoreSettings(ctx, CodexSubscriptionProxyConfigInput{
+		Enabled:       false,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}, rotated.Config.Revision, origHash)
+	if err != nil {
+		t.Fatalf("RestoreSettings failed: %v", err)
+	}
+	if restored.Config.LocalAccessHash == nil || *restored.Config.LocalAccessHash != origHash || restored.Config.Enabled {
+		t.Fatalf("expected original hash %q and Enabled=false restored, got %+v", origHash, restored.Config)
+	}
+}
+
+func TestCodexSubscriptionProxySettings_RestoreSettingsRebuildsMissingRow(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newCodexSubscriptionProxySettingsTestEnv(t)
+
+	init, err := svc.Save(ctx, CodexSubscriptionProxyConfigInput{
+		Enabled:       true,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}, 0)
+	if err != nil || init.Config.LocalAccessHash == nil {
+		t.Fatalf("init save failed: err=%v cfg=%+v", err, init.Config)
+	}
+	origHash := *init.Config.LocalAccessHash
+
+	if err := svc.UndoInitialization(ctx, init.Config.Revision); err != nil {
+		t.Fatalf("UndoInitialization failed: %v", err)
+	}
+	loaded, err := svc.Load(ctx)
+	if err != nil || loaded.Initialized {
+		t.Fatalf("expected row deleted after UndoInitialization, got initialized=%v err=%v", loaded.Initialized, err)
+	}
+
+	input := CodexSubscriptionProxyConfigInput{
+		Enabled:       true,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}
+	if _, err := svc.RestoreSettings(ctx, input, 1, origHash); !errors.Is(err, ErrCodexSubscriptionProxyRevisionConflict) {
+		t.Fatalf("expected revision conflict when row missing and expectedRevision != 0, got %v", err)
+	}
+	if _, err := svc.RestoreSettings(ctx, input, 0, ""); !errors.Is(err, ErrCodexSubscriptionProxyNotInitialized) {
+		t.Fatalf("expected not initialized error when row missing and hash empty, got %v", err)
+	}
+
+	rebuilt, err := svc.RestoreSettings(ctx, input, 0, origHash)
+	if err != nil {
+		t.Fatalf("RestoreSettings rebuild failed: %v", err)
+	}
+	if rebuilt.AccessSecret != "" || rebuilt.Config.Revision != 1 || rebuilt.Config.LocalAccessHash == nil || *rebuilt.Config.LocalAccessHash != origHash {
+		t.Fatalf("expected rebuilt row with Revision=1 and original hash %q, got %+v", origHash, rebuilt)
+	}
+	if !VerifyCodexSubscriptionProxyAccessSecret(rebuilt.Config.AccessHashBytes(), init.AccessSecret) {
+		t.Fatalf("expected original access secret to verify against rebuilt hash")
+	}
+
+	// 已存在行时 expectedRevision=0 必须报冲突而不是覆盖。
+	if _, err := svc.RestoreSettings(ctx, input, 0, origHash); !errors.Is(err, ErrCodexSubscriptionProxyRevisionConflict) {
+		t.Fatalf("expected revision conflict when row already exists, got %v", err)
+	}
+}
+
+func TestCodexSubscriptionProxySettings_HashCheckedRestoreAndUndoRejectRecreatedVersion1(t *testing.T) {
+	ctx := context.Background()
+	svc1, _, st := newCodexSubscriptionProxySettingsTestEnv(t)
+	// 第二个独立的 service 实例共享同一 SQLite Store，模拟跨进程并发。
+	svc2 := NewCodexSubscriptionProxySettingsService(st)
+
+	input := CodexSubscriptionProxyConfigInput{
+		Enabled:       true,
+		Mode:          CodexSubscriptionProxyModeSubscription,
+		ListenHost:    "127.0.0.1",
+		ListenPort:    28088,
+		WSCompression: CodexSubscriptionProxyCompressionAuto,
+	}
+
+	// 进程 1 初始化得到 B@1
+	initB, err := svc1.Save(ctx, input, 0)
+	if err != nil || initB.Config.Revision != 1 || initB.Config.LocalAccessHash == nil {
+		t.Fatalf("init B failed: err=%v cfg=%+v", err, initB.Config)
+	}
+	hashB := *initB.Config.LocalAccessHash
+
+	// 进程 2 先 UndoInitialization 删掉 B@1，再重新初始化得到 C@1（版本号同样是 1！）
+	if err := svc2.UndoInitialization(ctx, 1); err != nil {
+		t.Fatalf("svc2 UndoInitialization failed: %v", err)
+	}
+	initC, err := svc2.Save(ctx, input, 0)
+	if err != nil || initC.Config.Revision != 1 || initC.Config.LocalAccessHash == nil {
+		t.Fatalf("svc2 init C failed: err=%v cfg=%+v", err, initC.Config)
+	}
+	hashC := *initC.Config.LocalAccessHash
+	if hashC == hashB {
+		t.Fatal("expected distinct access hashes for B and C")
+	}
+
+	// 进程 1 带 expectedCurrentHash=hashB 调用 UndoInitializationWithHash 与 RestoreSettingsWithExpectedHash，必须均被拒绝，绝不能误删或覆盖 C@1。
+	if err := svc1.UndoInitializationWithHash(ctx, 1, hashB); !errors.Is(err, ErrCodexSubscriptionProxyRevisionConflict) {
+		t.Fatalf("expected conflict on UndoInitializationWithHash for recreated C@1, got %v", err)
+	}
+	_, hashA, err := GenerateCodexSubscriptionProxyAccessSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc1.RestoreSettingsWithExpectedHash(ctx, input, 1, hashB, hashA); !errors.Is(err, ErrCodexSubscriptionProxyRevisionConflict) {
+		t.Fatalf("expected conflict on RestoreSettingsWithExpectedHash for recreated C@1, got %v", err)
+	}
+	secretD, _, err := GenerateCodexSubscriptionProxyAccessSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc1.SavePreparedWithExpectedHash(ctx, input, 1, hashB, secretD); !errors.Is(err, ErrCodexSubscriptionProxyRevisionConflict) {
+		t.Fatalf("expected conflict on SavePreparedWithExpectedHash for recreated C@1, got %v", err)
+	}
+
+	finalState, err := svc2.Load(ctx)
+	if err != nil || !finalState.Initialized || finalState.Config.Revision != 1 || finalState.Config.LocalAccessHash == nil || *finalState.Config.LocalAccessHash != hashC {
+		t.Fatalf("C@1 must remain untouched in store, got err=%v state=%+v", err, finalState)
+	}
+}
