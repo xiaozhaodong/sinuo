@@ -98,16 +98,7 @@ func recoverConfig(ctx context.Context, records []ConfigFileRecord, opts ConfigA
 			allErrs = append(allErrs, err)
 			continue
 		}
-		undo := ConfigFileRecord{
-			LogicalPath: record.LogicalPath, Path: record.Path, Undo: true,
-			BeforeIdentity: input.file.Identity, AfterHash: configHash(next.raw), BeforeHash: input.file.Digest, Fields: fields,
-		}
-		_, installed, err := writeConfigFile(ctx, opts, input.file, next.raw, remove, &undo, func() error {
-			return checkConfigFiles([]configFile{input.file})
-		})
-		if installed {
-			result.Files = append(result.Files, undo)
-		}
+		err = writeConfigUndo(ctx, opts, &result, configUndoWrite{input: input, record: record, raw: next.raw, remove: remove, fields: fields})
 		if err != nil {
 			allErrs = append(allErrs, err)
 			selectionConflict = selectionConflict || hasRecordedSelection(record)
@@ -118,6 +109,29 @@ func recoverConfig(ctx context.Context, records []ConfigFileRecord, opts ConfigA
 		allErrs = append(allErrs, errors.New("部分配置字段有冲突，需手动恢复"))
 	}
 	return result, errors.Join(allErrs...)
+}
+
+type configUndoWrite struct {
+	input  *configInput
+	record ConfigFileRecord
+	raw    []byte
+	fields []ConfigFieldRecord
+	remove bool
+}
+
+func writeConfigUndo(ctx context.Context, opts ConfigApplyOptions, result *ConfigResult, work configUndoWrite) error {
+	input, record := work.input, work.record
+	undo := ConfigFileRecord{
+		LogicalPath: record.LogicalPath, Path: record.Path, Undo: true,
+		BeforeIdentity: input.file.Identity, AfterHash: configHash(work.raw), BeforeHash: input.file.Digest, Fields: work.fields,
+	}
+	_, installed, err := writeConfigFile(ctx, opts, input.file, work.raw, work.remove, &undo, func() error {
+		return checkConfigFiles([]configFile{input.file})
+	})
+	if installed {
+		result.Files = append(result.Files, undo)
+	}
+	return err
 }
 
 func recoveryInput(record ConfigFileRecord) (*configInput, error) {

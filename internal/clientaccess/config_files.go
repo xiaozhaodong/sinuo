@@ -15,10 +15,10 @@ import (
 	"sinuo/internal/codexhistory"
 )
 
-var (
-	testHookAfterOpenConfigDir func(dir, targetPath string)
-	testHookBeforeConfigCommit func(dir, targetPath string)
-)
+type configWriteHooks struct {
+	afterOpenDir func(dir, targetPath string)
+	beforeCommit func(dir, targetPath string)
+}
 
 type configFile struct {
 	LogicalPath, Path, Identity, Digest string
@@ -59,6 +59,7 @@ func (r ConfigFileRecord) removableTables(selectionConflict bool) configTables {
 type ConfigApplyOptions struct {
 	// 接入事务已持久保存整份配置，由外层统一补偿部分写入。
 	snapshotBacked bool
+	hooks          *configWriteHooks
 	Guard          func() error
 	BeforeWrite    func(ConfigFileRecord) error
 }
@@ -327,14 +328,13 @@ func writeConfigFile(ctx context.Context, opts ConfigApplyOptions, before config
 		return configFile{}, false, err
 	}
 	dir := filepath.Dir(before.Path)
-	base := filepath.Base(before.Path)
 	dirRoot, dirInfo, err := openVerifiedConfigDir(before, !remove)
 	if err != nil {
 		return configFile{}, false, err
 	}
 	defer dirRoot.Close()
-	if testHookAfterOpenConfigDir != nil {
-		testHookAfterOpenConfigDir(dir, before.Path)
+	if opts.hooks != nil && opts.hooks.afterOpenDir != nil {
+		opts.hooks.afterOpenDir(dir, before.Path)
 	}
 	var stageFile *os.File
 	var stageName string
@@ -377,54 +377,77 @@ func writeConfigFile(ctx context.Context, opts ConfigApplyOptions, before config
 	if err := verifyConfigDirIdentity(dir, dirInfo); err != nil {
 		return configFile{}, false, err
 	}
-	if stageName != "" {
-		if testHookBeforeConfigCommit != nil {
-			testHookBeforeConfigCommit(dir, before.Path)
-		}
-		var stageRemoved bool
-		stageRemoved, err = replaceConfigFile(dirRoot, stageName, base, before.Identity != "")
-		if err == nil {
-			if stageRemoved {
-				stageName = ""
-			} else {
-				rmErr := dirRoot.Remove(stageName)
-				if rmErr == nil || errors.Is(rmErr, os.ErrNotExist) {
-					stageName = ""
-				} else {
-					stageName = ""
-					return configFile{}, true, fmt.Errorf("清理临时配置文件 %s 失败: %w", before.LogicalPath, rmErr)
-				}
-			}
-		}
-	} else {
-		info, lerr := dirRoot.Lstat(base)
-		if lerr != nil {
-			err = lerr
-		} else if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			err = errors.New("目标不是普通文件")
-		} else {
-			var opened *os.File
-			opened, err = dirRoot.Open(base)
-			if err == nil {
-				var actualID string
-				actualID, err = codexhistory.FileIdentityFromFile(opened)
-				_ = opened.Close()
-				if err == nil && before.Identity != "" && actualID != before.Identity {
-					err = fmt.Errorf("配置 %s 身份在删除前已变化，已保留现场文件", before.LogicalPath)
-				}
-			}
-			if err == nil {
-				if testHookBeforeConfigCommit != nil {
-					testHookBeforeConfigCommit(dir, before.Path)
-				}
-				err = dirRoot.Remove(base)
-			}
-		}
-	}
+	write := configFileCommit{root: dirRoot, before: before, hooks: opts.hooks, dir: dir}
+	committed, err := write.commit(&stageName)
 	if err != nil {
-		return configFile{}, false, fmt.Errorf("提交配置文件 %s: %w", before.LogicalPath, err)
+		return configFile{}, committed, err
 	}
-	syncErr := codexhistory.SyncDirectory(dir)
+	return readCommittedConfig(before, raw, remove, record)
+}
+
+type configFileCommit struct {
+	root   *os.Root
+	before configFile
+	hooks  *configWriteHooks
+	dir    string
+}
+
+func (w configFileCommit) commit(stageName *string) (bool, error) {
+	base := filepath.Base(w.before.Path)
+	if *stageName == "" {
+		if err := w.remove(base); err != nil {
+			return false, fmt.Errorf("提交配置文件 %s: %w", w.before.LogicalPath, err)
+		}
+		return true, nil
+	}
+	w.beforeCommit()
+	stageRemoved, err := replaceConfigFile(w.root, *stageName, base, w.before.Identity != "")
+	if err != nil {
+		return false, fmt.Errorf("提交配置文件 %s: %w", w.before.LogicalPath, err)
+	}
+	var removeErr error
+	if !stageRemoved {
+		removeErr = w.root.Remove(*stageName)
+	}
+	*stageName = ""
+	if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return true, fmt.Errorf("清理临时配置文件 %s 失败: %w", w.before.LogicalPath, removeErr)
+	}
+	return true, nil
+}
+
+func (w configFileCommit) beforeCommit() {
+	if w.hooks != nil && w.hooks.beforeCommit != nil {
+		w.hooks.beforeCommit(w.dir, w.before.Path)
+	}
+}
+
+func (w configFileCommit) remove(base string) error {
+	info, err := w.root.Lstat(base)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return errors.New("目标不是普通文件")
+	}
+	opened, err := w.root.Open(base)
+	if err != nil {
+		return err
+	}
+	actualID, err := codexhistory.FileIdentityFromFile(opened)
+	_ = opened.Close()
+	if err != nil {
+		return err
+	}
+	if w.before.Identity != "" && actualID != w.before.Identity {
+		return fmt.Errorf("配置 %s 身份在删除前已变化，已保留现场文件", w.before.LogicalPath)
+	}
+	w.beforeCommit()
+	return w.root.Remove(base)
+}
+
+func readCommittedConfig(before configFile, raw []byte, remove bool, record *ConfigFileRecord) (configFile, bool, error) {
+	syncErr := codexhistory.SyncDirectory(filepath.Dir(before.Path))
 	current, actual, err := readConfigFile(before.LogicalPath)
 	// 只核对内容：Codex 随后立刻重写配置时，文件身份变化不算失败。
 	if err != nil || current.Path != before.Path || (current.Identity == "") != remove ||
@@ -477,190 +500,6 @@ func stageConfigFile(dirRoot *os.Root, raw []byte) (*os.File, string, string, er
 	}
 	complete = true
 	return f, name, identity, nil
-}
-
-// resolveMissingConfigPath 在配置文件及其末级目录（如全新机器的 ~/.codex）尚未创建时，
-// 向上解析最近已存在的祖先目录并验证其为有效目录，同时拒绝悬空软链接。
-func resolveMissingConfigPath(logical string) (string, error) {
-	dir := filepath.Dir(logical)
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		return filepath.Join(resolved, filepath.Base(logical)), nil
-	} else if _, lerr := os.Lstat(dir); !errors.Is(lerr, os.ErrNotExist) {
-		return "", err
-	}
-
-	var missing []string
-	cur := dir
-	for {
-		_, lerr := os.Lstat(cur)
-		if lerr == nil {
-			break
-		}
-		if !errors.Is(lerr, os.ErrNotExist) {
-			return "", lerr
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", lerr
-		}
-		seg := filepath.Base(cur)
-		if seg == "" || seg == "." || seg == ".." {
-			return "", errors.New("配置目录路径无效")
-		}
-		missing = append(missing, seg)
-		cur = parent
-	}
-	resolved, err := filepath.EvalSymlinks(cur)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", errors.New("配置上级路径不是目录")
-	}
-	parts := make([]string, 0, len(missing)+2)
-	parts = append(parts, resolved)
-	for _, seg := range slices.Backward(missing) {
-		parts = append(parts, seg)
-	}
-	parts = append(parts, filepath.Base(logical))
-	return filepath.Join(parts...), nil
-}
-
-// openVerifiedConfigDir 从已核验的祖先目录打开或逐级创建安全目标目录的 *os.Root 句柄，
-// 并将该句柄持续固定到暂存、设权、链接/替换或删除完成（原生防 macOS/Linux 软链与 Windows junction 穿越）。
-func openVerifiedConfigDir(before configFile, createMissing bool) (*os.Root, os.FileInfo, error) {
-	if createMissing && before.Identity == "" {
-		// 创建任何目录前先复核逻辑路径解析结果未改变，避免祖先软链改指后在错误目录建目录。
-		resolved, err := resolveMissingConfigPath(before.LogicalPath)
-		if err != nil {
-			return nil, nil, err
-		}
-		if resolved != before.Path {
-			return nil, nil, fmt.Errorf("配置 %s 的目标路径在写入前已变化，请重新预览", before.LogicalPath)
-		}
-	}
-	dir := filepath.Clean(filepath.Dir(before.Path))
-	var missing []string
-	cur := dir
-	for {
-		_, lerr := os.Lstat(cur)
-		if lerr == nil {
-			break
-		}
-		if !errors.Is(lerr, os.ErrNotExist) {
-			return nil, nil, lerr
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return nil, nil, lerr
-		}
-		seg := filepath.Base(cur)
-		if seg == "" || seg == "." || seg == ".." {
-			return nil, nil, errors.New("配置目录路径无效")
-		}
-		missing = append(missing, seg)
-		cur = parent
-	}
-
-	resolvedAncestor, err := filepath.EvalSymlinks(cur)
-	if err != nil {
-		return nil, nil, err
-	}
-	if resolvedAncestor != cur {
-		return nil, nil, fmt.Errorf("配置祖先目录 %s 在创建或写入前已变化", cur)
-	}
-	ancestorInfo, err := os.Stat(resolvedAncestor)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ancestorInfo.IsDir() {
-		return nil, nil, fmt.Errorf("配置路径 %s 不是目录", cur)
-	}
-
-	root, err := os.OpenRoot(resolvedAncestor)
-	if err != nil {
-		return nil, nil, fmt.Errorf("打开配置祖先目录 %s: %w", resolvedAncestor, err)
-	}
-	if len(missing) > 0 {
-		if !createMissing {
-			_ = root.Close()
-			return nil, nil, os.ErrNotExist
-		}
-		for _, seg := range slices.Backward(missing) {
-			if mkErr := root.Mkdir(seg, 0o700); mkErr != nil {
-				if !errors.Is(mkErr, os.ErrExist) {
-					_ = root.Close()
-					return nil, nil, fmt.Errorf("创建配置目录 %s: %w", filepath.Join(resolvedAncestor, seg), mkErr)
-				}
-				info, stErr := root.Lstat(seg)
-				if stErr != nil {
-					_ = root.Close()
-					return nil, nil, stErr
-				}
-				if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-					_ = root.Close()
-					return nil, nil, fmt.Errorf("配置路径 %s 不是安全目录", seg)
-				}
-			}
-			nextRoot, openErr := root.OpenRoot(seg)
-			_ = root.Close()
-			if openErr != nil {
-				return nil, nil, fmt.Errorf("打开配置子目录 %s: %w", seg, openErr)
-			}
-			root = nextRoot
-		}
-	}
-
-	dirInfo, err := root.Stat(".")
-	if err != nil {
-		_ = root.Close()
-		return nil, nil, err
-	}
-	if !dirInfo.IsDir() {
-		_ = root.Close()
-		return nil, nil, fmt.Errorf("配置路径 %s 不是目录", dir)
-	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		_ = root.Close()
-		return nil, nil, err
-	}
-	if resolved != dir {
-		_ = root.Close()
-		return nil, nil, fmt.Errorf("配置目录 %s 在创建或写入前已变化", dir)
-	}
-	pathInfo, err := os.Stat(resolved)
-	if err != nil {
-		_ = root.Close()
-		return nil, nil, err
-	}
-	if !pathInfo.IsDir() || !os.SameFile(dirInfo, pathInfo) {
-		_ = root.Close()
-		return nil, nil, fmt.Errorf("配置目录 %s 身份在创建或写入前已变化", dir)
-	}
-	return root, dirInfo, nil
-}
-
-func verifyConfigDirIdentity(dir string, expected os.FileInfo) error {
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return err
-	}
-	if resolved != dir {
-		return fmt.Errorf("配置目录 %s 在提交前已变化", dir)
-	}
-	actual, err := os.Stat(resolved)
-	if err != nil {
-		return err
-	}
-	if !actual.IsDir() || !os.SameFile(expected, actual) {
-		return fmt.Errorf("配置目录 %s 身份在提交前已变化，请重新预览", dir)
-	}
-	return nil
 }
 
 func finalizeConfigStageMode(dirRoot *os.Root, stage *os.File, source configFile) error {

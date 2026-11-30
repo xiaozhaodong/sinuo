@@ -22,22 +22,6 @@ func testConfigOptions(t *testing.T) ConfigOptions {
 	}
 }
 
-func configFixture(t *testing.T, path, text string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(text), 0640); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func configContents(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func previewConfig(t *testing.T, opts ConfigOptions) *ConfigPlan {
 	t.Helper()
 	p, err := PlanConfig(opts)

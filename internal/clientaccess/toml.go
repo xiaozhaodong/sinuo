@@ -67,6 +67,14 @@ func parseConfigDoc(raw []byte) (*configDoc, error) {
 	if end := bytes.IndexByte(raw, '\n'); end > 0 && raw[end-1] == '\r' {
 		d.newline = "\r\n"
 	}
+	if err := d.indexPositions(); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *configDoc) indexPositions() error {
+	raw := d.raw
 	var parser unstable.Parser
 	parser.KeepComments = true
 	parser.Reset(raw)
@@ -126,9 +134,9 @@ func parseConfigDoc(raw []byte) (*configDoc, error) {
 		}
 	}
 	if parser.Error() != nil {
-		return nil, errors.New("TOML 字段位置无法识别，请手动处理")
+		return errors.New("TOML 字段位置无法识别，请手动处理")
 	}
-	return d, nil
+	return nil
 }
 
 var commentedSelection = regexp.MustCompile(`^#[ \t]*model_provider[ \t]*=`)
@@ -243,59 +251,12 @@ type configEdit struct {
 }
 
 func (d *configDoc) patch(edits []configEdit, createTable bool, remove configTables) (*configDoc, error) {
-	var patches []configPatch
-	var tableLines, featureLines []string
-	var created configTables
-	insertions := make(map[int][]string)
-	for _, edit := range edits {
-		location, exists := d.fields[configKey(edit.path)]
-		if exists {
-			if edit.after.present {
-				patches = append(patches, configPatch{location.value, edit.after.literal})
-			} else {
-				span := d.deleteAssignment(location)
-				if configKey(edit.path) == configKey(subscriptionAddress) {
-					span = configSpan{d.lineStart(location.assignment.start), d.lineEnd(location.assignment.end)}
-				}
-				patches = append(patches, configPatch{span, ""})
-			}
-			continue
-		}
-		if !edit.after.present {
-			continue
-		}
-		key := edit.path[len(edit.path)-1]
-		line := key + " = " + edit.after.literal + d.newline
-		if len(edit.path) == 1 {
-			at := d.lastRoot
-			if key == "model_provider" && d.selectionComment > 0 {
-				at = d.selectionComment
-			}
-			if key == "openai_base_url" && edit.url != nil {
-				var err error
-				at, line, err = d.insertURL(edit.url, edit.after)
-				if err != nil {
-					return nil, err
-				}
-			}
-			insertions[at] = append(insertions[at], line)
-			continue
-		}
-		parent := edit.path[:len(edit.path)-1]
-		if createTable && configKey(parent) == configKey(managedProviderTable) {
-			tableLines = append(tableLines, line)
-			continue
-		}
-		if slices.Equal(edit.path, discoveryFlag) && d.tables["features"].header.end == 0 {
-			featureLines = append(featureLines, line)
-			continue
-		}
-		table, canInsert := d.tables[configKey(parent)]
-		if !canInsert {
-			return nil, errConfigLayout
-		}
-		insertions[table.header.end] = append(insertions[table.header.end], line)
+	plan, err := d.planConfigEdits(edits, createTable)
+	if err != nil {
+		return nil, err
 	}
+	patches, insertions := plan.patches, plan.insertions
+	var created configTables
 	appendTable := func(name string, at int, lines []string) *tableSpacing {
 		if len(lines) == 0 {
 			return nil
@@ -311,11 +272,11 @@ func (d *configDoc) patch(edits []configEdit, createTable bool, remove configTab
 		}
 		return space
 	}
-	created.Provider = appendTable("model_providers."+ManagedProvider, d.providerInsertAt(), tableLines)
+	created.Provider = appendTable("model_providers."+ManagedProvider, d.providerInsertAt(), plan.tableLines)
 	if created.Provider != nil {
 		created.ProviderName = ManagedProvider
 	}
-	created.Features = appendTable("features", len(d.raw), featureLines)
+	created.Features = appendTable("features", len(d.raw), plan.featureLines)
 	for offset, lines := range insertions {
 		var prefix string
 		if offset != 0 && d.raw[offset-1] != '\n' {
@@ -346,6 +307,68 @@ func (d *configDoc) patch(edits []configEdit, createTable bool, remove configTab
 		}
 	}
 	return next, nil
+}
+
+type configEditPlan struct {
+	patches                  []configPatch
+	tableLines, featureLines []string
+	insertions               map[int][]string
+}
+
+func (d *configDoc) planConfigEdits(edits []configEdit, createTable bool) (configEditPlan, error) {
+	var patches []configPatch
+	var tableLines, featureLines []string
+	insertions := make(map[int][]string)
+	for _, edit := range edits {
+		location, exists := d.fields[configKey(edit.path)]
+		if exists {
+			if edit.after.present {
+				patches = append(patches, configPatch{location.value, edit.after.literal})
+			} else {
+				span := d.deleteAssignment(location)
+				if configKey(edit.path) == configKey(subscriptionAddress) {
+					span = configSpan{d.lineStart(location.assignment.start), d.lineEnd(location.assignment.end)}
+				}
+				patches = append(patches, configPatch{span, ""})
+			}
+			continue
+		}
+		if !edit.after.present {
+			continue
+		}
+		key := edit.path[len(edit.path)-1]
+		line := key + " = " + edit.after.literal + d.newline
+		if len(edit.path) == 1 {
+			at := d.lastRoot
+			if key == "model_provider" && d.selectionComment > 0 {
+				at = d.selectionComment
+			}
+			if key == "openai_base_url" && edit.url != nil {
+				var err error
+				at, line, err = d.insertURL(edit.url, edit.after)
+				if err != nil {
+					return configEditPlan{}, err
+				}
+			}
+			insertions[at] = append(insertions[at], line)
+			continue
+		}
+		parent := edit.path[:len(edit.path)-1]
+		if createTable && configKey(parent) == configKey(managedProviderTable) {
+			tableLines = append(tableLines, line)
+			continue
+		}
+		if slices.Equal(edit.path, discoveryFlag) && d.tables["features"].header.end == 0 {
+			featureLines = append(featureLines, line)
+			continue
+		}
+		table, canInsert := d.tables[configKey(parent)]
+		if !canInsert {
+			return configEditPlan{}, errConfigLayout
+		}
+		insertions[table.header.end] = append(insertions[table.header.end], line)
+	}
+	return configEditPlan{patches: patches, tableLines: tableLines, featureLines: featureLines, insertions: insertions}, nil
 }
 
 func (d *configDoc) deleteAssignment(location configLocation) configSpan {

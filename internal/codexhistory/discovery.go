@@ -233,30 +233,23 @@ func canonicalPath(path string) (string, error) {
 	}
 	// 目标路径本身尚未创建时，向上解析最近存在的祖先目录，确保目录创建前后规范路径一致；
 	// 若已存在的祖先是悬空软链或不可访问，原样返回错误，与配置写入端保持一致。
-	var tail []string
-	cur := path
-	for {
-		if _, lerr := os.Lstat(cur); lerr == nil {
-			resolved, rerr := filepath.EvalSymlinks(cur)
-			if rerr != nil {
-				return "", rerr
-			}
-			parts := make([]string, 0, len(tail)+1)
-			parts = append(parts, resolved)
-			for _, seg := range slices.Backward(tail) {
-				parts = append(parts, seg)
-			}
-			return filepath.Join(parts...), nil
-		} else if !errors.Is(lerr, os.ErrNotExist) {
-			return "", lerr
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return path, nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
+	ancestor, tail, err := FindExistingAncestor(path, nil)
+	if errors.Is(err, os.ErrNotExist) {
+		return path, nil
 	}
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return "", err
+	}
+	parts := make([]string, 0, len(tail)+1)
+	parts = append(parts, resolved)
+	for _, seg := range slices.Backward(tail) {
+		parts = append(parts, seg)
+	}
+	return filepath.Join(parts...), nil
 }
 
 func useOrder(use StoreUse) string {

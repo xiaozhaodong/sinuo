@@ -377,19 +377,7 @@ func (p *ConfigPlan) planSwitch() {
 		p.planProvider()
 	}
 	if IsManagedProvider(p.TargetProvider) {
-		input := p.main
-		if p.selects != p.main {
-			if _, exists, err := p.selects.doc.lookup(discoveryFlag); err != nil || exists {
-				input = p.selects
-			}
-		}
-		before := p.field(input, discoveryFlag)
-		if _, ok := before.value.(bool); before.present && !ok {
-			p.block(input, discoveryFlag, errors.New("字段应为布尔值"))
-		} else {
-			p.next.DiscoveryFile = input.file.LogicalPath
-			p.change(input, discoveryFlag, before, configScalar(true), false)
-		}
+		p.planModelDiscovery()
 	}
 	if p.opts.Action == ConfigMaintain {
 		return
@@ -419,6 +407,22 @@ func (p *ConfigPlan) planSwitch() {
 		}
 	}
 	p.change(p.selects, p.key, selection, configScalar(p.TargetProvider), false)
+}
+
+func (p *ConfigPlan) planModelDiscovery() {
+	input := p.main
+	if p.selects != p.main {
+		if _, exists, err := p.selects.doc.lookup(discoveryFlag); err != nil || exists {
+			input = p.selects
+		}
+	}
+	before := p.field(input, discoveryFlag)
+	if _, ok := before.value.(bool); before.present && !ok {
+		p.block(input, discoveryFlag, errors.New("字段应为布尔值"))
+	} else {
+		p.next.DiscoveryFile = input.file.LogicalPath
+		p.change(input, discoveryFlag, before, configScalar(true), false)
+	}
 }
 
 func (p *ConfigPlan) field(input *configInput, path []string) configValue {

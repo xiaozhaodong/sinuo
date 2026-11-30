@@ -114,6 +114,8 @@ func replaceConfigFile(dirRoot *os.Root, stageName, targetName string, exists bo
 	return err == nil, err
 }
 
+// renameConfigFileNoReplace 仅在卷不支持硬链接时回退到按路径调用 MoveFileEx。
+// 这一步没有使用前面固定的目录句柄，提交前的 verifyConfigDirIdentity 已核对目录身份，残余风险较低。
 func renameConfigFileNoReplace(dirRoot *os.Root, stageName, targetName string) (bool, error) {
 	from, err := windows.UTF16PtrFromString(filepath.Join(dirRoot.Name(), stageName))
 	if err != nil {

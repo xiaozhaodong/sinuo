@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,8 +13,6 @@ import (
 
 	"sinuo/internal/codexhistory"
 	"sinuo/internal/service"
-
-	"github.com/google/uuid"
 )
 
 type Settings struct {
@@ -226,22 +222,23 @@ type activeCall struct {
 	cancel context.CancelFunc
 }
 type Manager struct {
-	stop        context.CancelFunc
-	persist     func(string, string, any) error
-	readRecord  func(string, string, any) error
-	executing   atomic.Pointer[activeCall]
-	lastToken   string
-	receipt     Result
-	mu          sync.Mutex
-	root        string
-	endpoint    Endpoint
-	history     history
-	draft       *preview
-	last        *Result
-	credentials *preview
-	awake       string // 此进程中用户明确授权自动完成的待办。
-	ctx         context.Context
-	notify      func()
+	restoreHooks restoreHooks
+	stop         context.CancelFunc
+	persist      func(string, string, any) error
+	readRecord   func(string, string, any) error
+	executing    atomic.Pointer[activeCall]
+	lastToken    string
+	receipt      Result
+	mu           sync.Mutex
+	root         string
+	endpoint     Endpoint
+	history      history
+	draft        *preview
+	last         *Result
+	credentials  *preview
+	awake        string // 此进程中用户明确授权自动完成的待办。
+	ctx          context.Context
+	notify       func()
 }
 
 func NewManager(ctx context.Context, dir string, endpoint Endpoint, h history, notify func()) *Manager {
@@ -282,115 +279,6 @@ func (m *Manager) loadRecord(dir, name string, dst any) error {
 	}
 	return codexhistory.ReadPrivateRecord(dir, name, dst)
 }
-func baselineKey(home, profile string) string { return home + "\x00" + profile }
-
-func (s *state) requestedAccessProfile(profile string) string {
-	if profile == "" && s.Active != nil {
-		return s.Active.Intent.RequestedProfile
-	}
-	return profile
-}
-
-func (m *Manager) resolveAccessBaseline(s *state, profile string) (codexhistory.Discovery, *ConfigBaseline, error) {
-	d, err := m.history.ResolveLinkedConfig(profile)
-	if err != nil {
-		return d, nil, err
-	}
-	return d, s.Baselines[baselineKey(d.Home, d.Profile)], nil
-}
-
-func (b *ConfigBaseline) isAttached() bool { return b != nil && b.Attached }
-
-func (m *Manager) status(ctx context.Context, s *state, profile string) (Result, error) {
-	l, err := m.endpoint.Snapshot(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	r := Result{State: "status", Linked: s.linked(), Listener: l, LastResult: m.last}
-	if s.LastSwitch != nil {
-		r.LastSwitch = s.LastSwitch.ID
-		r.LastSwitchSummary = s.LastSwitch.summary()
-		r.CanUndoRestore = s.RestoreStarted
-		r.RestoreIncomplete = s.restoreIncomplete()
-	}
-	if s.Finalize != "" {
-		r.Message = "上一批已完成，下次操作时将重试清理历史备份的保留标记。"
-	}
-	if s.Active != nil {
-		p := s.Active.Pending
-		p.CanKeepCurrent = canKeepLegacyListener(s.Active, l)
-		r.Pending = &p
-		if !waiting(s.Active) {
-			_, snapshotErr := os.Stat(filepath.Join(m.snapshotDir(s.Active), "before.json"))
-			if snapshotErr == nil {
-				p.Message += " 恢复会将本批写入的配置整体还原到切换前。"
-			} else if !errors.Is(snapshotErr, os.ErrNotExist) {
-				p.Message += " " + snapshotErr.Error()
-			} else if f, err := InspectConfigRecovery(s.Active.Files); err != nil {
-				p.Message += " " + err.Error()
-			} else if len(f.Conflicts) > 0 {
-				p.Message += " 配置存在用户改动，恢复时需核对。"
-				for _, conflict := range f.Conflicts {
-					r.Diff = append(r.Diff, Diff{conflict.Path, conflict.Field, conflict.Before, conflict.After})
-				}
-			}
-			if s.Active.HistoryAttempt {
-				h, err := m.history.InspectLinked(ctx, p.ID)
-				if err == nil {
-					r.History = &h
-				} else if !errors.Is(err, os.ErrNotExist) {
-					p.Message += " " + err.Error()
-				}
-			}
-		}
-	}
-	profile = s.requestedAccessProfile(profile)
-	d, b, err := m.resolveAccessBaseline(s, profile)
-	if err != nil {
-		r.Issues = []string{err.Error()}
-		return r, nil
-	}
-	r.CurrentProvider, r.Profile = d.Target, d.Profile
-	r.ConfigHome = d.Home
-	r.ConfigPaths = d.ConfigPaths
-	r.ConfigExists = len(d.ConfigPaths) > 0
-	if d.Profile != "" && len(d.ConfigPaths) == 1 && filepath.Base(d.ConfigPaths[0]) == "config.toml" {
-		r.ProfileLegacy = true
-	}
-	if baselineKey(d.Home, d.Profile) == s.SinceKey {
-		r.Since = s.Since
-	}
-	r.Managed = b.isAttached()
-	if !r.Managed && d.Home != "" {
-		inspectOpts := ConfigOptions{Home: d.Home, Profile: profile, Baseline: b, SharedBaselines: collectSharedBaselines(s, d.Home, b)}
-		if epOpts, optErr := m.endpoint.Options(ctx, l.Settings, "", "", ""); optErr == nil {
-			inspectOpts.MainPort = epOpts.MainPort
-			inspectOpts.VerifySubscriptionURL = epOpts.VerifySubscriptionURL
-		}
-		if exists, legacy, conflicts, inspectErr := InspectStandardConfigDetail(inspectOpts); inspectErr == nil {
-			r.ConfigExists = exists
-			r.ProfileLegacy = legacy
-			for _, conflict := range conflicts {
-				r.StandardConflicts = append(r.StandardConflicts, Diff{conflict.Path, conflict.Field, conflict.Before, conflict.After})
-			}
-		}
-	}
-	return r, nil
-}
-
-func collectSharedBaselines(s *state, home string, current *ConfigBaseline) []*ConfigBaseline {
-	if s == nil || home == "" {
-		return nil
-	}
-	var out []*ConfigBaseline
-	for _, b := range s.Baselines {
-		if b != nil && b != current && b.Home == home {
-			out = append(out, b)
-		}
-	}
-	return out
-}
-
 func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 	if in.Action == "progress" {
 		if h, ok := m.history.(interface {
@@ -416,362 +304,152 @@ func (m *Manager) Do(ctx context.Context, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if s.Finalize != "" && in.Action != "status" && in.Action != "preview" && in.Action != "cancel" {
+	if err := m.prepareAccessAction(ctx, &s, in.Action); err != nil {
+		return Result{}, err
+	}
+	return m.dispatchAccessAction(ctx, &s, in)
+}
+
+func (m *Manager) prepareAccessAction(ctx context.Context, s *state, action string) error {
+	if s.Finalize != "" && action != "status" && action != "preview" && action != "cancel" {
 		if err := m.history.FinalizeLinked(ctx, s.Finalize); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return Result{}, err
+			return err
 		}
 		s.Finalize = ""
-		if err := m.save(&s); err != nil {
-			return Result{}, err
+		if err := m.save(s); err != nil {
+			return err
 		}
 	}
-	if s.RetireSnapshot != "" && in.Action != "status" && in.Action != "progress" {
-		if err := m.retireSnapshot(ctx, &s); err != nil {
-			return Result{}, err
+	if s.RetireSnapshot != "" && action != "status" && action != "progress" {
+		if err := m.retireSnapshot(ctx, s); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (m *Manager) dispatchAccessAction(ctx context.Context, s *state, in Input) (Result, error) {
 	switch in.Action {
 	case "status":
-		return m.status(ctx, &s, in.Profile)
+		return m.status(ctx, s, in.Profile)
 	case "preference":
-		if !in.Linked && s.Active != nil {
-			if !waiting(s.Active) {
-				return Result{}, errors.New("本批已开始写入，请先恢复")
-			}
-			s.Active = nil
-			m.lastToken = ""
-			m.awake = ""
-			m.credentials = nil
-		}
-		s.Linked = &in.Linked
-		m.draft = nil
-		if err := m.save(&s); err != nil {
-			return Result{}, err
-		}
-		return m.status(ctx, &s, in.Profile)
+		return m.setAccessPreference(ctx, s, in)
 	case "discardBackup":
-		if s.LastSwitch == nil || s.LastSwitch.ID != in.Token || s.Active != nil || s.restoreIncomplete() {
-			return Result{}, errors.New("快照已变化或恢复尚未完成")
-		}
-		s.RetireSnapshot = in.Token
-		s.LastSwitch = nil
-		s.RestoreDone, s.RestoreStarted, s.RestoreHistory, s.UndoStarted = false, false, false, false
-		if err := m.save(&s); err != nil {
-			return Result{}, err
-		}
-		if err := m.retireSnapshot(ctx, &s); err != nil {
-			return Result{}, err
-		}
-		m.last = nil
-		m.lastToken = ""
-		return m.status(ctx, &s, in.Profile)
+		return m.discardAccessBackup(ctx, s, in)
 	case "previewRestore", "restoreCompleted", "undoRestore":
-		m.resetProgress()
-		defer m.resetProgress()
-		return m.restoreSwitch(ctx, &s, in, nil)
+		return m.runRestoreAction(ctx, s, in)
 	case "keepRestoreCurrent":
-		return m.keepRestoreCurrent(ctx, &s, in)
+		return m.keepRestoreCurrent(ctx, s, in)
 	case "preview":
-		m.resetProgress()
-		run, cancel := context.WithCancel(ctx)
-		m.executing.Store(&activeCall{in.Token, cancel})
-		defer func() { cancel(); m.executing.Store(nil); m.resetProgress() }()
-		return m.previewAction(run, &s, in)
+		return m.runPreviewAction(ctx, s, in)
 	case "cancel":
-		if m.draft != nil && m.draft.report.Token == in.Token {
-			m.draft = nil
-		}
-		return m.status(ctx, &s, in.Profile)
+		return m.cancelAccessPreview(ctx, s, in)
 	case "startManualEntry":
-		return m.startManualEntry(ctx, &s, in)
+		return m.startManualEntry(ctx, s, in)
 	case "execute", "defer":
-		if in.Token != "" && in.Token == m.lastToken {
-			return m.receipt, nil
-		}
-		if s.restoreIncomplete() {
-			return Result{}, errors.New("上一次还原或撤回未完成，请先完成撤回")
-		}
-		if m.draft == nil || in.Token == "" || m.draft.report.Token != in.Token {
-			return Result{}, errors.New("预览已失效，请重新预览")
-		}
-		p := m.draft
-		if len(p.report.Issues) > 0 || p.report.State != "preview" {
-			return Result{}, errors.New("请先解决预览中的问题")
-		}
-		m.resetProgress()
-		run, cancel := context.WithCancel(ctx)
-		m.executing.Store(&activeCall{in.Token, cancel})
-		defer func() { cancel(); m.executing.Store(nil); m.resetProgress() }()
-		r, err := m.confirm(run, &s, p, in.Action == "defer", in.ConfirmHeadGrowth)
-		if err == nil {
-			m.lastToken = in.Token
-			m.receipt = r
-			m.receipt.AccessURL = ""
-			if r.State != "pending" && r.BatchID != "" {
-				clean := m.receipt
-				m.last = &clean
-			}
-		}
-		return r, err
+		return m.runConfirmAction(ctx, s, in)
 	case "continue", "reverse", "restore", "keep":
-		m.resetProgress()
-		defer m.resetProgress()
-		return m.pendingAction(ctx, &s, in)
+		return m.runPendingAction(ctx, s, in)
 	}
 	return Result{}, fmt.Errorf("未知的客户端接入操作 %q", in.Action)
 }
-func waiting(t *transaction) bool {
-	return t != nil && (t.State == "waiting" || t.State == "review") && !t.HistoryAttempt && len(t.Files) == 0
+
+func (m *Manager) setAccessPreference(ctx context.Context, s *state, in Input) (Result, error) {
+	if !in.Linked && s.Active != nil {
+		if !waiting(s.Active) {
+			return Result{}, errors.New("本批已开始写入，请先恢复")
+		}
+		s.Active = nil
+		m.lastToken = ""
+		m.awake = ""
+		m.credentials = nil
+	}
+	s.Linked = &in.Linked
+	m.draft = nil
+	if err := m.save(s); err != nil {
+		return Result{}, err
+	}
+	return m.status(ctx, s, in.Profile)
 }
 
-func (m *Manager) previewAction(ctx context.Context, s *state, in Input) (Result, error) {
-	m.draft = nil
+func (m *Manager) discardAccessBackup(ctx context.Context, s *state, in Input) (Result, error) {
+	if s.LastSwitch == nil || s.LastSwitch.ID != in.Token || s.Active != nil || s.restoreIncomplete() {
+		return Result{}, errors.New("快照已变化或恢复尚未完成")
+	}
+	s.RetireSnapshot = in.Token
+	s.LastSwitch = nil
+	s.RestoreDone, s.RestoreStarted, s.RestoreHistory, s.UndoStarted = false, false, false, false
+	if err := m.save(s); err != nil {
+		return Result{}, err
+	}
+	if err := m.retireSnapshot(ctx, s); err != nil {
+		return Result{}, err
+	}
+	m.last = nil
+	m.lastToken = ""
+	return m.status(ctx, s, in.Profile)
+}
+
+func (m *Manager) runRestoreAction(ctx context.Context, s *state, in Input) (Result, error) {
+	m.resetProgress()
+	defer m.resetProgress()
+	return m.restoreSwitch(ctx, s, in, nil)
+}
+
+func (m *Manager) runPreviewAction(ctx context.Context, s *state, in Input) (Result, error) {
+	m.resetProgress()
+	run, cancel := context.WithCancel(ctx)
+	m.executing.Store(&activeCall{in.Token, cancel})
+	defer func() { cancel(); m.executing.Store(nil); m.resetProgress() }()
+	return m.previewAction(run, s, in)
+}
+
+func (m *Manager) cancelAccessPreview(ctx context.Context, s *state, in Input) (Result, error) {
+	if m.draft != nil && m.draft.report.Token == in.Token {
+		m.draft = nil
+	}
+	return m.status(ctx, s, in.Profile)
+}
+
+func (m *Manager) runConfirmAction(ctx context.Context, s *state, in Input) (Result, error) {
+	if in.Token != "" && in.Token == m.lastToken {
+		return m.receipt, nil
+	}
 	if s.restoreIncomplete() {
 		return Result{}, errors.New("上一次还原或撤回未完成，请先完成撤回")
 	}
-	var resume *transaction
-	if t := s.Active; t != nil {
-		if !waiting(t) || in.Token != t.ID {
-			return Result{}, errors.New("请先继续、撤回或保留当前待办")
-		}
-		resume = t
-		in.Operation = t.Operation
-		in.Profile = t.Intent.RequestedProfile
-		if in.Stores == nil {
-			in.Stores = t.Intent.Stores
-		}
-		in.Settings = &t.Intent.Desired
+	if m.draft == nil || in.Token == "" || m.draft.report.Token != in.Token {
+		return Result{}, errors.New("预览已失效，请重新预览")
 	}
-	l, err := m.endpoint.Snapshot(ctx)
-	if err != nil {
-		return Result{}, err
+	p := m.draft
+	if len(p.report.Issues) > 0 || p.report.State != "preview" {
+		return Result{}, errors.New("请先解决预览中的问题")
 	}
-	if in.Revision != nil && l.Revision != *in.Revision {
-		return Result{}, errors.New("入口版本已变化，请刷新")
-	}
-	if resume != nil && !sameApplied(l, resume) {
-		return Result{}, errors.New("待办的入口意图或实际监听已变化")
-	}
-	listenerOnly := !s.linked() && (in.Operation == "enable" || in.Operation == "disable")
-	var d codexhistory.Discovery
-	if !listenerOnly {
-		d, err = m.history.ResolveLinkedConfig(in.Profile)
-		if err != nil {
-			return Result{}, err
-		}
-		if resume != nil && (resume.Intent.Home != d.Home || resume.Intent.Profile != d.Profile) {
-			return Result{}, errors.New("待办的配置根或生效 profile 已变化，请撤回或保留现状后重新预览")
+	m.resetProgress()
+	run, cancel := context.WithCancel(ctx)
+	m.executing.Store(&activeCall{in.Token, cancel})
+	defer func() { cancel(); m.executing.Store(nil); m.resetProgress() }()
+	r, err := m.confirm(run, s, p, in.Action == "defer", in.ConfirmHeadGrowth)
+	if err == nil {
+		m.lastToken = in.Token
+		m.receipt = r
+		m.receipt.AccessURL = ""
+		if r.State != "pending" && r.BatchID != "" {
+			clean := m.receipt
+			m.last = &clean
 		}
 	}
-	p := &preview{intent: intent{Operation: in.Operation, Home: d.Home, Profile: d.Profile, RequestedProfile: in.Profile, Stores: in.Stores, Desired: l.Settings, Adopt: in.Adopt, CorrectURL: in.CorrectURL, Standard: in.Standard}, before: l, accessSecret: in.AccessSecret, mainToken: in.MainToken}
-	if resume != nil {
-		p.pendingID = resume.ID
-		p.intent.Adopt = p.intent.Adopt || resume.Intent.Adopt
-		p.intent.CorrectURL = p.intent.CorrectURL || resume.Intent.CorrectURL
-		p.intent.Standard = p.intent.Standard || resume.Intent.Standard
-	}
-	if in.Settings != nil {
-		p.intent.Desired = *in.Settings
-	}
-	b := s.Baselines[baselineKey(d.Home, d.Profile)]
-	p.report = Result{State: "preview", Token: uuid.NewString(), Linked: s.linked(), Managed: b != nil && b.Attached, Profile: d.Profile, CurrentProvider: d.Target, ConfigHome: d.Home, ConfigPaths: d.ConfigPaths, ConfigExists: len(d.ConfigPaths) > 0, Listener: l}
-	switch in.Operation {
-	case "enable", "attach-subscription":
-		p.report.Target = "openai"
-		p.intent.Desired.Enabled = true
-		if in.Standard && in.Operation == "attach-subscription" {
-			p.intent.Desired.Mode = service.CodexSubscriptionProxyModeSubscription
-		}
-	case "attach-main", "disable":
-		p.report.Target = ManagedProvider
-		p.intent.Desired.Enabled = false
-	case "detach", "maintain":
-		p.intent.Desired = l.Settings
-	default:
-		return Result{}, errors.New("未知的客户端切换目标")
-	}
-	if in.Settings != nil && (in.Operation == "detach" || in.Operation == "maintain") {
-		return Result{}, errors.New("此操作不修改入口")
-	}
-	normalized, err := service.NormalizeCodexSubscriptionProxyInput(service.CodexSubscriptionProxyConfigInput(p.intent.Desired))
-	if err != nil {
-		return Result{}, err
-	}
-	p.intent.Desired = Settings(normalized)
-	if !l.Initialized && p.writesListener() {
-		p.initialSecret, _, err = service.GenerateCodexSubscriptionProxyAccessSecret()
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	if !listenerOnly {
-		if err := m.planFiles(ctx, s, p); err != nil {
-			return Result{}, err
-		}
-		// 仅在标准首次订阅接入、本机尚未接管且配置里没有冲突的外部地址、
-		// 且 NeedsSecret 是唯一阻塞项时，自动签发新密钥并直接写入，避免波及高级 enable 或误覆外部地址。
-		if in.Standard && in.Operation == "attach-subscription" &&
-			!p.report.Managed && p.report.Target == "openai" && p.report.NeedsSecret &&
-			len(p.report.StandardConflicts) == 0 && !p.report.CanCorrectURL &&
-			p.cfg != nil && len(p.cfg.Blockers) == 1 &&
-			p.accessSecret == "" && p.initialSecret == "" && l.Initialized {
-			p.initialSecret, _, err = service.GenerateCodexSubscriptionProxyAccessSecret()
-			if err != nil {
-				return Result{}, err
-			}
-			p.report.AutoRotatedSecret = true
-			p.report.Issues = nil
-			p.report.Diff = nil
-			p.report.StandardConflicts = nil
-			p.report.NeedsSecret = false
-			p.report.NeedsMainToken = false
-			p.report.CanAdopt = false
-			p.report.CanCorrectURL = false
-			p.report.Message = ""
-			if err := m.planFiles(ctx, s, p); err != nil {
-				p.initialSecret = ""
-				p.report.AutoRotatedSecret = false
-				return Result{}, err
-			}
-			if len(p.report.Issues) > 0 || len(p.report.StandardConflicts) > 0 {
-				p.initialSecret = ""
-				p.report.AutoRotatedSecret = false
-			}
-		}
-		if in.Operation == "detach" || in.Operation == "maintain" {
-			h, err := m.history.Status(ctx, d.Profile)
-			if err != nil {
-				return Result{}, err
-			}
-			p.report.History = &h
-		} else {
-			var h codexhistory.LinkedPreview
-			if resume != nil && resume.History != nil && slices.Equal(in.Stores, resume.History.StoreIDs) {
-				h, err = m.history.RecheckLinked(ctx, *resume.History)
-				if errors.Is(err, codexhistory.ErrLinkedPreviewChanged) {
-					h, err = m.history.PreviewLinked(ctx, in.Profile, p.report.Target, in.Stores)
-				}
-			} else {
-				h, err = m.history.PreviewLinked(ctx, in.Profile, p.report.Target, in.Stores)
-			}
-			if err != nil {
-				return Result{}, err
-			}
-			p.history = &h
-			p.report.History = &h.Report
-			if h.Report.ExcludedIDs > 0 {
-				p.report.Issues = append(p.report.Issues, fmt.Sprintf("%d 个会话不能同步，整批已阻止", h.Report.ExcludedIDs))
-			}
-			if h.Report.State == "needsSelection" {
-				p.report.State = "needsSelection"
-			} else {
-				p.intent.Stores = h.StoreIDs
-			}
-		}
-		if err := m.guard(ctx, p); err != nil {
-			p.report.Running = err.Error()
-		}
-		p.report.CanDefer = p.pendingID == "" && p.report.Running != "" && p.writesListener() && (in.Operation == "enable" || in.Operation == "disable") && len(p.report.Issues) == 0
-	} else {
-		p.report.Target = ""
-		p.report.Message = "联动已关闭，本次仅改变订阅入口。"
-	}
-	m.draft = p
-	return p.report, nil
+	return r, err
 }
-func (p *preview) writesListener() bool {
-	if p.intent.Operation == "detach" || p.intent.Operation == "maintain" {
-		return false
-	}
-	if p.initialSecret != "" {
-		return true
-	}
-	return p.before.Settings != p.intent.Desired || p.intent.Desired.Enabled && (!p.before.Initialized || p.before.State != "running") || !p.intent.Desired.Enabled && p.before.State != "stopped"
+
+func (m *Manager) runPendingAction(ctx context.Context, s *state, in Input) (Result, error) {
+	m.resetProgress()
+	defer m.resetProgress()
+	return m.pendingAction(ctx, s, in)
 }
-func (m *Manager) guard(ctx context.Context, p *preview) error {
-	if p.history != nil {
-		return m.history.Guard(ctx, p.history.Scope.Stores)
-	}
-	if p.report.History != nil {
-		return m.history.Guard(ctx, p.report.History.Discovery.Stores)
-	}
-	return m.history.Guard(ctx, nil)
-}
-func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
-	opts, err := m.endpoint.Options(ctx, p.intent.Desired, p.initialSecret, p.accessSecret, p.mainToken)
-	if err != nil {
-		return err
-	}
-	opts.ExpectedProvider = p.report.CurrentProvider
-	opts.Home, opts.Profile, opts.EnrollTarget = p.intent.Home, p.intent.RequestedProfile, p.report.Target
-	opts.Baseline = s.Baselines[baselineKey(opts.Home, p.intent.Profile)]
-	opts.SharedBaselines = collectSharedBaselines(s, opts.Home, opts.Baseline)
-	for _, b := range opts.SharedBaselines {
-		if slices.ContainsFunc(b.Files, func(f ConfigBaselineFile) bool { return f.ProviderRegistered }) {
-			opts.SharedBaseline = b
-			break
-		}
-	}
-	opts.AdoptExisting = p.intent.Adopt
-	opts.AllowURLReplacement = p.intent.CorrectURL
-	opts.Standard = p.intent.Standard
-	switch p.intent.Operation {
-	case "enable":
-		opts.Action = ConfigResume
-		opts.discoveryPeer = s.discoveryPeer(opts.Baseline)
-	case "disable":
-		opts.Action = ConfigPause
-	case "attach-main", "attach-subscription":
-		opts.Action = ConfigEnroll
-	case "detach":
-		opts.Action = ConfigDetach
-		opts.sharedURLPeer = s.sharedURLPeer(opts.Baseline)
-		opts.discoveryPeer = s.discoveryPeer(opts.Baseline)
-	case "maintain":
-		opts.Action = ConfigMaintain
-	}
-	if (opts.Action == ConfigResume || opts.Action == ConfigPause) && (opts.Baseline == nil || !opts.Baseline.Attached) {
-		opts.Action = ConfigEnroll
-	}
-	cfg, err := PlanConfig(opts)
-	if err != nil {
-		return err
-	}
-	p.cfg = cfg
-	p.report.ConfigHome = cfg.Home
-	p.report.ProfileLegacy = cfg.isLegacyProfile()
-	p.report.ConfigExists = false
-	for _, in := range cfg.inputs {
-		if in.file.Identity != "" {
-			p.report.ConfigExists = true
-			break
-		}
-	}
-	p.report.ConfigTOML, err = cfg.publicTOML()
-	if err != nil {
-		return err
-	}
-	p.report.Target = cfg.TargetProvider
-	p.report.Issues = append(p.report.Issues, cfg.Blockers...)
-	for _, conflict := range cfg.StandardConflicts {
-		p.report.StandardConflicts = append(p.report.StandardConflicts, Diff{conflict.Path, conflict.Field, conflict.Before, conflict.After})
-	}
-	if IsManagedProvider(p.report.Target) && p.intent.Operation != "detach" && len(cfg.StandardConflicts) == 0 {
-		if err := m.endpoint.MainReady(ctx); err != nil {
-			p.report.Issues = append(p.report.Issues, err.Error())
-		}
-	}
-	if len(cfg.StandardConflicts) > 0 {
-		p.report.NeedsSecret, p.report.NeedsMainToken, p.report.CanAdopt, p.report.CanCorrectURL = false, false, false, false
-	} else {
-		p.report.NeedsSecret, p.report.NeedsMainToken, p.report.CanAdopt = cfg.NeedsSecret, cfg.NeedsMainToken, cfg.CanAdopt
-		p.report.CanCorrectURL = cfg.CanCorrectURL
-	}
-	for _, change := range append(append([]ConfigChange{}, cfg.Changes...), cfg.Conflicts...) {
-		p.report.Diff = append(p.report.Diff, Diff{change.Path, change.Field, change.Before, change.After})
-	}
-	p.report.Message = strings.Join(cfg.Notes, "\n")
-	return nil
+
+func waiting(t *transaction) bool {
+	return t != nil && (t.State == "waiting" || t.State == "review") && !t.HistoryAttempt && len(t.Files) == 0
 }
 
 func (m *Manager) checkManualEntry(s *state, profile string) error {

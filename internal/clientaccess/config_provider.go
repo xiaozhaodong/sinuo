@@ -238,51 +238,54 @@ func (p *ConfigPlan) managedTableMatchesSinuo(tableName string, f *ConfigBaselin
 			return false
 		}
 	}
-	if f != nil {
-		recorded := make(map[string]ConfigFieldRecord)
-		for _, rec := range f.Fields {
-			if len(rec.Path) != 3 || rec.Path[0] != "model_providers" || rec.Path[1] != tableName {
-				continue
-			}
-			recorded[rec.Path[2]] = rec
-			cur, err := p.main.doc.field(rec.Path)
-			if err != nil || !cur.saved(rec.Path, false).equal(rec.After) {
-				return false
-			}
+	return f == nil || p.matchesRecordedProviderTable(tablePath, keys, f, baseURL)
+}
+
+func (p *ConfigPlan) matchesRecordedProviderTable(tablePath, keys []string, f *ConfigBaselineFile, baseURL configValue) bool {
+	tableName := tablePath[1]
+	recorded := make(map[string]ConfigFieldRecord)
+	for _, rec := range f.Fields {
+		if len(rec.Path) != 3 || rec.Path[0] != "model_providers" || rec.Path[1] != tableName {
+			continue
 		}
-		// 两个地址都没有旧记录可核对时，只接受 Sinuo 为当前主端口生成的完整地址。
-		if !recorded["base_url"].After.Present && !recorded["model_catalog_url"].After.Present &&
-			(p.opts.MainPort < 1 || p.opts.MainPort > 65535 || baseURL.stringValue() != mainProxyBaseURL(p.opts.MainPort)) {
+		recorded[rec.Path[2]] = rec
+		cur, err := p.main.doc.field(rec.Path)
+		if err != nil || !cur.saved(rec.Path, false).equal(rec.After) {
 			return false
 		}
-		if len(recorded) > 0 {
-			for _, key := range keys {
-				if _, ok := recorded[key]; ok {
+	}
+	// 两个地址都没有旧记录可核对时，只接受 Sinuo 为当前主端口生成的完整地址。
+	if !recorded["base_url"].After.Present && !recorded["model_catalog_url"].After.Present &&
+		(p.opts.MainPort < 1 || p.opts.MainPort > 65535 || baseURL.stringValue() != mainProxyBaseURL(p.opts.MainPort)) {
+		return false
+	}
+	if len(recorded) > 0 {
+		for _, key := range keys {
+			if _, ok := recorded[key]; ok {
+				continue
+			}
+			// 兼容旧版（HEAD 410fe00 及更早版本）maintain 改端口/规范化时从基线删掉已变更字段记录的情况：
+			// base_url / model_catalog_url / wire_api / requires_openai_auth / supports_websockets 已在上方严格校验，
+			// name / stream_max_retries 仅放行 Sinuo 默认值；experimental_bearer_token 及其他键绝不放行。
+			switch key {
+			case "base_url", "model_catalog_url", "wire_api", "requires_openai_auth", "supports_websockets":
+				continue
+			case "name":
+				if v, err := p.main.doc.stringField(configFieldPath(tablePath, key)); err == nil && v.present && v.stringValue() == "OpenAI" {
 					continue
 				}
-				// 兼容旧版（HEAD 410fe00 及更早版本）maintain 改端口/规范化时从基线删掉已变更字段记录的情况：
-				// base_url / model_catalog_url / wire_api / requires_openai_auth / supports_websockets 已在上方严格校验，
-				// name / stream_max_retries 仅放行 Sinuo 默认值；experimental_bearer_token 及其他键绝不放行。
-				switch key {
-				case "base_url", "model_catalog_url", "wire_api", "requires_openai_auth", "supports_websockets":
-					continue
-				case "name":
-					if v, err := p.main.doc.stringField(configFieldPath(tablePath, key)); err == nil && v.present && v.stringValue() == "OpenAI" {
+			case "stream_max_retries":
+				if v, err := p.main.doc.field(configFieldPath(tablePath, key)); err == nil && v.present {
+					if n, ok := v.value.(int64); ok && n == 20 {
 						continue
 					}
-				case "stream_max_retries":
-					if v, err := p.main.doc.field(configFieldPath(tablePath, key)); err == nil && v.present {
-						if n, ok := v.value.(int64); ok && n == 20 {
-							continue
-						}
-					}
 				}
-				return false
 			}
-		} else {
-			if tok, err := p.main.doc.field(configFieldPath(tablePath, "experimental_bearer_token")); err != nil || tok.present {
-				return false
-			}
+			return false
+		}
+	} else {
+		if tok, err := p.main.doc.field(configFieldPath(tablePath, "experimental_bearer_token")); err != nil || tok.present {
+			return false
 		}
 	}
 	return true
