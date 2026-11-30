@@ -98,6 +98,7 @@ import * as codexhistory$0 from "../codexhistory/models.js";
  * @property {boolean} [suggestMain]
  * @property {number} [mainPort]
  * @property {boolean} [requireMainAuth]
+ * @property {boolean} poolEnabled
  * @property {number} poolAvailableCount
  * @property {string} [poolStatusError]
  * @property {string} [configHome]

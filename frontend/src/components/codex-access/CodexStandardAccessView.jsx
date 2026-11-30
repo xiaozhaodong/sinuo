@@ -48,9 +48,9 @@ const CodexStandardAccessView = ({
   const mainPort = Number(accessStatus?.mainPort || 0);
   const mainAddr = mainPort > 0 ? `127.0.0.1:${mainPort}/v1` : '主端口 /v1';
   const requireMainAuth = Boolean(accessStatus?.requireMainAuth);
+  const poolEnabled = Boolean(accessStatus?.poolEnabled);
   const poolStatusError = String(accessStatus?.poolStatusError || '').trim();
   const poolCount = Number(accessStatus?.poolAvailableCount || 0);
-  const poolReady = !poolStatusError && poolCount > 0;
   const entryInitialized = Boolean(config?.initialized);
   const entryRunning = status?.state === 'running';
   const entryIsSubscription = config?.mode === 'subscription';
@@ -213,7 +213,24 @@ const CodexStandardAccessView = ({
             </ul>
 
             <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-line-soft pt-2.5">
-              {poolStatusError ? (
+              {!poolEnabled ? (
+                <>
+                  <div className="min-w-0 space-y-1 text-[11.5px]">
+                    <span className="flex items-center gap-1.5 text-warn">
+                      <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-warn-solid" />
+                      Codex 账号池路由未启用
+                    </span>
+                    <p className="text-fg-muted">
+                      在 <code className="font-mono">config.yaml</code> 中设置 <code className="font-mono">account_pool.enabled: true</code>，保存后刷新状态。
+                    </p>
+                  </div>
+                  {onRetryStatus && (
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={onRetryStatus}>
+                      刷新状态
+                    </Button>
+                  )}
+                </>
+              ) : poolStatusError ? (
                 <>
                   <span
                     className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-danger"
@@ -232,7 +249,7 @@ const CodexStandardAccessView = ({
                     </Button>
                   )}
                 </>
-              ) : poolReady ? (
+              ) : poolCount > 0 ? (
                 <>
                   <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-success">
                     <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-success-solid" />

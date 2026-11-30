@@ -50,10 +50,26 @@ func (a *App) setupCodexSubscriptionProxy(ctx context.Context) {
 	a.subscriptionProxyMu.Unlock()
 
 	a.startCodexSubscriptionProxy(ctx)
+	go a.checkCodexClientAccessAfterStartup(ctx)
+}
+
+func (a *App) checkCodexClientAccessAfterStartup(ctx context.Context) {
+	// 首次启动和迁移恢复都持有 a.mu 写锁，等锁释放后再核对。
+	a.mu.RLock()
+	shuttingDown := a.shutdownDone != nil
+	logger := a.logger
+	a.mu.RUnlock()
+	if shuttingDown || a.closing.Load() || ctx.Err() != nil {
+		return
+	}
+
 	// 生命周期只读核对上一批；退出观察仅在用户本次明确延期后启动。
 	r, err := a.accessManager().Do(ctx, clientaccess.Input{Action: "status"})
+	if a.closing.Load() || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return
+	}
 	if err != nil {
-		a.logger.Warn("Codex 客户端接入对账失败", "error", err)
+		logger.Warn("Codex 客户端接入对账失败", "error", err)
 	} else if r.Pending != nil && a.ctx != nil {
 		a.emit("codex:client-access-changed", nil)
 	}
@@ -160,11 +176,7 @@ func (a *App) updateSubscriptionProxyRuntime(ctx context.Context, action subscri
 				return obs, updateErr
 			}
 			obs.reconciled = true
-			if !state.Initialized || !cfg.Enabled || runningAddr != cfg.ListenAddr() {
-				opErr = runtime.Stop(ctx)
-			} else if opErr = applySubscriptionProxyConfig(ctx, runtime, cfg); opErr != nil {
-				opErr = errors.Join(opErr, runtime.Stop(ctx))
-			}
+			opErr = a.reconcileSubscriptionProxy(ctx, runtime, obs, runningAddr)
 		case subscriptionApply:
 			if !state.Initialized {
 				return obs, nil
@@ -201,6 +213,24 @@ func (a *App) updateSubscriptionProxyRuntime(ctx context.Context, action subscri
 		updateErr = errors.Join(updateErr, opErr)
 		state, action = fresh, subscriptionReconcile
 	}
+}
+
+func (a *App) reconcileSubscriptionProxy(ctx context.Context, runtime *proxy.CodexSubscriptionProxyRuntime, obs subscriptionProxyObservation, runningAddr string) error {
+	cfg := obs.config.Config
+	action := "重新应用"
+	var err error
+	if !obs.config.Initialized || !cfg.Enabled || runningAddr != cfg.ListenAddr() {
+		action = "停止"
+		err = runtime.Stop(ctx)
+	} else if err = applySubscriptionProxyConfig(ctx, runtime, cfg); err != nil {
+		action = "重新应用失败后停止"
+		err = errors.Join(err, runtime.Stop(ctx))
+	}
+	// 启动路径可能持有 a.mu 写锁，对账日志不能再次获取这把锁。
+	a.logger.WarnContext(ctx, "Codex 订阅入口运行态对账",
+		"action", action, "runtime_revision", obs.runtime.Revision, "runtime_listen", obs.runtime.ListenAddr,
+		"config_revision", cfg.Revision, "config_enabled", cfg.Enabled, "config_listen", cfg.ListenAddr(), "error", err)
+	return err
 }
 
 // applyCodexSubscriptionProxySnapshot 应用已保存的配置，并拒绝使用被并发写入替换的快照。

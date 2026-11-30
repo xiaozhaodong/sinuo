@@ -222,41 +222,50 @@ func (e accessEndpoint) Options(ctx context.Context, w clientaccess.Settings, in
 	}
 	return out, nil
 }
-func (a *App) countSchedulableCodexAccounts(ctx context.Context) (int, error) {
+func (a *App) codexAccountPoolStatus(ctx context.Context) (enabled bool, count int, err error) {
 	a.mu.RLock()
 	st := a.accountPoolStore
-	enabled := a.config != nil && a.config.AccountPool.Enabled
+	enabled = a.config != nil && a.config.AccountPool.Enabled
 	a.mu.RUnlock()
-	if !enabled || st == nil {
-		return 0, nil
+	if !enabled {
+		return false, 0, nil
+	}
+	if st == nil {
+		return true, 0, errors.New("Codex 账号池存储未就绪")
 	}
 	now := time.Now()
 	if counter, ok := st.(interface {
 		CountSchedulableAccountsWithCredential(context.Context, time.Time) (int, error)
 	}); ok {
-		return counter.CountSchedulableAccountsWithCredential(ctx, now)
+		count, err := counter.CountSchedulableAccountsWithCredential(ctx, now)
+		return true, count, err
 	}
 	accounts, err := st.ListSchedulableAccounts(ctx, now)
 	if err != nil {
-		return 0, err
+		return true, 0, err
 	}
-	count := 0
 	for _, acct := range accounts {
 		if strings.TrimSpace(acct.CredentialRaw) != "" {
 			count++
 		}
 	}
-	return count, nil
+	return true, count, nil
 }
 
 func (e accessEndpoint) MainReady(ctx context.Context) error {
 	a := e.a
 	a.mu.RLock()
-	ready := a.proxyServer != nil && a.config != nil && a.config.AccountPool.Enabled
-	st := a.accountPoolStore
+	ready := a.proxyServer != nil
 	a.mu.RUnlock()
-	if !ready || st == nil {
+	if !ready {
 		return errors.New("主端口或 Codex 账号池未就绪")
+	}
+	enabled, count, err := a.codexAccountPoolStatus(ctx)
+	if !enabled {
+		return errors.New("主端口或 Codex 账号池未就绪")
+	}
+	if err != nil {
+		return err
 	}
 	d := net.Dialer{Timeout: time.Second}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(a.GetPortInfo().ActualPort))
@@ -265,10 +274,6 @@ func (e accessEndpoint) MainReady(ctx context.Context) error {
 		return fmt.Errorf("主端口未在监听：%w", err)
 	}
 	conn.Close()
-	count, err := a.countSchedulableCodexAccounts(ctx)
-	if err != nil {
-		return err
-	}
 	if count > 0 {
 		return nil
 	}

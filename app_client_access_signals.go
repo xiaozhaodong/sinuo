@@ -185,7 +185,9 @@ func (a *App) describeAccessResult(ctx context.Context, r *clientaccess.Result) 
 		r.RequireMainAuth = c.Auth.Enabled
 	}
 	a.mu.RUnlock()
-	if count, err := a.countSchedulableCodexAccounts(ctx); err == nil {
+	enabled, count, err := a.codexAccountPoolStatus(ctx)
+	r.PoolEnabled = enabled
+	if err == nil {
 		r.PoolAvailableCount = count
 		r.PoolStatusError = ""
 	} else {

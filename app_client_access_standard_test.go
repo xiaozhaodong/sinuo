@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -341,7 +343,7 @@ func (s *stubCountingPoolStore) ListSchedulableAccounts(context.Context, time.Ti
 	return nil, errors.New("ListSchedulableAccounts should not be called when CountSchedulableAccountsWithCredential is implemented")
 }
 
-func TestAppClientAccessProgressSkipsAccountPoolAndPropagatesPoolError(t *testing.T) {
+func TestAppClientAccessAccountPoolStatus(t *testing.T) {
 	app, _ := setupRealSubscriptionProxyTestApp(t, "http://upstream.invalid/backend-api/codex")
 	stub := &stubCountingPoolStore{countVal: 2}
 	app.config = &config.Config{AccountPool: config.AccountPoolConfig{Enabled: true}}
@@ -355,23 +357,36 @@ func TestAppClientAccessProgressSkipsAccountPoolAndPropagatesPoolError(t *testin
 		t.Fatalf("progress must not query account pool: countCalls=%d listCalls=%d", stub.countCalls.Load(), stub.listCalls.Load())
 	}
 
-	// status 动作走轻量计数查询，不读全表
-	st, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "status"})
-	if err != nil {
-		t.Fatalf("status failed: %v", err)
-	}
-	if st.PoolAvailableCount != 2 || st.PoolStatusError != "" || stub.countCalls.Load() != 1 || stub.listCalls.Load() != 0 {
-		t.Fatalf("unexpected status pool count result: %+v countCalls=%d listCalls=%d", st, stub.countCalls.Load(), stub.listCalls.Load())
-	}
-
-	// 账号池查询失败时必须透出 PoolStatusError，不伪装成 0 账号
-	stub.countErr = errors.New("sqlite busy")
-	stErr, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "status"})
-	if err != nil {
-		t.Fatalf("status with pool error should still succeed: %v", err)
-	}
-	if stErr.PoolAvailableCount != 0 || !strings.Contains(stErr.PoolStatusError, "sqlite busy") {
-		t.Fatalf("expected PoolStatusError to propagate, got %+v", stErr)
+	for _, tc := range []struct {
+		name       string
+		enabled    bool
+		store      store.AccountPoolStore
+		count      int
+		countErr   error
+		wantErr    string
+		countCalls int64
+	}{
+		{name: "disabled", store: stub},
+		{name: "store-not-ready", enabled: true, wantErr: "Codex 账号池存储未就绪"},
+		{name: "empty", enabled: true, store: stub, countCalls: 1},
+		{name: "available", enabled: true, store: stub, count: 2, countCalls: 1},
+		{name: "query-failed", enabled: true, store: stub, countErr: errors.New("sqlite busy"), wantErr: "sqlite busy", countCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app.config.AccountPool.Enabled, app.accountPoolStore = tc.enabled, tc.store
+			stub.countVal, stub.countErr = tc.count, tc.countErr
+			stub.countCalls.Store(0)
+			st, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "status"})
+			if err != nil {
+				t.Fatalf("status failed: %v", err)
+			}
+			if st.PoolEnabled != tc.enabled || st.PoolAvailableCount != tc.count || st.PoolStatusError != tc.wantErr {
+				t.Fatalf("unexpected pool status: enabled=%t count=%d error=%q", st.PoolEnabled, st.PoolAvailableCount, st.PoolStatusError)
+			}
+			if stub.countCalls.Load() != tc.countCalls || stub.listCalls.Load() != 0 {
+				t.Fatalf("unexpected pool queries: countCalls=%d listCalls=%d", stub.countCalls.Load(), stub.listCalls.Load())
+			}
+		})
 	}
 }
 
@@ -650,11 +665,11 @@ func TestAppRound4P0_RealServiceCallersProtectRecreatedC1(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "previewRestore", Token: done.BatchID}); err == nil {
-			t.Fatal("expected previewRestore to reject legacy missing-hash batch when C@1 is initialized")
+		if _, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "previewRestore", Token: done.BatchID}); err == nil || !strings.Contains(err.Error(), "旧快照缺少本批密钥摘要") {
+			t.Fatalf("expected previewRestore to reject legacy missing-hash batch, got %v", err)
 		}
-		if _, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "restoreCompleted", Token: done.BatchID}); err == nil {
-			t.Fatal("expected restoreCompleted to reject legacy missing-hash batch when C@1 is initialized")
+		if _, err := app.CodexClientAccess(t.Context(), clientaccess.Input{Action: "restoreCompleted", Token: done.BatchID}); err == nil || !strings.Contains(err.Error(), "旧快照缺少本批密钥摘要") {
+			t.Fatalf("expected restoreCompleted to reject legacy missing-hash batch, got %v", err)
 		}
 		afterRaw, err := os.ReadFile(cfgPath)
 		if err != nil || string(afterRaw) != string(beforeRaw) {
@@ -784,8 +799,8 @@ func TestAppRound4P0_RealServiceCallersProtectRecreatedC1(t *testing.T) {
 		// 新建 Manager 模拟升级重启后点击恢复（Action: "restore"）。
 		restarted := clientaccess.NewManager(t.Context(), accessDir, accessEndpoint{app}, app.historyManager(), nil)
 		t.Cleanup(restarted.Close)
-		if _, err := restarted.Do(t.Context(), clientaccess.Input{Action: "restore", Token: done.BatchID}); err == nil {
-			t.Fatal("expected legacy Active transaction without ExpectedAccessHash to refuse deleting recreated C@1")
+		if _, err := restarted.Do(t.Context(), clientaccess.Input{Action: "restore", Token: done.BatchID}); err == nil || !strings.Contains(err.Error(), "入口版本或设置已被他人更改，保留当前监听并等待核对") {
+			t.Fatalf("expected listener ownership verification to reject legacy Active restore, got %v", err)
 		}
 		afterCfg, err := os.ReadFile(cfgPath)
 		if err != nil || string(afterCfg) != string(beforeCfg) {
@@ -951,6 +966,174 @@ func TestAppRound4P0_RealServiceCallersProtectRecreatedC1(t *testing.T) {
 			t.Fatalf("expected reconciled Listener.State=running, err=%v listener=%+v", err, st2.Listener)
 		}
 	})
+}
+
+func TestSubscriptionProxyStatusWarnsOnlyOnReconciliation(t *testing.T) {
+	app, port := setupRealSubscriptionProxyTestApp(t, "http://upstream.invalid/backend-api/codex")
+	var logs bytes.Buffer
+	app.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	settings := app.subscriptionProxySettingsService
+	input := service.CodexSubscriptionProxyConfigInput(subscriptionProxyInput(true, port))
+	initial, err := settings.Save(t.Context(), input, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.applyCodexSubscriptionProxySnapshot(t.Context(), initial.Config); err != nil {
+		t.Fatal(err)
+	}
+	readStatus := func() {
+		t.Helper()
+		if _, err := app.GetCodexSubscriptionProxyStatus(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readStatus()
+	if logs.Len() != 0 {
+		t.Fatal("consistent status read must not log reconciliation")
+	}
+
+	revision := initial.Config.Revision
+	for _, action := range []string{"重新应用", "停止"} {
+		input.Mode = service.CodexSubscriptionProxyModePool
+		input.Enabled = action == "重新应用"
+		_, err := settings.Save(t.Context(), input, revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readStatus()
+		readStatus()
+		if strings.Count(logs.String(), "\n") != 1 {
+			t.Fatalf("expected one reconciliation warning for %s", action)
+		}
+		if strings.Contains(logs.String(), initial.AccessSecret) || strings.Contains(logs.String(), *initial.Config.LocalAccessHash) {
+			t.Fatal("reconciliation warning disclosed a key or hash")
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+			t.Fatal("invalid reconciliation log JSON")
+		}
+		want := map[string]any{
+			"level": "WARN", "msg": "Codex 订阅入口运行态对账", "action": action,
+			"runtime_revision": float64(revision), "runtime_listen": initial.Config.ListenAddr(),
+			"config_revision": float64(revision + 1), "config_enabled": input.Enabled,
+			"config_listen": initial.Config.ListenAddr(), "error": nil,
+		}
+		for key, value := range want {
+			if got, ok := entry[key]; !ok || got != value {
+				t.Errorf("missing or incorrect reconciliation log field %q for %s", key, action)
+			}
+		}
+		revision++
+		logs.Reset()
+	}
+}
+
+func TestSubscriptionProxyStatusReconcilesWhileAppMutexHeld(t *testing.T) {
+	app, port := setupRealSubscriptionProxyTestApp(t, "http://upstream.invalid/backend-api/codex")
+	var logs bytes.Buffer
+	app.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	settings := app.subscriptionProxySettingsService
+	input := service.CodexSubscriptionProxyConfigInput(subscriptionProxyInput(true, port))
+	initial, err := settings.Save(t.Context(), input, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.applyCodexSubscriptionProxySnapshot(t.Context(), initial.Config); err != nil {
+		t.Fatal(err)
+	}
+	input.Mode = service.CodexSubscriptionProxyModePool
+	updated, err := settings.Save(t.Context(), input, initial.Config.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type statusResult struct {
+		status CodexSubscriptionProxyStatusInfo
+		err    error
+	}
+	done := make(chan statusResult, 1)
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	go func() {
+		status, err := app.GetCodexSubscriptionProxyStatus()
+		done <- statusResult{status: status, err: err}
+	}()
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		if result.status.Mode != updated.Config.Mode || result.status.Revision != updated.Config.Revision {
+			t.Fatal("status read did not reconcile to the persisted mode and revision")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("status reconciliation blocked for 2 seconds while app.mu was held")
+	}
+
+	var warning struct{ Level, Msg, Action string }
+	if err := json.Unmarshal(logs.Bytes(), &warning); err != nil {
+		t.Fatalf("could not read reconciliation warning: %v", err)
+	}
+	if warning.Level != "WARN" || warning.Msg != "Codex 订阅入口运行态对账" || warning.Action != "重新应用" {
+		t.Fatal("expected a warning for reapplying the persisted configuration")
+	}
+}
+
+func TestSetupCodexSubscriptionProxyReturnsWithStartupLockHeld(t *testing.T) {
+	app := newSubscriptionProxyTestApp(t)
+	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("model_provider = 'openai'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := &startupCodexSettingsRead{SettingsStore: app.settingsStore, statusRead: make(chan struct{})}
+	app.settingsStore = settings
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app.ctx = ctx
+
+	setupDone := make(chan struct{})
+	go func() {
+		defer close(setupDone)
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		app.setupCodexSubscriptionProxy(ctx)
+	}()
+	select {
+	case <-setupDone:
+	case <-time.After(2 * time.Second):
+		// 测试夹具只关闭独立的 SQLite，不会等待仍持有 App 锁的 goroutine。
+		t.Fatal("Codex subscription proxy setup blocked on the startup lock")
+	}
+	select {
+	case <-settings.statusRead:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Codex access status was not checked after startup")
+	}
+
+	cancel()
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- app.ServiceShutdown() }()
+	select {
+	case err := <-shutdownDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("application shutdown blocked while closing the Codex access manager")
+	}
+}
+
+type startupCodexSettingsRead struct {
+	store.SettingsStore
+	reads      atomic.Int64
+	statusRead chan struct{}
+}
+
+func (s *startupCodexSettingsRead) Get(ctx context.Context, category, key string) (*store.SettingRecord, error) {
+	// 未配置入口时，启动应用只读一次，第二次读取来自客户端状态核对。
+	if category == service.CategoryCodexSubscriptionProxy && key == service.CodexSubscriptionProxyConfigKey && s.reads.Add(1) == 2 {
+		close(s.statusRead)
+	}
+	return s.SettingsStore.Get(ctx, category, key)
 }
 
 // pausedSubscriptionSettingRead 在 SQLite 返回快照后、状态查询处理快照前暂停一次。

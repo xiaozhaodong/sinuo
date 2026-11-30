@@ -2235,6 +2235,65 @@ func TestRound3P1_7_StandardSubscriptionIgnoresExternalPausedURL(t *testing.T) {
 	}
 }
 
+func TestStartManualEntryRejectsManagedOrUnresolvedProfileBeforeReadingListener(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configFixture(t, filepath.Join(home, "config.toml"), "profile = 'work'\n")
+	configFixture(t, filepath.Join(home, "work.config.toml"), "model_provider = 'sinuoo'\n")
+	ep := newStandardEndpoint(true, true)
+	ep.l.Mode = service.CodexSubscriptionProxyModePool
+	h := codexhistory.NewWithProcessChecks(home, t.TempDir(), nil, nil)
+	m := NewManager(t.Context(), filepath.Join(t.TempDir(), "records"), ep, h, nil)
+	t.Cleanup(m.Close)
+	s, err := m.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Baselines[baselineKey(home, "work")] = &ConfigBaseline{Home: home, Profile: "work", Attached: true}
+	if err := m.save(&s); err != nil {
+		t.Fatal(err)
+	}
+	status, err := m.Do(t.Context(), Input{Action: "status"})
+	if err != nil || !status.Managed || status.Profile != "work" {
+		t.Fatalf("status must resolve the managed default profile: %v", err)
+	}
+	before, activeHash := ep.l, ep.activeHash
+	snapshotCalls, changeCalls := 0, 0
+	ep.onSnapshot = func() error {
+		snapshotCalls++
+		return nil
+	}
+	ep.afterChange = func() { changeCalls++ }
+	for _, tc := range []struct{ name, profile, want string }{
+		{"default", "", "请在接入管理中切换或解除接入"},
+		{"explicit", "work", "请在接入管理中切换或解除接入"},
+		{"unresolved", "missing", "无法确认本机 Codex 接入状态"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := m.Do(t.Context(), Input{Action: "startManualEntry", Profile: tc.profile})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+			if snapshotCalls != 0 || changeCalls != 0 {
+				t.Fatalf("manual entry touched the listener: snapshotCalls=%d changeCalls=%d", snapshotCalls, changeCalls)
+			}
+			if ep.l.Settings != before.Settings || ep.l.Revision != before.Revision || ep.l.AccessHash != before.AccessHash || ep.activeHash != activeHash {
+				t.Fatal("manual entry changed listener settings, revision, or key")
+			}
+		})
+	}
+}
+
+func TestVerifyListenerForRestoreRejectsLegacySnapshotWithoutAccessHash(t *testing.T) {
+	ep := newStandardEndpoint(true, true)
+	legacy := &transaction{ListenerAttempt: true, ExpectedRevision: ep.l.Revision, Intent: intent{Desired: ep.l.Settings}}
+	if err := verifyListenerForRestore(ep.l, legacy); err == nil || !strings.Contains(err.Error(), "旧快照缺少本批密钥摘要") {
+		t.Fatalf("expected legacy snapshot without its key hash to be rejected, got %v", err)
+	}
+}
+
 func TestRound4P0_ManualEntryAndListenerOnlyConfirmUseHashCheckedRestore(t *testing.T) {
 	// (a) startManualEntry 首次初始化 B@1 启动失败后，在补偿调用 Restore 前另一写者删建 C@1：
 	// 补偿通过 restoreEndpoint 携带 expectedHash=B，必须被拒绝并完整保留 C@1。

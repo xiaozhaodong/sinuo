@@ -140,6 +140,7 @@ type Result struct {
 	SuggestMain         bool                        `json:"suggestMain,omitempty"`
 	MainPort            int                         `json:"mainPort,omitempty"`
 	RequireMainAuth     bool                        `json:"requireMainAuth,omitempty"`
+	PoolEnabled         bool                        `json:"poolEnabled"`
 	PoolAvailableCount  int                         `json:"poolAvailableCount"`
 	PoolStatusError     string                      `json:"poolStatusError,omitempty"`
 	ConfigHome          string                      `json:"configHome,omitempty"`
@@ -282,6 +283,24 @@ func (m *Manager) loadRecord(dir, name string, dst any) error {
 	return codexhistory.ReadPrivateRecord(dir, name, dst)
 }
 func baselineKey(home, profile string) string { return home + "\x00" + profile }
+
+func (s *state) requestedAccessProfile(profile string) string {
+	if profile == "" && s.Active != nil {
+		return s.Active.Intent.RequestedProfile
+	}
+	return profile
+}
+
+func (m *Manager) resolveAccessBaseline(s *state, profile string) (codexhistory.Discovery, *ConfigBaseline, error) {
+	d, err := m.history.ResolveLinkedConfig(profile)
+	if err != nil {
+		return d, nil, err
+	}
+	return d, s.Baselines[baselineKey(d.Home, d.Profile)], nil
+}
+
+func (b *ConfigBaseline) isAttached() bool { return b != nil && b.Attached }
+
 func (m *Manager) status(ctx context.Context, s *state, profile string) (Result, error) {
 	l, err := m.endpoint.Snapshot(ctx)
 	if err != nil {
@@ -324,11 +343,9 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 				}
 			}
 		}
-		if profile == "" {
-			profile = s.Active.Intent.RequestedProfile
-		}
 	}
-	d, err := m.history.ResolveLinkedConfig(profile)
+	profile = s.requestedAccessProfile(profile)
+	d, b, err := m.resolveAccessBaseline(s, profile)
 	if err != nil {
 		r.Issues = []string{err.Error()}
 		return r, nil
@@ -343,8 +360,7 @@ func (m *Manager) status(ctx context.Context, s *state, profile string) (Result,
 	if baselineKey(d.Home, d.Profile) == s.SinceKey {
 		r.Since = s.Since
 	}
-	b := s.Baselines[baselineKey(d.Home, d.Profile)]
-	r.Managed = b != nil && b.Attached
+	r.Managed = b.isAttached()
 	if !r.Managed && d.Home != "" {
 		inspectOpts := ConfigOptions{Home: d.Home, Profile: profile, Baseline: b, SharedBaselines: collectSharedBaselines(s, d.Home, b)}
 		if epOpts, optErr := m.endpoint.Options(ctx, l.Settings, "", "", ""); optErr == nil {
@@ -758,14 +774,28 @@ func (m *Manager) planFiles(ctx context.Context, s *state, p *preview) error {
 	return nil
 }
 
+func (m *Manager) checkManualEntry(s *state, profile string) error {
+	if s.Active != nil {
+		return errors.New("当前有未完成的客户端切换待办，请先处理")
+	}
+	if s.restoreIncomplete() {
+		return errors.New("上一次还原或撤回未完成，请先完成撤回")
+	}
+	_, b, err := m.resolveAccessBaseline(s, s.requestedAccessProfile(profile))
+	if err != nil {
+		return errors.New("无法确认本机 Codex 接入状态，请检查 Codex 配置后刷新")
+	}
+	if b.isAttached() {
+		return errors.New("当前 Codex 配置已由 Sinuo 接管，请在接入管理中切换或解除接入")
+	}
+	return nil
+}
+
 // startManualEntry 仅供手动配置逃生舱使用：仅操作独立入口监听与新密钥签发，
 // 强制以 subscription 模式启用并回读运行态，不触碰本机 Codex 配置、历史会话或全局联动偏好。
 func (m *Manager) startManualEntry(ctx context.Context, s *state, in Input) (Result, error) {
-	if s.Active != nil {
-		return Result{}, errors.New("当前有未完成的客户端切换待办，请先处理")
-	}
-	if s.restoreIncomplete() {
-		return Result{}, errors.New("上一次还原或撤回未完成，请先完成撤回")
+	if err := m.checkManualEntry(s, in.Profile); err != nil {
+		return Result{}, err
 	}
 	l, err := m.endpoint.Snapshot(ctx)
 	if err != nil {

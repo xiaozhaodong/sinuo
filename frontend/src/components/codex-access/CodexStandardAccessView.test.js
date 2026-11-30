@@ -35,6 +35,7 @@ test('CodexStandardAccessView 与未接入切换守卫：P2-1/P2-2/P1-10/P2-6', 
     let lastSwitch = '';
     let lastSwitchSummary = null;
     let completedManual = [];
+    let poolEnabled = true;
     let poolStatusError = '';
     let poolAvailableCount = 2;
     let historyCalls = 0;
@@ -211,6 +212,7 @@ test('CodexStandardAccessView 与未接入切换守卫：P2-1/P2-2/P1-10/P2-6', 
           configPaths: ['/custom/home/config.toml'],
           mainPort: 8010,
           requireMainAuth: false,
+          poolEnabled,
           poolAvailableCount,
           poolStatusError,
           canUndoRestore,
@@ -286,6 +288,15 @@ test('CodexStandardAccessView 与未接入切换守卫：P2-1/P2-2/P1-10/P2-6', 
               setKey((k) => k + 1);
             }
           }, '模拟账号池失败'),
+          React.createElement('button', {
+            id: 'btn-pool-disabled',
+            onClick: () => {
+              poolEnabled = false;
+              poolStatusError = '';
+              poolAvailableCount = 0;
+              setKey((k) => k + 1);
+            }
+          }, '模拟账号池未启用'),
           React.createElement('button', {
             id: 'btn-rotate-external',
             onClick: () => {
@@ -409,7 +420,7 @@ test('CodexStandardAccessView 与未接入切换守卫：P2-1/P2-2/P1-10/P2-6', 
           }, '模拟删除重建回到版本1')
         ),
         React.createElement(CodexClientAccessProvider, { key, invoke: accessInvoke, enabled: true },
-          React.createElement(CodexSubscriptionProxyCard, { active: tabActive, historyInvoke })
+          React.createElement(CodexSubscriptionProxyCard, { active: tabActive, historyInvoke, onOpenAccountsTab: () => undefined })
         )
       );
     }
@@ -550,6 +561,12 @@ test('CodexStandardAccessView 与未接入切换守卫：P2-1/P2-2/P1-10/P2-6', 
       document.querySelector('#btn-pool-err').click();
       await wait(() => has('账号池状态读取失败') && Boolean(button('重试')));
       check(!has('需先添加至少 1 个可用账号'), '账号池报错时不应伪装成 0 账号');
+
+      document.querySelector('#btn-pool-disabled').click();
+      await wait(() => has('Codex 账号池路由未启用') && has('account_pool.enabled: true'));
+      check(!has('去添加账号'), '账号池未启用时不应引导添加账号');
+      check(Boolean(button('刷新状态')), '账号池未启用时应提供刷新入口');
+      check([...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === '一键接入…').length === 1, '账号池未启用时只能发起订阅直通接入');
 
       document.title = 'STANDARD_VIEW_PASS';
     })().catch((err) => {

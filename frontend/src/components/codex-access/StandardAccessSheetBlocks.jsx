@@ -86,7 +86,7 @@ export function HeadGrowthRiskCard({
           </div>
           <div>
             标准 <code className="font-mono">openai</code> ↔ <code className="font-mono">{target || 'sinuoo'}</code> 同为 6 字节不改变偏移；
-            但本机检测到 {providerHint} 等更短的历史归属，同步后首行会变长，可能影响少量分页历史的字节偏移。写入前会自动保留完整快照，遇异常可一键还原或运行纠偏脚本。
+            但本机检测到 {providerHint} 等更短的历史归属，同步后首行会变长，可能影响少量分页历史的字节偏移。写入前会自动保留完整快照，遇异常可一键还原。
           </div>
         </div>
       </div>
