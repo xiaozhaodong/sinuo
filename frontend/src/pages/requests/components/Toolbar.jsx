@@ -61,6 +61,7 @@ const Toolbar = ({
   onClearRouteCache,
   onOpenClaudeModelRouting,
   onOpenCodexModelRouting,
+  onNavigateToClaudeAccess,
   onNavigateToCodexAccess,
   routeSwitching = false,
   accounts = [],
@@ -88,6 +89,7 @@ const Toolbar = ({
         onRestoreAuto={onRestoreClaudeAuto}
         onClearRouteCache={onClearRouteCache}
         onOpenModelRouting={onOpenClaudeModelRouting}
+        onNavigateToClaudeAccess={onNavigateToClaudeAccess}
         loading={routeSwitching}
       /></div>
 

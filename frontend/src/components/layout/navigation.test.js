@@ -66,7 +66,10 @@ test('设置保持普通导航，版本弹窗独立触发并复用唯一更新�
   assert.match(app, /onOpenUpdateSettings=\{navigateToAppUpdate\}/);
   assert.match(app, /\{appUpdate\.dialogs\}/);
   assert.doesNotMatch(app, /onOpenAppUpdate=|state === 'ready' \? appUpdate\.restart/);
+  const settingsNav = sidebar.match(/<NavItem item=\{SETTINGS_NAV_ITEM\}[^>]*\/>/);
+  assert.ok(settingsNav, '应找到设置导航项');
+  assert.doesNotMatch(settingsNav[0], /\bbadge=/, '设置导航项保持普通导航，不承载更新徽章');
   assert.match(sidebar, /<NavItem item=\{SETTINGS_NAV_ITEM\}[^>]*onSelect=\{onTabChange\}[^>]*\/>\s*<AppUpdateTrigger[^>]*\/>(?:\s*)<ThemeMenu/);
-  assert.doesNotMatch(sidebar, /updateStatus|onOpenAppUpdate|badge=|resolveUpdateBadge/);
+  assert.doesNotMatch(sidebar, /updateStatus|onOpenAppUpdate|resolveUpdateBadge/);
   assert.deepEqual(resolveTrayNavigation('settings-update'), { tab: 'settings', settingsSection: 'app_update' });
 });

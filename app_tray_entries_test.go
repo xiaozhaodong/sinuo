@@ -125,18 +125,21 @@ func TestTrayCodexEntryMode_WarnsWhenRuntimeNotConfirmed(t *testing.T) {
 }
 
 type claudeEntryFake struct {
-	info   ClaudeCodeEntryInfo
-	writes []bool
+	info    ClaudeCodeEntryInfo
+	writes  []ClaudeCodeEntryInput
+	blocker string
 }
 
 func (f *claudeEntryFake) GetClaudeCodeEntryStatus() (ClaudeCodeEntryInfo, error) { return f.info, nil }
 
-func (f *claudeEntryFake) setClaudeCodeEntryEnabled(enabled bool) (ClaudeCodeEntryInfo, error) {
-	f.writes = append(f.writes, enabled)
-	f.info.Enabled, f.info.Running = enabled, false
-	if enabled {
-		f.info.Error = "端口被占用"
-	}
+func (f *claudeEntryFake) PreviewClaudeCodeAccess(_ ClaudeCodeEntryInput) (ClaudeCodeAccessPreview, error) {
+	return ClaudeCodeAccessPreview{Token: "preview", Path: "/home/user/.claude/settings.json", Before: "http://127.0.0.1:18088",
+		After: "http://127.0.0.1:8088", Changes: true, Blocker: f.blocker}, nil
+}
+
+func (f *claudeEntryFake) SaveClaudeCodeEntrySettings(input ClaudeCodeEntryInput) (ClaudeCodeEntryInfo, error) {
+	f.writes = append(f.writes, input)
+	f.info.Enabled, f.info.Running, f.info.ClientRestart = input.Enabled, input.Enabled, true
 	return f.info, nil
 }
 
@@ -149,12 +152,20 @@ func TestTrayClaudeEntryEnabled(t *testing.T) {
 		t.Fatalf("已是目标状态时不写入: err=%v writes=%v", err, f.writes)
 	}
 	ask.answer = true
-	if err := setTrayClaudeEntryEnabled(f, false, ask.confirm); err != nil || len(f.writes) != 1 || f.writes[0] {
-		t.Fatalf("确认后停用: err=%v writes=%v", err, f.writes)
-	}
-	err := setTrayClaudeEntryEnabled(f, true, ask.confirm)
+	err := setTrayClaudeEntryEnabled(f, false, ask.confirm)
 	var warning trayWarning
-	if len(ask.asked) != 2 || !errors.As(err, &warning) || !strings.Contains(warning.message, "端口被占用") {
-		t.Fatalf("启用无需确认，监听失败要提醒: err=%v asked=%d", err, len(ask.asked))
+	if !errors.As(err, &warning) || !strings.Contains(warning.message, "重启") ||
+		len(f.writes) != 1 || f.writes[0].Enabled || f.writes[0].PreviewToken != "preview" {
+		t.Fatalf("确认后停用并要求重启: err=%v writes=%v", err, f.writes)
+	}
+	err = setTrayClaudeEntryEnabled(f, true, ask.confirm)
+	if len(ask.asked) != 3 || !errors.As(err, &warning) || !strings.Contains(ask.asked[2].Message, "http://127.0.0.1:8088") ||
+		len(f.writes) != 2 || !f.writes[1].Enabled {
+		t.Fatalf("启用也应按同一地址预览确认: err=%v asked=%v writes=%v", err, ask.asked, f.writes)
+	}
+	f.blocker = "主端口鉴权不匹配"
+	if err := setTrayClaudeEntryEnabled(f, false, ask.confirm); err == nil || err.Error() != f.blocker ||
+		len(ask.asked) != 3 || len(f.writes) != 2 {
+		t.Fatalf("预览受阻时不应弹确认或写入: err=%v asked=%v writes=%v", err, ask.asked, f.writes)
 	}
 }

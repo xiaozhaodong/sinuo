@@ -93,7 +93,7 @@ const isCopyShortcut = (event) => {
 // Requests 页面
 // ============================================
 
-const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNavigateToCodexAccess }) => {
+const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNavigateToClaudeAccess, onNavigateToCodexAccess }) => {
   // ==================== 状态管理 ====================
   const { showNotice } = useNotice();
 
@@ -783,6 +783,7 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
             onClearRouteCache={handleClearRouteCache}
             onOpenClaudeModelRouting={onOpenClaudeModelRouting}
             onOpenCodexModelRouting={onOpenCodexModelRouting}
+            onNavigateToClaudeAccess={onNavigateToClaudeAccess}
             onNavigateToCodexAccess={onNavigateToCodexAccess}
             routeSwitching={routeSwitching}
             accounts={accounts}

@@ -950,6 +950,15 @@ export function PinUpstreamAccountSelection(id) {
 }
 
 /**
+ * PreviewClaudeCodeAccess 预览此次启停、端口变更或单独接入操作，供页面和托盘共用。
+ * @param {$models.ClaudeCodeEntryInput} input
+ * @returns {$CancellablePromise<$models.ClaudeCodeAccessPreview>}
+ */
+export function PreviewClaudeCodeAccess(input) {
+    return $Call.ByID(3233054598, input);
+}
+
+/**
  * PreviewPrivacyConfigImport 本机解析配置并生成候选，不写库，不返回敏感值原文。
  * @param {$models.PrivacyConfigImportFile[] | null} files
  * @returns {$CancellablePromise<$models.PrivacyConfigImportPreview>}
@@ -1067,8 +1076,7 @@ export function SaveChannelModelRule(channel, model, rule) {
 }
 
 /**
- * SaveClaudeCodeEntrySettings 保存配置并立即应用。
- * 配置已落库但监听失败（如端口被占用）时不返回 error，而是在 Error 字段带回原因，前端就地展示。
+ * SaveClaudeCodeEntrySettings 保存配置并立即应用，涉及客户端配置或切换监听时核验预览标识。
  * @param {$models.ClaudeCodeEntryInput} input
  * @returns {$CancellablePromise<$models.ClaudeCodeEntryInfo>}
  */
@@ -1104,8 +1112,7 @@ export function SavePrivacyConfigSource(input) {
 }
 
 /**
- * SetClaudeCodeEntryMode 只切换接入模式，启用状态与端口沿用已保存的配置；
- * 供请求页快捷切换使用，避免用页面上可能过期的端口等字段覆盖配置
+ * SetClaudeCodeEntryMode 供入口页、请求页和托盘热切换，只改已有配置里的模式。
  * @param {string} mode
  * @returns {$CancellablePromise<$models.ClaudeCodeEntryInfo>}
  */

@@ -341,7 +341,7 @@ const AppRoutes = () => {
       // 概览页的模型表需要带筛选条件跳到请求追踪页，因此拿到切页能力
       overview: <OverviewPage onNavigate={switchTab} />,
       endpoints: <ClaudePage activeTab={activeClaudeTab} onTabChange={setActiveClaudeTab} />,
-      requests: <RequestsPage key={requestsPageKey} onOpenClaudeModelRouting={navigateToClaudeModelRouting} onOpenCodexModelRouting={navigateToCodexModelRouting} onNavigateToCodexAccess={navigateToCodexAccess} />,
+      requests: <RequestsPage key={requestsPageKey} onOpenClaudeModelRouting={navigateToClaudeModelRouting} onOpenCodexModelRouting={navigateToCodexModelRouting} onNavigateToClaudeAccess={navigateToClaudeAccess} onNavigateToCodexAccess={navigateToCodexAccess} />,
       // v6.1: 隐私保护页面
       'privacy-protection': <PrivacyProtectionPage />,
       pricing: <PricingPage />,

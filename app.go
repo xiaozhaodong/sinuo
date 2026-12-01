@@ -373,11 +373,13 @@ func (a *App) shutdown(ctx context.Context) {
 
 	// 0.5 停 Claude Code 专用入口：它复用主端口的代理处理器，须先于主端口停止
 	if claudeCodeEntryRuntime != nil {
+		a.claudeCodeEntryMu.Lock()
 		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if err := claudeCodeEntryRuntime.Stop(stopCtx); err != nil {
 			a.logger.Error("Claude Code 入口停用失败", "error", err)
 		}
 		cancel()
+		a.claudeCodeEntryMu.Unlock()
 	}
 
 	// 1. 停止接收新请求
@@ -1036,6 +1038,9 @@ func (a *App) startProxyServer() {
 			a.emitError("代理服务器启动失败", fmt.Sprintf("端口 %d 被占用: %v", actualPort, err))
 			return
 		}
+		a.portManager = utils.NewPortManager(actualPort)
+		a.portManager.SetActualPort(actualPort)
+		a.portManager.SetLANAccessActive(lanAccess)
 	}
 
 	// 更新配置中的实际端口

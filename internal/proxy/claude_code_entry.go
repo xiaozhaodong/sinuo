@@ -117,30 +117,60 @@ func (rt *ClaudeCodeEntryRuntime) Policy() ClaudeCodeEntryPolicy {
 	return *rt.policy.Load()
 }
 
-// Apply 先热更新策略（对下一个请求生效），再按配置启停；运行中地址变化时先停旧 listener 再绑定新地址
+// Apply 热更新策略或切换监听，绑定新端口失败时继续使用原入口。
 func (rt *ClaudeCodeEntryRuntime) Apply(ctx context.Context, enabled bool, listenAddr string, policy ClaudeCodeEntryPolicy) error {
+	return rt.ApplyWith(ctx, enabled, listenAddr, policy, nil)
+}
+
+// ApplyWith 先绑定新增监听，提交持久化改动成功才切换运行态并排空旧入口。
+func (rt *ClaudeCodeEntryRuntime) ApplyWith(ctx context.Context, enabled bool, listenAddr string, policy ClaudeCodeEntryPolicy, commit func() error) error {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	rt.policy.Store(&policy)
-	if !enabled {
-		rt.lastErr = ""
-		return rt.stopLocked(ctx)
+	var listener net.Listener
+	keepRunning := enabled && rt.server != nil && rt.addr == listenAddr
+	if enabled && !keepRunning {
+		var err error
+		listener, err = listenSubscriptionAddress(listenAddr)
+		if err != nil {
+			message := fmt.Sprintf("监听 %s 失败: %v", listenAddr, err)
+			if rt.server == nil {
+				rt.lastErr = message
+			}
+			return fmt.Errorf("Claude Code 入口%s", message)
+		}
 	}
-	if rt.server != nil && rt.addr == listenAddr {
+	if commit != nil {
+		if err := commit(); err != nil {
+			if listener != nil {
+				_ = listener.Close()
+			}
+			return err
+		}
+	}
+
+	rt.policy.Store(&policy)
+	rt.lastErr = ""
+	if keepRunning {
 		return nil
 	}
-	if err := rt.stopLocked(ctx); err != nil {
-		return err
+	previous := rt.server
+	rt.server, rt.addr = nil, ""
+	if listener != nil {
+		rt.startLocked(listener, listenAddr)
 	}
-	return rt.startLocked(listenAddr)
+	rt.drain(ctx, previous)
+	return nil
 }
 
 // Stop 停止 listener；等待在途请求直到 ctx 截止，超时后强制关闭
 func (rt *ClaudeCodeEntryRuntime) Stop(ctx context.Context) error {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return rt.stopLocked(ctx)
+	server := rt.server
+	rt.server, rt.addr = nil, ""
+	rt.drain(ctx, server)
+	return nil
 }
 
 // Status 返回运行态摘要
@@ -150,12 +180,7 @@ func (rt *ClaudeCodeEntryRuntime) Status() ClaudeCodeEntryStatus {
 	return ClaudeCodeEntryStatus{Running: rt.server != nil, ListenAddr: rt.addr, Error: rt.lastErr}
 }
 
-func (rt *ClaudeCodeEntryRuntime) startLocked(listenAddr string) error {
-	listener, err := listenSubscriptionAddress(listenAddr)
-	if err != nil {
-		rt.lastErr = fmt.Sprintf("监听 %s 失败: %v", listenAddr, err)
-		return fmt.Errorf("Claude Code 入口%s", rt.lastErr)
-	}
+func (rt *ClaudeCodeEntryRuntime) startLocked(listener net.Listener, listenAddr string) {
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	server := &http.Server{
 		Handler:           &claudeCodeEntryHandler{next: rt.next, port: port, policy: rt.Policy},
@@ -172,23 +197,18 @@ func (rt *ClaudeCodeEntryRuntime) startLocked(listenAddr string) error {
 		}
 	}()
 	rt.logger.Info("✅ Claude Code 入口已启动", "listen", listenAddr)
-	return nil
 }
 
-func (rt *ClaudeCodeEntryRuntime) stopLocked(ctx context.Context) error {
-	server := rt.server
+func (rt *ClaudeCodeEntryRuntime) drain(ctx context.Context, server *http.Server) {
 	if server == nil {
-		return nil
+		return
 	}
-	rt.server = nil
-	rt.addr = ""
 	if err := server.Shutdown(ctx); err != nil {
 		// 在途长流超过截止时间：强制关闭，释放端口
 		_ = server.Close()
 		rt.logger.Warn("⚠️ Claude Code 入口在途请求未在截止前结束，已强制关闭", "error", err)
 	}
 	rt.logger.Info("🛑 Claude Code 入口已停止")
-	return nil
 }
 
 // failIfCurrent listener 意外退出时记录错误；若已被新的 server 替换则忽略

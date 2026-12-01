@@ -101,6 +101,18 @@ import * as tracking$0 from "./internal/tracking/models.js";
  */
 
 /**
+ * ClaudeCodeAccessPreview 是可交给页面和托盘显示的预览，地址内的凭据已隐藏。
+ * @typedef {Object} ClaudeCodeAccessPreview
+ * @property {string} token
+ * @property {string} path
+ * @property {string} before
+ * @property {string} after
+ * @property {string} message
+ * @property {string} blocker
+ * @property {boolean} changes
+ */
+
+/**
  * ClaudeCodeEntryInfo 前端展示用的入口状态
  * @typedef {Object} ClaudeCodeEntryInfo
  * @property {boolean} enabled - 持久化的启用意图
@@ -109,6 +121,15 @@ import * as tracking$0 from "./internal/tracking/models.js";
  * @property {string} base_url - Claude Code 的 ANTHROPIC_BASE_URL
  * @property {boolean} running - 当前是否在监听
  * @property {string} error - 最近一次启动失败或监听异常
+ * @property {string} client_path
+ * @property {string} client_url
+ * @property {string} client_route - 当前地址指向的运行中入口：main / dedicated / 空
+ * @property {boolean} client_managed
+ * @property {boolean} client_changed
+ * @property {boolean} client_needs_sync
+ * @property {boolean} client_pending
+ * @property {string} client_error
+ * @property {boolean} client_restart
  */
 
 /**
@@ -116,7 +137,9 @@ import * as tracking$0 from "./internal/tracking/models.js";
  * @typedef {Object} ClaudeCodeEntryInput
  * @property {boolean} enabled
  * @property {number} listen_port
- * @property {string} mode - 空值按订阅直通
+ * @property {string} mode
+ * @property {string} [access_action]
+ * @property {string} [preview_token]
  */
 
 /**

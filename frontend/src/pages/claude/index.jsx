@@ -25,6 +25,7 @@ const TABS = [
 
 const ClaudePage = ({ activeTab = 'endpoints', onTabChange }) => {
   const [endpointActionsTarget, setEndpointActionsTarget] = useState(null);
+  const [clientAccessActionsTarget, setClientAccessActionsTarget] = useState(null);
   const [scheduleActionsTarget, setScheduleActionsTarget] = useState(null);
   const [scheduleVisited, setScheduleVisited] = useState(activeTab === 'schedule');
   const [routingActionsTarget, setRoutingActionsTarget] = useState(null);
@@ -48,6 +49,7 @@ const ClaudePage = ({ activeTab = 'endpoints', onTabChange }) => {
         <PageTabs tabs={TABS} activeTab={activeTab} onChange={handleTabChange} idPrefix="claude" ariaLabel="Claude 管理" />
         {/* 端点操作仍由端点页管理，投送到工具栏右侧。 */}
         <div ref={setEndpointActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'endpoints'} />
+        <div ref={setClientAccessActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'client-access'} />
         <div ref={setRoutingActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'routing'} />
         <div ref={setModelsActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'models'} />
         <div ref={setScheduleActionsTarget} className="flex min-w-0 flex-1 items-center justify-end" hidden={activeTab !== 'schedule'} />
@@ -84,8 +86,8 @@ const ClaudePage = ({ activeTab = 'endpoints', onTabChange }) => {
         hidden={activeTab !== 'client-access'}
         className="min-h-0 flex-1 overflow-y-auto bg-pane px-7 pb-12"
       >
-        <div className="mx-auto max-w-[640px]">
-          <ClaudeCodeEntryCard />
+        <div className="mx-auto max-w-[680px]">
+          <ClaudeCodeEntryCard active={activeTab === 'client-access'} headerTarget={clientAccessActionsTarget} />
           <SubscriptionBillingSection name="claude-subscription" label="Claude 订阅直通" />
         </div>
       </section>

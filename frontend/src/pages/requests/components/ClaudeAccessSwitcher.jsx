@@ -35,7 +35,7 @@ const resolveHostPort = (baseUrl) => {
 };
 
 const ClaudeAccessSwitcher = (props) => {
-  const { endpoints = [], routingState, modelRoutingEnabled = false, modelRouteBindings = [], onOpenModelRouting } = props;
+  const { endpoints = [], routingState, modelRoutingEnabled = false, modelRouteBindings = [], onOpenModelRouting, onNavigateToClaudeAccess } = props;
   const { info, loading, busy, error, refresh, setMode } = useClaudeCodeEntry();
   const subscriptionQuota = useClaudeSubscriptionRateLimit();
   const [open, setOpen] = useState(false);
@@ -48,6 +48,8 @@ const ClaudeAccessSwitcher = (props) => {
   const { label, detail } = resolveClaudeAccessLabel({ info, loading, error, routeLabel });
   const entryState = describeClaudeCodeEntryState(info);
   const ready = Boolean(info?.running && !info?.error);
+  const clientPending = Boolean(info?.clientPending);
+  const clientAttention = Boolean(info?.clientError || (info?.clientManaged && (info?.clientChanged || info?.clientNeedsSync)));
   const subscriptionMode = info?.mode === 'subscription';
   const quotaBadge = subscriptionMode ? describeSubscriptionQuotaBadge(subscriptionQuota.quota, subscriptionQuota.nowMs) : null;
   const quotaSummary = subscriptionMode ? describeSubscriptionQuotaSummary(subscriptionQuota.quota, subscriptionQuota.nowMs) : '';
@@ -57,9 +59,13 @@ const ClaudeAccessSwitcher = (props) => {
     setOpen(false);
     onOpenModelRouting?.();
   };
+  const handleNavigateToClaudeAccess = () => {
+    setOpen(false);
+    onNavigateToClaudeAccess?.();
+  };
 
   const chooseMode = (mode) => {
-    if (busy || mode === info?.mode) return;
+    if (busy || clientPending || mode === info?.mode) return;
     setMode(mode);
   };
 
@@ -70,6 +76,16 @@ const ClaudeAccessSwitcher = (props) => {
       <span className="truncate">{entryState.label}{hostPort && <> · <span className="font-mono">{hostPort}</span></>}</span>
     </>
   );
+
+  const clientStatusAlert = clientPending ? (
+    <PopoverAlert>有待完成的 Claude Code 接入操作，模式切换已暂时锁定。请到「客户端接入设置…」继续或撤回。</PopoverAlert>
+  ) : info?.clientError ? (
+    <PopoverAlert tone="danger">Claude Code 用户设置读取失败：{info.clientError}</PopoverAlert>
+  ) : info?.clientManaged && info?.clientChanged ? (
+    <PopoverAlert>检测到 Claude Code 用户设置地址已手动修改，请到「客户端接入设置…」核对。</PopoverAlert>
+  ) : info?.clientManaged && info?.clientNeedsSync ? (
+    <PopoverAlert>Claude Code 客户端地址需要重新对齐，请到「客户端接入设置…」同步。</PopoverAlert>
+  ) : null;
 
   const accessSection = info?.enabled && (
     <>
@@ -84,7 +100,7 @@ const ClaudeAccessSwitcher = (props) => {
             label={option.label}
             meta={option.shortHint}
             checked={info?.mode === option.value}
-            disabled={busy}
+            disabled={busy || clientPending}
             onSelect={() => chooseMode(option.value)}
           />
         ))}
@@ -98,7 +114,6 @@ const ClaudeAccessSwitcher = (props) => {
           <SubscriptionRateLimitPanel quota={subscriptionQuota.quota} error={subscriptionQuota.error} refreshing={subscriptionQuota.refreshing} nowMs={subscriptionQuota.nowMs} onRefresh={subscriptionQuota.refresh} />
         </>
       )}
-      <PopoverSeparator />
     </>
   );
 
@@ -111,14 +126,19 @@ const ClaudeAccessSwitcher = (props) => {
         brand="Claude"
         label={label}
         ariaLabel={`Claude 接入与路由：${label}${detail ? `（${detail}）` : ''}`}
-        warn={Boolean(error) || (Boolean(info?.enabled) && !ready) || (!modelRoutingEnabled && endpointStrategyActive && !hasAvailableEndpoints)}
+        warn={Boolean(error) || clientPending || clientAttention || (Boolean(info?.enabled) && !ready) || (!modelRoutingEnabled && endpointStrategyActive && !hasAvailableEndpoints)}
         busy={busy || (loading && !info)}
         badge={quotaBadge ? { ...quotaBadge, text: `${quotaBadge.label} ${quotaBadge.remainingPercent.toFixed(0)}%` } : null}
         title={triggerTitle}
         onClick={() => { if (!open) refresh(); setOpen((value) => !value); }}
       />
-      <SwitcherPanel open={open} position={position} panelRef={panelRef} panelId={menuId} title={info?.enabled ? 'Claude 接入' : 'Claude 路由'}>
+      <SwitcherPanel open={open} position={position} panelRef={panelRef} panelId={menuId} title={info?.enabled || clientPending ? 'Claude 接入' : 'Claude 路由'}>
+        {clientStatusAlert}
         {accessSection}
+        {onNavigateToClaudeAccess && (
+          <PopoverMenuItem onClick={handleNavigateToClaudeAccess}>客户端接入设置…</PopoverMenuItem>
+        )}
+        {(info?.enabled || clientStatusAlert || onNavigateToClaudeAccess) && <PopoverSeparator />}
         <ClaudeEndpointSwitcher {...props} scopeLabel={info?.enabled && subscriptionMode ? '仅影响主端口' : ''} />
         <PopoverSeparator />
         <PopoverMenuItem onClick={handleOpenModelRouting}>模型路由…</PopoverMenuItem>

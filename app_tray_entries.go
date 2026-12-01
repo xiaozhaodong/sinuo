@@ -28,7 +28,8 @@ var errTrayCodexEntryStale = errors.New("Codex 独立入口状态已变化，请
 
 type trayClaudeEntryAPI interface {
 	GetClaudeCodeEntryStatus() (ClaudeCodeEntryInfo, error)
-	setClaudeCodeEntryEnabled(bool) (ClaudeCodeEntryInfo, error)
+	PreviewClaudeCodeAccess(ClaudeCodeEntryInput) (ClaudeCodeAccessPreview, error)
+	SaveClaudeCodeEntrySettings(ClaudeCodeEntryInput) (ClaudeCodeEntryInfo, error)
 }
 
 type trayCodexEntryAPI interface {
@@ -42,19 +43,37 @@ func setTrayClaudeEntryEnabled(api trayClaudeEntryAPI, enabled bool, confirm tra
 	if err != nil || current.Enabled == enabled {
 		return err
 	}
-	if !enabled && !confirm(trayConfirm{Title: "停用 Claude Code 入口", Confirm: "停用", Destructive: true,
-		Message: "停用后入口不再监听，仍指向它的 Claude Code 会连接失败；Sinuo 不会修改 Claude Code 的配置。确定停用吗？"}) {
-		return nil
+	input := ClaudeCodeEntryInput{Enabled: enabled, AccessAction: "enable"}
+	if !enabled {
+		input.AccessAction = "disable"
 	}
-	info, err := api.setClaudeCodeEntryEnabled(enabled)
-	if err != nil || !enabled || info.Running {
+	preview, err := api.PreviewClaudeCodeAccess(input)
+	if err != nil {
 		return err
 	}
-	reason := info.Error
-	if reason == "" {
-		reason = "入口未在监听"
+	if preview.Blocker != "" {
+		return errors.New(preview.Blocker)
 	}
-	return trayWarning{"入口已启用，但监听失败：" + reason}
+	label := "启用"
+	if !enabled {
+		label = "停用"
+	}
+	message := fmt.Sprintf("%s\n\n用户设置：%s\n原地址：%s\n目标地址：%s", preview.Message, preview.Path, preview.Before, preview.After)
+	if preview.Changes {
+		message += "\n\n地址变更后请重启 Claude Code。"
+	}
+	if !confirm(trayConfirm{Title: label + " Claude Code 入口", Confirm: label, Destructive: !enabled, Message: message}) {
+		return nil
+	}
+	input.PreviewToken = preview.Token
+	info, err := api.SaveClaudeCodeEntrySettings(input)
+	if err != nil {
+		return err
+	}
+	if info.ClientRestart {
+		return trayWarning{"Claude Code 地址已更新。请重启 Claude Code。"}
+	}
+	return nil
 }
 
 var codexEntryStateLabels = map[string]string{"stopped": "未运行", "starting": "启动中", "draining": "停用中", "failed": "启动失败"}

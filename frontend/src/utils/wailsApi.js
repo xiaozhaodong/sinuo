@@ -2686,7 +2686,16 @@ export const normalizeClaudeCodeEntryInfo = (info = {}) => ({
   mode: info.mode || 'subscription',
   baseUrl: info.base_url || '',
   running: info.running === true,
-  error: info.error || ''
+  error: info.error || '',
+  clientPath: info.client_path || '',
+  clientUrl: info.client_url || '',
+  clientRoute: info.client_route || '',
+  clientManaged: info.client_managed === true,
+  clientChanged: info.client_changed === true,
+  clientNeedsSync: info.client_needs_sync === true,
+  clientPending: info.client_pending === true,
+  clientError: info.client_error || '',
+  clientRestart: info.client_restart === true
 });
 
 /**
@@ -2700,19 +2709,26 @@ export const getClaudeCodeEntryStatus = async () => {
   return normalizeClaudeCodeEntryInfo(await WailsApp.GetClaudeCodeEntryStatus());
 };
 
-/**
- * 保存 Claude Code 专用入口配置并立即应用；监听失败时由返回值的 error 字段说明原因
- * @param {{enabled:boolean, listenPort:number, mode:string}} input
- */
+const claudeCodeEntryInput = (input) => ({
+  enabled: input.enabled === true,
+  listen_port: Number(input.listenPort) || 0,
+  mode: String(input.mode || 'subscription'),
+  access_action: String(input.accessAction || ''),
+  preview_token: String(input.previewToken || '')
+});
+
+// 预览返回的地址已遮挡敏感部分；写入时用预览标识重新核验。
+export const previewClaudeCodeAccess = async (input = {}) => {
+  await initWails();
+  if (!WailsApp) throw new Error('Wails not available');
+  return WailsApp.PreviewClaudeCodeAccess(claudeCodeEntryInput(input));
+};
+
 export const saveClaudeCodeEntrySettings = async (input = {}) => {
   await initWails();
   if (!WailsApp) throw new Error('Wails not available');
 
-  return normalizeClaudeCodeEntryInfo(await WailsApp.SaveClaudeCodeEntrySettings({
-    enabled: input.enabled === true,
-    listen_port: Number(input.listenPort),
-    mode: String(input.mode || 'subscription')
-  }));
+  return normalizeClaudeCodeEntryInfo(await WailsApp.SaveClaudeCodeEntrySettings(claudeCodeEntryInput(input)));
 };
 
 /**

@@ -77,8 +77,7 @@ const StatusRow = ({ row, onClick }) => (
 );
 
 // 主端口固定显示；两个独立入口运行中才各占一行，点击直达对应配置页
-const ProxyStatusList = ({ connectionStatus, proxyStatus, onOpenServerSettings, onOpenClaudeAccess, onOpenCodexAccess }) => {
-  const { info: claudeCodeEntry } = useClaudeCodeEntry();
+const ProxyStatusList = ({ connectionStatus, proxyStatus, claudeCodeEntry, onOpenServerSettings, onOpenClaudeAccess, onOpenCodexAccess }) => {
   const codexEntry = useCodexSubscriptionProxy();
   const rows = [
     resolveMainPortStatus(connectionStatus, proxyStatus),
@@ -116,7 +115,9 @@ const Sidebar = ({
 }) => {
   const mac = isMacPlatform();
   const clientAccess = useCodexClientAccess();
+  const { info: claudeCodeEntry } = useClaudeCodeEntry();
   const hasCodexPending = Boolean(clientAccess?.status?.pending);
+  const hasClaudePending = Boolean(claudeCodeEntry?.clientPending);
 
   if (collapsed) return null;
 
@@ -172,6 +173,13 @@ const Sidebar = ({
                   >
                     待办
                   </span>
+                ) : item.name === 'endpoints' && hasClaudePending ? (
+                  <span
+                    title="有待完成的 Claude Code 客户端接入操作"
+                    className="tone-amber ml-auto inline-flex h-4 shrink-0 items-center rounded border px-1 text-[10.5px] font-medium leading-none"
+                  >
+                    待办
+                  </span>
                 ) : null}
               />
             ))}
@@ -183,6 +191,7 @@ const Sidebar = ({
         <ProxyStatusList
           connectionStatus={connectionStatus}
           proxyStatus={proxyStatus}
+          claudeCodeEntry={claudeCodeEntry}
           onOpenServerSettings={onOpenServerSettings}
           onOpenClaudeAccess={onOpenClaudeAccess}
           onOpenCodexAccess={onOpenCodexAccess}

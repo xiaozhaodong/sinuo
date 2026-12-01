@@ -40,6 +40,11 @@ import * as $models from "./models.js";
  */
 
 /**
+ * ClaudeCodeAccessPreview 是可交给页面和托盘显示的预览，地址内的凭据已隐藏。
+ * @typedef {$models.ClaudeCodeAccessPreview} ClaudeCodeAccessPreview
+ */
+
+/**
  * ClaudeCodeEntryInfo 前端展示用的入口状态
  * @typedef {$models.ClaudeCodeEntryInfo} ClaudeCodeEntryInfo
  */

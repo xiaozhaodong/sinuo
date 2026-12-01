@@ -7,6 +7,7 @@ import {
   getClaudeCodeEntryStatus,
   isWailsEnvironment,
   normalizeClaudeCodeEntryInfo,
+  previewClaudeCodeAccess,
   saveClaudeCodeEntrySettings,
   setClaudeCodeEntryMode,
   subscribeToEvent
@@ -43,12 +44,12 @@ const useClaudeCodeEntry = () => {
   }, [available, refresh]);
 
   // 写操作统一处理忙碌态与错误；成功返回最新状态，失败返回 null 并留下错误文案
-  const run = useCallback(async (operation, fallbackMessage) => {
+  const run = useCallback(async (operation, fallbackMessage, updateInfo = true) => {
     setBusy(true);
     setError('');
     try {
       const next = await operation();
-      setInfo(next);
+      if (updateInfo) setInfo(next);
       return next;
     } catch (err) {
       setError(resolveErrorMessage(err, fallbackMessage));
@@ -63,12 +64,20 @@ const useClaudeCodeEntry = () => {
     '保存 Claude Code 入口配置失败'
   ), [info, run]);
 
+  const preview = useCallback((patch) => run(
+    () => previewClaudeCodeAccess({ ...info, ...patch }),
+    '预览 Claude Code 接入失败',
+    false
+  ), [info, run]);
+
   const setMode = useCallback((mode) => run(
     () => setClaudeCodeEntryMode(mode),
     '切换 Claude Code 接入模式失败'
   ), [run]);
 
-  return { available, info, loading, busy, error, refresh, save, setMode };
+  const clearError = useCallback(() => setError(''), []);
+
+  return { available, info, loading, busy, error, clearError, refresh, preview, save, setMode };
 };
 
 export default useClaudeCodeEntry;

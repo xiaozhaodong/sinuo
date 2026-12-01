@@ -131,17 +131,9 @@ wails3 task build
 
 主端口默认是 `127.0.0.1:8087`，被占用时自动顺延，实际端口以侧边栏底部的「主端口」为准；可在「设置」中修改首选端口。
 
-**Claude Code**：在 `~/.claude/settings.json` 中加入：
+**Claude Code**：打开「Claude 管理 → 客户端接入」，启用后先核对原地址和目标地址。确认后，Sinuo 把用户设置中的 `ANTHROPIC_BASE_URL` 指向专用端口（默认 `127.0.0.1:18088`）。停用会将已接入的 Claude Code 切回当前实际主端口。主端口开启访问鉴权时，Sinuo 会先检查已配置的令牌。修改地址后请重启 Claude Code。
 
-```json
-{
-  "env": {
-    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8087"
-  }
-}
-```
-
-只想先试一次，可以直接运行 `ANTHROPIC_BASE_URL=http://127.0.0.1:8087 claude`。也可以在「Claude 管理 → 客户端接入」启用 Claude Code 独立入口，页面会给出对应的配置片段。
+旧版已启用专用入口时可在同一页点「接入」。解除接入会恢复首次接入前的地址，保留你后来手动更改过的值。用户设置默认为 `~/.claude/settings.json`，也可给 Sinuo 进程的 `CLAUDE_CONFIG_DIR` 指定绝对路径。切换订阅直通与端点模式时，客户端地址保持不变。
 
 **Codex**：在「Codex 管理 → 客户端接入」启用 Codex 独立入口，把页面给出的 `openai_base_url` 写入 `~/.codex/config.toml`。
 

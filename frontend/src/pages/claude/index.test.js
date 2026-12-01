@@ -22,7 +22,8 @@ test('Claude 管理页按顺序承载端点、客户端接入、模型路由、�
   assert.match(source, /label: '客户端接入'/);
   assert.match(source, /<PageToolbar>[\s\S]*<PageTabs tabs=\{TABS\}[\s\S]*<\/PageToolbar>/);
   assert.match(source, /<EndpointsPage embedded active=\{activeTab === 'endpoints'\} headerTarget=\{endpointActionsTarget\}[^\n]*\/>/);
-  assert.match(source, /<ClaudeCodeEntryCard \/>/);
+  assert.match(source, /<ClaudeCodeEntryCard active=\{activeTab === 'client-access'\} headerTarget=\{clientAccessActionsTarget\} \/>/);
+  assert.match(source, /ref=\{setClientAccessActionsTarget\} className="flex min-w-0 flex-1 items-center justify-end" hidden=\{activeTab !== 'client-access'\}/);
   assert.match(source, /hidden=\{activeTab !== 'endpoints'\}/);
   assert.match(source, /hidden=\{activeTab !== 'models'\}/);
   assert.match(source, /hidden=\{activeTab !== 'routing'\}/);
