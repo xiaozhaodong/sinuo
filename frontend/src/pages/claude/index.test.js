@@ -64,30 +64,42 @@ test('嵌入端点页时切走页签会收起弹窗并暂停快照轮询', async
 });
 
 test('Claude 模型路由自加载成员、投送操作、保留弹窗并支持请求页直接导航', async () => {
-  const [source, workspace, interaction, table, inspector, app] = await Promise.all([
+  const [source, workspace, interaction, table, sharedTable, inspector, app, switcher] = await Promise.all([
     readFile(join(here, 'routing/ClaudeRoutingPage.jsx'), 'utf8'),
     readFile(routingWorkspaceSourcePath, 'utf8'),
     readFile(routingInteractionSourcePath, 'utf8'),
     readFile(join(here, 'routing/ClaudeRoutingTable.jsx'), 'utf8'),
+    readFile(resolve(here, '../../components/model-routing/RoutingTableCells.jsx'), 'utf8'),
     readFile(join(here, 'routing/ClaudeRoutingInspector.jsx'), 'utf8'),
-    readFile(appSourcePath, 'utf8')
+    readFile(appSourcePath, 'utf8'),
+    readFile(resolve(here, '../requests/components/ModelRoutingSwitcher.jsx'), 'utf8')
   ]);
+  assert.match(source, /fetchEndpointRecords\(\)/);
   assert.match(source, /fetchEndpoints\(\)/);
+  assert.match(source, /parseClaudeCatalog/);
+  assert.match(source, /settingsField: 'claude_enabled'/);
+  assert.match(source, /statusField: 'claude_status'/);
   assert.match(workspace, /headerTarget && active && createPortal\(toolbar, headerTarget\)/);
   assert.match(workspace, /active && actions.editor && <RoutingEditor/);
   assert.match(workspace, /<Editor key=\{actions.editor.assignment_id \?\? 'new'\}/);
   assert.match(source, /Editor: ModelBindingDialog/);
   assert.match(workspace, /useListKeyboard/);
   assert.match(interaction, /useContextMenu/);
-  for (const label of ['编辑…', '恢复自动', '删除…']) assert.ok(interaction.includes(label));
+  for (const label of ['编辑…', '试算此模型', '复制为新映射…', '恢复自动', '删除…']) assert.ok(interaction.includes(label));
   assert.match(table, /<Globe/);
-  assert.match(table, /<Switch/);
-  assert.doesNotMatch(table, /<select|type="checkbox"/);
+  assert.match(table, /<RoutingTable/);
+  assert.match(sharedTable, /<Switch/);
+  assert.match(sharedTable, /onDoubleClick=\{\(\) => onEdit\(binding\)\}/);
+  assert.match(sharedTable, /RowMoreButton/);
+  assert.match(sharedTable, /特殊工具路由.*按模型路由/);
+  assert.doesNotMatch(table + sharedTable, /CustomSelect|max-w-\[70%\]/);
   assert.match(inspector, /共用旧端点组，编辑后自动拆开/);
-  assert.match(inspector, /端点已不存在/);
+  assert.match(inspector, /onSetRoute\(binding, mode, member.id\)/);
   assert.match(source, /ModelRoutingWorkspace/);
   assert.match(source, /TestBox: RouteTestBox/);
-  assert.match(workspace, /<TestBox presentation="inspector"/);
+  assert.match(workspace, /<RoutingTestPanel/);
+  assert.match(workspace, /ariaLabel="检查器视图"/);
+  assert.match(switcher, /该映射已停用，请到「Claude → 模型路由」页签启用/);
   assert.match(app, /navigateToClaudeModelRouting[\s\S]*setActiveClaudeTab\('routing'\)/);
   assert.doesNotMatch(app, /ModelRoutingOpenRequest|route.modelRouting/);
 });

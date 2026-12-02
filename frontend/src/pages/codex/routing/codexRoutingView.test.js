@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CODEX_SEARCH_KIND, CODEX_SEARCH_LABEL, codexBindingDisplayName, codexBindingPayload, codexMemberState, codexModelBindings, codexOutcomeLabel, isCodexOAuthAccount, isCodexSearchBinding, sortCodexBindings } from './codexRoutingView.js';
-import { filterRoutingBindings, routingCounts } from '../../../components/model-routing/routingView.js';
+import { CODEX_SEARCH_KIND, CODEX_SEARCH_LABEL, codexBindingDisplayName, codexBindingPayload, codexMemberState, codexModelBindings, codexOutcomeLabel, codexRoutingMember, isCodexOAuthAccount, isCodexSearchBinding, sortCodexBindings } from './codexRoutingView.js';
+import { filterRoutingBindings, routingCounts, routingHealth } from '../../../components/model-routing/routingView.js';
 
 const binding = {
   kind: 'model',
@@ -14,6 +14,12 @@ test('Codex 行内修改保留账号顺序、暂停成员、目标与备注', ()
   assert.deepEqual(codexBindingPayload(binding, { route_mode: 'auto' }), { ...binding, route_mode: 'auto', route_target_account_id: 0 });
   assert.equal(codexBindingPayload({ ...binding, account_ids: [1], route_target_account_id: 0 }, { route_mode: 'manual_preferred' }).route_target_account_id, 1);
   assert.equal(codexBindingPayload(binding, { route_target_account_id: '1' }).route_target_account_id, 1);
+  assert.deepEqual(codexBindingPayload(binding, { route_mode: 'manual_preferred', route_target_account_id: 1 }), {
+    ...binding, route_mode: 'manual_preferred', route_target_account_id: 1
+  });
+  assert.deepEqual(codexBindingPayload(binding, { member_enabled: { ...binding.member_enabled, 3: true } }), {
+    ...binding, member_enabled: { 3: true, 1: true }
+  });
 });
 
 test('Codex 继续复用模型筛选和全量摘要', () => {
@@ -26,6 +32,14 @@ test('暂停成员展示不参与自动调度，但不将手动固定标成不�
   const state = codexMemberState(binding, 3, { enabled: true, state: 'active', has_credential: true });
   assert.equal(state.label, '未参与自动调度');
   assert.match(state.detail, /仍可被手动固定/);
+  const member = codexRoutingMember(binding, 3, { account_name: '暂停账号', enabled: true, has_credential: true });
+  assert.equal(member.reference, '#3');
+  assert.equal(member.name, '暂停账号');
+  assert.equal(member.paused, true);
+  assert.equal(member.fixedUsable, true);
+  assert.ok(!member.preferredUsable);
+  assert.equal(routingHealth(binding, [member], 3, member.name).level, 'ok');
+  assert.equal(routingHealth({ ...binding, route_mode: 'manual_preferred' }, [member], 3, member.name).level, 'danger');
 });
 
 test('缺失、鉴权失效、无凭据、冷却和耗尽额度可见', () => {
@@ -33,6 +47,7 @@ test('缺失、鉴权失效、无凭据、冷却和耗尽额度可见', () => {
   assert.equal(codexMemberState(binding, 3, { state: 'disabled_auth' }).label, '鉴权失效');
   assert.equal(codexMemberState(binding, 1, {}).label, '无凭据');
   assert.equal(codexMemberState(binding, 1, { has_credential: true, state: 'cooldown', cooldown_until: '2999-01-01' }).label, '冷却中');
+  assert.equal(codexMemberState(binding, 1, { has_credential: true, state: 'active', cooldown_until: '2999-01-01' }).label, '冷却中');
   assert.equal(codexMemberState(binding, 1, { has_credential: true, quota_status: 'exhausted', quota_weekly_used_percent: 100, quota_weekly_reset_at: '2999-01-01' }).label, '额度已耗尽');
   assert.equal(codexMemberState(binding, 1, { has_credential: true }).label, '可参与');
 });

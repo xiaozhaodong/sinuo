@@ -10,9 +10,9 @@ import { filterEndpoints } from '../../utils/modelRouting.js';
 // 选择器只描述端点的配置资格与最近一次检测，不预测真实调度结果——
 // 真实候选还要看请求级失败与冷却，那些在映射行的端点徽章上呈现。
 const endpointHint = (endpoint) => {
-  if (!endpoint.availabilityEnabled) return { label: '硬关闭', tone: 'tone-rose' };
-  if (!endpoint.failoverEnabled) return { label: '不参与自动调度', tone: 'tone-amber' };
-  if (endpoint.neverChecked || !endpoint.lastCheck) return { label: '未检测', tone: 'tone-slate' };
+  if (endpoint.availabilityEnabled === false) return { label: '硬关闭', tone: 'tone-rose' };
+  if (endpoint.failoverEnabled === false) return { label: '不参与自动调度', tone: 'tone-amber' };
+  if (endpoint.neverChecked || !(endpoint.lastCheck ?? endpoint.last_check)) return { label: '未检测', tone: 'tone-slate' };
   if (!endpoint.healthy) return { label: '不可达', tone: 'tone-rose' };
   return { label: '可达', tone: 'tone-emerald' };
 };
@@ -36,6 +36,7 @@ const EndpointPicker = ({ endpoints = [], selected = [], disabled = false, onTog
           value={keyword}
           disabled={disabled}
           onChange={(event) => setKeyword(event.target.value)}
+          aria-label="搜索端点名称或 URL"
           placeholder="搜索端点名称或 URL"
         />
         <button
@@ -69,7 +70,7 @@ const EndpointPicker = ({ endpoints = [], selected = [], disabled = false, onTog
                 }`}
               >
                 {/* 整行可点，所以勾选框是自绘的；规格对齐 index.css 的 .app-checkbox */}
-                <span
+                <span aria-hidden="true"
                   className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
                     checked ? 'border-accent-ring bg-accent-ring text-white' : 'border-line-strong bg-surface'
                   }`}
@@ -77,7 +78,7 @@ const EndpointPicker = ({ endpoints = [], selected = [], disabled = false, onTog
                   {checked && <Check size={11} strokeWidth={2.5} />}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium text-fg-body">{endpoint.name}</span>
+                  <span className="block truncate text-xs font-medium text-fg-body">{endpoint.name}{endpoint.id ? <span className="ml-1 font-mono text-[11px] text-fg-muted">#{endpoint.id}</span> : null}</span>
                   <span className="block truncate font-mono text-[10px] text-fg-subtle">{endpoint.url}</span>
                 </span>
                 <span className="shrink-0 rounded border border-line px-1.5 font-mono text-[11px] leading-[18px] text-fg-muted">

@@ -3,100 +3,52 @@
 // 2026-09-03
 // ============================================
 
-import { useState } from 'react';
-import { AlertCircle, Play } from 'lucide-react';
-import { Button } from '@components/ui';
-import { FormBlock, FormSection } from '@components/desktop/FormSection.jsx';
-import { InspectorSection } from '@components/desktop/Inspector.jsx';
-import { ENDPOINT_STATUS_LABELS, endpointStatusTone, routeModeLabel } from '../../utils/modelRouting.js';
+import { RoutingTestCandidate, RoutingTestHit, RoutingTestNotice } from '@components/model-routing/RoutingTestPanel.jsx';
+import { claudeRoutingMember } from '../../../claude/routing/routingView.js';
 
 const unassignedReasons = {
-  model_routing_unassigned: '该模型没有配置上游端点，开启状态下请求会返回 422',
-  model_routing_missing_model: '请求未携带模型名',
-  model_routing_load_failed: '配置加载失败，所有 Claude 请求都会返回 422'
+  model_routing_unassigned: '该模型没有启用中的映射，请求会返回 422（不会回落到全局端点调度）。',
+  model_routing_missing_model: '请求未携带模型名。',
+  model_routing_load_failed: '配置加载失败，Claude 请求会返回 422。'
 };
 
-const TestSection = ({ presentation, children }) => presentation === 'inspector' ? (
-  <InspectorSection title="路由试算">
-    <p className="mb-2 text-[11.5px] text-fg-muted">按当前配置模拟一次归组，不发起真实请求</p>
-    {children}
-  </InspectorSection>
-) : (
-  <FormSection title="路由试算" description="按当前配置模拟一次归组，不发起真实请求"><FormBlock>{children}</FormBlock></FormSection>
-);
+const hasRoutableClaudeCandidate = (result, members) => {
+  if (result.route_mode === 'manual_fixed') {
+    const target = members.find((member) => member.id === result.route_target);
+    return Boolean(target?.fixedUsable);
+  }
+  if (result.route_mode === 'manual_preferred') {
+    const target = members.find((member) => member.id === result.route_target);
+    if (target?.preferredUsable) return true;
+  }
+  return members.some((member) => member.schedulable);
+};
 
-const RouteTestBox = ({ onTest, presentation = 'form' }) => {
-  const [model, setModel] = useState('');
-  const [result, setResult] = useState(null);
-  const [testing, setTesting] = useState(false);
-  const [error, setError] = useState('');
-
-  const run = async () => {
-    setTesting(true);
-    setError('');
-    try {
-      setResult(await onTest(model.trim()));
-    } catch (testError) {
-      setResult(null);
-      setError(testError?.message || '试算失败');
-    } finally {
-      setTesting(false);
+const RouteTestBox = ({ result }) => {
+  if (!result.assigned) {
+    if (result.scope_kind === 'global') {
+      return <RoutingTestNotice tone="tone-slate">模型路由未启用，该请求按全局端点策略调度。</RoutingTestNotice>;
     }
-  };
-
+    return (
+      <RoutingTestNotice tone="tone-rose" code={result.unassigned_reason ? `422 ${result.unassigned_reason}` : ''}>
+        {unassignedReasons[result.unassigned_reason] || '该请求未分配到模型映射。'}
+      </RoutingTestNotice>
+    );
+  }
+  const members = (result.members || []).map((endpoint) => claudeRoutingMember(endpoint));
+  const routable = hasRoutableClaudeCandidate(result, members);
+  const hitLabel = result.route_mode === 'manual_fixed' ? '固定目标可用' : '已匹配映射';
   return (
-    <TestSection presentation={presentation}>
-      <div className="flex gap-2">
-        <input
-          className="desk-field min-w-0 flex-1 font-mono"
-          value={model}
-          onChange={(event) => setModel(event.target.value)}
-          onKeyDown={(event) => { if (event.key === 'Enter' && model.trim()) run(); }}
-          placeholder="输入请求携带的模型名"
-        />
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={testing || !model.trim()}
-          onClick={run}
-        >
-          <Play size={12} />试算
-        </Button>
-      </div>
-
-      {error && <div className="mt-3 flex items-start gap-2 rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger"><AlertCircle size={14} className="mt-0.5 shrink-0" />{error}</div>}
-
-      {result && !error && (
-        <div className="mt-2 space-y-1.5 text-[11px]">
-          {result.assigned ? (
-            <>
-              <div className="text-fg-body">
-                命中 <span className="font-mono">{result.model}</span> 的映射 · {routeModeLabel(result.route_mode, result.route_target)}
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {(result.members || []).map((member) => (
-                  <span
-                    key={member.name}
-                    title={member.detail || ''}
-                    className={`${endpointStatusTone(member.status)} rounded border px-1.5 text-[11px] leading-[18px]`}
-                  >
-                    {member.name}
-                    {member.status !== 'ok' && ` · ${ENDPOINT_STATUS_LABELS[member.status] || member.status}`}
-                  </span>
-                ))}
-              </div>
-            </>
-          ) : (
-            <div className="text-fg-muted">
-              {result.scope_kind === 'global'
-                ? '模型路由未启用，该请求按全局端点策略调度'
-                : unassignedReasons[result.unassigned_reason] || `未分配 · ${result.unassigned_reason || 'unknown'}`}
-            </div>
-          )}
-        </div>
-      )}
-    </TestSection>
+    <>
+      <RoutingTestHit model={result.model} mode={result.route_mode} target={result.route_target} hitLabel={hitLabel} blocked={!routable} />
+      <ul className="mt-2 divide-y divide-line-soft rounded-lg border border-line bg-surface" aria-label="映射成员端点">
+        {members.map((member) => (
+          <RoutingTestCandidate key={member.id} name={member.name}
+            reference={member.endpoint?.priority ? `P${member.endpoint.priority}` : ''}
+            label={member.label} tone={member.tone} detail={member.detail} />
+        ))}
+      </ul>
+    </>
   );
 };
 

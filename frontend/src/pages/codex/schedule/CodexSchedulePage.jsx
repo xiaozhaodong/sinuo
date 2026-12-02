@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { ErrorMessage, LoadingSpinner } from '@components/ui';
+import { AlertTriangle, RefreshCw, Route } from 'lucide-react';
+import { Button, ErrorMessage, LoadingSpinner } from '@components/ui';
 import { ToolbarButton, ToolbarSeparator } from '@components/layout/ToolbarButton.jsx';
 import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
 import { StatusBar, StatusItem, StatusSpacer } from '@components/desktop/StatusBar.jsx';
@@ -9,6 +9,8 @@ import useContextMenu from '@components/desktop/useContextMenu.jsx';
 import { useTimezone } from '@contexts/TimezoneContext.jsx';
 import { useNotice } from '@pages/account-pool/hooks';
 import { buildAccountPoolDashboardModel } from '@pages/account-pool/utils.js';
+import { fetchModelRoutingSettings } from '@utils/api.js';
+import { isWailsEnvironment, subscribeToEvent } from '@utils/wailsApi.js';
 import useSchedulerActions from './useSchedulerActions.js';
 import SchedulerGroupsTable from './SchedulerGroupsTable.jsx';
 import ScheduleCandidatesTable from './ScheduleCandidatesTable.jsx';
@@ -68,12 +70,33 @@ const useScheduleMenu = (actions, onViewInInventory) => {
   return { contextMenu, onRowContextMenu };
 };
 
-const CodexSchedulePage = ({ active = true, headerTarget = null, poolData, onViewInInventory }) => {
+const useModelRoutingEnabled = (active) => {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    if (!active || !isWailsEnvironment()) return undefined;
+    let current = true;
+    const unsubscribe = subscribeToEvent('model-routing:update', (settings) => {
+      if (typeof settings?.codex_enabled !== 'boolean') return;
+      current = false;
+      setEnabled(settings.codex_enabled);
+    });
+    fetchModelRoutingSettings().then((settings) => {
+      if (current) setEnabled(settings.codex_enabled === true);
+    }).catch((error) => {
+      if (current) console.warn('读取 Codex 模型路由状态失败', error);
+    });
+    return () => { current = false; unsubscribe?.(); };
+  }, [active]);
+  return enabled;
+};
+
+const CodexSchedulePage = ({ active = true, headerTarget = null, poolData, onViewInInventory, onOpenModelRouting }) => {
   const { timezone } = useTimezone();
   const { showNotice } = useNotice({ enabled: active });
   const { accounts, loading, error, loadData, latestScheduleSnapshot, loadLatestScheduleSnapshot, snapshotUnsupported } = poolData;
   const [view, setView] = useState('arrange');
   const [refreshing, setRefreshing] = useState(false);
+  const modelRoutingEnabled = useModelRoutingEnabled(active);
   const { scheduler } = useMemo(() => buildAccountPoolDashboardModel({ accounts, latestScheduleSnapshot, timezone }), [accounts, latestScheduleSnapshot, timezone]);
   const rows = useMemo(() => buildCandidateRows(latestScheduleSnapshot), [latestScheduleSnapshot]);
   const actions = useSchedulerActions({ loadData, loadLatestScheduleSnapshot, showNotice });
@@ -97,6 +120,13 @@ const CodexSchedulePage = ({ active = true, headerTarget = null, poolData, onVie
       {headerTarget && active && createPortal(toolbar, headerTarget)}
       <div className="flex min-w-0 flex-1 flex-col">
         {!headerTarget && active && <div className="flex shrink-0 justify-end border-b border-line px-3 py-2">{toolbar}</div>}
+        {modelRoutingEnabled && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-accent-line bg-accent-soft px-4 py-2 text-xs text-accent-fg">
+            <Route size={14} className="shrink-0" />
+            <p className="min-w-0 flex-1">Codex 模型路由已接管 <code>/v1/responses</code>，当前全局主/备/冷编排暂不参与。</p>
+            <Button variant="secondary" size="sm" className="shrink-0" onClick={onOpenModelRouting}>前往模型路由 →</Button>
+          </div>
+        )}
         {error && accounts.length > 0 && <div role="alert" className="selectable flex shrink-0 items-center gap-2 border-b border-danger-line bg-danger-soft px-4 py-1.5 text-xs text-danger"><AlertTriangle size={13} />{error}</div>}
         <div className="min-h-0 flex-1 overflow-auto">
           <ScheduleContent poolData={poolData} view={view} scheduler={scheduler} rows={rows} actions={actions} onViewInInventory={onViewInInventory} onRowContextMenu={onRowContextMenu} />

@@ -4,11 +4,12 @@
 // ============================================
 
 import { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Copy } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { Button, CustomSelect } from '@components/ui';
 import Sheet from '@components/desktop/Sheet.jsx';
 import Switch from '@components/desktop/Switch.jsx';
 import { FormBlock, FormFieldRow, FormRow, FormSection } from '@components/desktop/FormSection.jsx';
+import ModelCatalogInput from '@components/model-routing/ModelCatalogInput.jsx';
 import {
   BINDING_KINDS,
   ROUTE_MODES,
@@ -22,10 +23,23 @@ import {
   validateBindingDraft
 } from '../../utils/modelRouting.js';
 import EndpointPicker from './EndpointPicker.jsx';
+
+const copyEndpointConfig = (draft, source, availableNames) => normalizeDraftTarget({
+  ...draft,
+  endpoints: endpointNames(source).filter((name) => availableNames.has(name)),
+  routeMode: source.route_mode,
+  routeTarget: source.route_target
+});
+
 // 调用方以 key 控制挂载，因此草稿只需在挂载时初始化一次，
 // 不需要 effect 把 prop 同步回 state（那会引发级联渲染）。
-const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = false, onSave, onClose }) => {
-  const [draft, setDraft] = useState(() => createBindingDraft(binding));
+const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], catalog = [], prefillModel = '', copySource, busy = false, saveError, onClearSaveError, onSave, onClose }) => {
+  const availableNames = useMemo(() => new Set(endpoints.map((endpoint) => endpoint.name)), [endpoints]);
+  const [draft, setDraft] = useState(() => {
+    if (binding) return createBindingDraft(binding);
+    const next = { ...createBindingDraft(), model: prefillModel };
+    return copySource ? copyEndpointConfig(next, copySource, availableNames) : next;
+  });
   const [error, setError] = useState('');
   const modelInputRef = useRef(null);
   const targetModelInputRef = useRef(null);
@@ -36,7 +50,6 @@ const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = fal
   // 联网映射全局只有一条：已存在（且不是正在编辑的这条）时不再提供该选项。
   const webToolsTaken = bindings.some((item) => item.kind === 'web_tools' && item.assignment_id !== draft.assignmentId);
   const kindOptions = BINDING_KINDS.filter((kind) => kind.value !== 'web_tools' || isWebTools || !webToolsTaken);
-  const availableNames = useMemo(() => new Set(endpoints.map((endpoint) => endpoint.name)), [endpoints]);
   const copySources = useMemo(
     () => bindings.filter((item) => item.assignment_id !== draft.assignmentId && item.endpoints.length > 0),
     [bindings, draft.assignmentId]
@@ -47,24 +60,18 @@ const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = fal
   const patch = (next) => {
     setDraft(next);
     setError('');
+    onClearSaveError?.();
   };
 
   const copyFrom = (assignmentId) => {
     const source = bindings.find((item) => item.assignment_id === Number(assignmentId));
     if (!source) return;
     // 只复制端点与策略，模型名保持用户正在输入的值。已删除的端点不带过来。
-    patch(
-      normalizeDraftTarget({
-        ...draft,
-        endpoints: endpointNames(source).filter((name) => availableNames.has(name)),
-        routeMode: source.route_mode,
-        routeTarget: source.route_target
-      })
-    );
+    patch(copyEndpointConfig(draft, source, availableNames));
   };
 
   const submit = async () => {
-    const message = validateBindingDraft(draft, bindings);
+    const message = missingEndpoints.length > 0 ? '请先移除已不存在的端点' : validateBindingDraft(draft, bindings);
     if (message) {
       setError(message);
       return;
@@ -80,18 +87,19 @@ const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = fal
     <Sheet title={draft.assignmentId ? '编辑模型映射' : '新建模型映射'}
       label={draft.assignmentId ? '编辑模型映射' : '新建模型映射'} width={640} closeLabel="关闭" overlayLabel="关闭编辑弹窗"
       subtitle={isWebTools ? '带 web_search / web_fetch 工具的 Claude 请求只会在这里选中的端点之间调度，优先于模型映射。' : '该模型的 Claude 请求只会在这里选中的端点之间调度。'}
-      onClose={onClose} initialFocusRef={isWebTools ? targetModelInputRef : modelInputRef}
-      footerStart={error && <span role="alert" className="flex items-start gap-2 text-danger"><AlertTriangle size={14} className="shrink-0" />{error}</span>}
+      onClose={onClose} closeDisabled={busy} initialFocusRef={isWebTools ? targetModelInputRef : modelInputRef}
+      footerStart={(error || saveError) && <span role="alert" className="flex items-start gap-2 text-danger"><AlertTriangle size={14} className="shrink-0" />{error || saveError}</span>}
       footer={<><Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>取消</Button><Button size="sm" onClick={submit} loading={busy}>保存</Button></>}>
-      <FormSection title="匹配方式">
+      <FormSection title="匹配规则">
         <FormFieldRow label="匹配方式">
           <CustomSelect options={kindOptions} value={draft.kind} disabled={busy || Boolean(draft.assignmentId)} size="sm" className="w-full"
             onChange={(kind) => patch({ ...draft, kind, model: kind === 'web_tools' ? '' : draft.model, targetModel: kind === 'web_tools' ? draft.targetModel : '' })} />
         </FormFieldRow>
         <FormFieldRow label={isWebTools ? '匹配条件' : '模型名（精确匹配，大小写不敏感）'} htmlFor="model-binding-name">
-          <input id="model-binding-name" ref={modelInputRef} className="desk-field w-full font-mono"
-            value={isWebTools ? 'tools[].type = web_search_* / web_fetch_*' : draft.model} disabled={busy || isWebTools} readOnly={isWebTools}
-            onChange={(event) => patch({ ...draft, model: event.target.value })} placeholder="claude-opus-4-5" />
+          {isWebTools
+            ? <input id="model-binding-name" className="desk-field w-full font-mono" value="web_search / web_fetch" readOnly />
+            : <ModelCatalogInput id="model-binding-name" inputRef={modelInputRef} value={draft.model} catalog={catalog} disabled={busy}
+              onChange={(model) => patch({ ...draft, model })} placeholder="输入模型名或从目录选择" />}
         </FormFieldRow>
         {isWebTools && (
           <FormFieldRow label="覆盖模型（可选）" htmlFor="model-binding-target-model"
@@ -101,22 +109,23 @@ const ModelBindingDialog = ({ binding, bindings = [], endpoints = [], busy = fal
               onChange={(event) => patch({ ...draft, targetModel: event.target.value })} placeholder="例如：deepseek-flash（留空不改写）" />
           </FormFieldRow>
         )}
-        <FormFieldRow label="从现有模型复制端点">
+      </FormSection>
+      <FormSection title="上游成员">
+        <FormFieldRow label="从现有映射复制端点与策略">
           <CustomSelect options={copySources.map((item) => ({ value: item.assignment_id, label: `${bindingDisplayName(item)}（${item.endpoints.length} 个端点）` }))}
             value="" disabled={busy || copySources.length === 0} size="sm" placeholder={copySources.length === 0 ? '暂无可复制的模型' : '选择模型...'} className="w-full" onChange={copyFrom} />
         </FormFieldRow>
-      </FormSection>
-      <FormSection title="上游端点">
-        {copySources.length > 0 && <FormBlock><span className="flex items-center gap-1 text-[11.5px] text-fg-muted"><Copy size={11} />每个模型持有自己的端点集合，复制后互不影响</span></FormBlock>}
         <FormBlock>
           <EndpointPicker endpoints={endpoints} selected={draft.endpoints} disabled={busy}
             onToggle={(name) => patch(toggleDraftEndpoint(draft, name))} onReplace={(names) => patch(normalizeDraftTarget({ ...draft, endpoints: names }))} />
           {missingEndpoints.length > 0 && <div role="alert" className="mt-2 flex items-start gap-2 rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
-            <AlertTriangle size={14} className="shrink-0" /><span>端点 {missingEndpoints.join('、')} 已不存在，保存前请取消选择。</span>
+            <AlertTriangle size={14} className="shrink-0" /><span className="min-w-0 flex-1 break-words">端点 {missingEndpoints.join('、')} 已不存在。</span>
+            <button type="button" disabled={busy} onClick={() => patch(normalizeDraftTarget({ ...draft, endpoints: draft.endpoints.filter((name) => availableNames.has(name)) }))}
+              className="shrink-0 underline disabled:opacity-50">移除</button>
           </div>}
         </FormBlock>
       </FormSection>
-      <FormSection title="调度策略">
+      <FormSection title="调度策略与状态">
         <FormFieldRow label="调度策略" hint={ROUTE_MODES.find((mode) => mode.value === draft.routeMode)?.hint}>
           <CustomSelect options={ROUTE_MODES} value={draft.routeMode} disabled={busy} size="sm" className="w-full" onChange={(mode) => patch(setDraftRouteMode(draft, mode))} />
         </FormFieldRow>

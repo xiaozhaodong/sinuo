@@ -1,5 +1,4 @@
-// 请求页 Codex 浮层：模型路由开启时的绑定列表，每个模型一行写当前策略，点开切换它的账号（方案 A）
-// 2026-10-07 桌面化：左右两栏改为可展开列表；增删绑定走浮层底部的「模型路由…」
+// 请求页 Codex 模型映射浮层，每行显示当前策略，展开后可切换目标账号。
 import { useMemo, useState } from 'react';
 import { PopoverNote, PopoverSection } from '@components/desktop/PopoverParts.jsx';
 import AutoScheduleRow from './route-switcher/AutoScheduleRow.jsx';
@@ -28,7 +27,7 @@ const memberState = (binding, id, account) => {
 
 const CodexBindingTargets = ({ binding, accountById, onPatch, loading }) => {
   const patch = (change) => onPatch?.(binding, change);
-  if (!binding.enabled) return <PopoverNote nested>该模型绑定已停用，请到账号池模型路由面板启用。</PopoverNote>;
+  if (!binding.enabled) return <PopoverNote nested>该映射已停用，请到「Codex → 模型路由」页签启用</PopoverNote>;
   const accountIds = binding.account_ids || [];
   const describe = binding.route_mode === 'manual_fixed'
     ? '只用指定账号，不可用时直接失败'
@@ -85,8 +84,8 @@ const CodexModelRoutingSwitcher = ({ bindings = [], accounts = [], onPatch, load
 
   return (
     <>
-      <PopoverSection title={modelCount > 0 ? `模型路由 · ${modelCount} 个模型绑定` : '模型路由'} aside={scopeLabel} />
-      {modelCount === 0 && <PopoverNote>尚无模型绑定，开启后匹配不到模型的请求会返回未分配错误；在下方「模型路由…」里添加</PopoverNote>}
+      <PopoverSection title={modelCount > 0 ? `模型路由 · ${modelCount} 条模型映射` : '模型路由'} aside={scopeLabel} />
+      {modelCount === 0 && <PopoverNote>尚无模型映射，开启后匹配不到模型的请求会返回未分配错误。在下方「模型路由…」里添加。</PopoverNote>}
       {sorted.length > 0 && <BindingTree bindings={sorted} expandedId={expandedId} onToggle={setExpandedId} isWebTools={isCodexSearchBinding} webToolsLabel="联网搜索" summaryOf={summarizeBinding} strategyKeyOf={(b) => `${b.enabled}|${b.route_mode}|${b.route_target_account_id || 0}`} renderTargets={(binding) => <CodexBindingTargets binding={binding} accountById={accountById} onPatch={onPatch} loading={loading} />} />}
     </>
   );

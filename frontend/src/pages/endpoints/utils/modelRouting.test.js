@@ -137,6 +137,17 @@ test('patchBindingPayload keeps the endpoint set and normalizes the target', () 
   assert.equal(patchBindingPayload(binding, { enabled: false }).enabled, false);
 });
 
+test('快捷切换联网工具目标时保留覆盖模型、端点和备注', () => {
+  const binding = {
+    kind: 'web_tools', model: 'server_tool:web', target_model: 'deepseek-flash', note: '工具规则',
+    endpoints: [{ name: 'relay-a' }, { name: 'relay-b' }], route_mode: 'auto', enabled: true
+  };
+  assert.deepEqual(patchBindingPayload(binding, { route_mode: 'manual_preferred', route_target: 'relay-b' }), {
+    kind: 'web_tools', model: '', target_model: 'deepseek-flash', note: '工具规则',
+    endpoints: ['relay-a', 'relay-b'], route_mode: 'manual_preferred', route_target: 'relay-b', enabled: true
+  });
+});
+
 test('web tools binding: draft, validation, payload and labels', () => {
   const webBinding = { assignment_id: 5, kind: 'web_tools', model: 'server_tool:web', target_model: 'deepseek-flash', endpoints: [{ name: 'relay-web' }] };
   assert.equal(isWebToolsBinding(webBinding), true);

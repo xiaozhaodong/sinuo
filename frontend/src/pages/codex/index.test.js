@@ -100,15 +100,30 @@ test('模型路由首次访问挂载，独立加载账号并保留编辑器重�
   assert.match(workspace, /<Editor key=\{actions.editor.assignment_id \?\? 'new'\}/);
   assert.match(routing, /Editor: CodexBindingEditor/);
   assert.match(routing, /TestBox: CodexRouteTestBox/);
-  assert.match(workspace, /<TestBox presentation="inspector"/);
+  assert.match(workspace, /<TestBox \{\.\.\.memberProps\} result=\{result\}/);
+  assert.match(workspace, /label: '路由试算'/);
   assert.match(workspace, /useListKeyboard/);
   assert.match(interaction, /useContextMenu/);
-  for (const label of ['编辑…', '恢复自动', '删除…']) assert.ok(interaction.includes(label));
-  assert.match(table, /<Switch/);
-  assert.doesNotMatch(table, /<select|type="checkbox"/);
+  for (const label of ['编辑…', '恢复自动', '删除…', '复制为新映射…']) assert.ok(interaction.includes(label));
+  assert.match(table, /<RoutingTable/);
+  assert.doesNotMatch(table, /CustomSelect/);
   assert.match(app, /navigateToCodexModelRouting[\s\S]*setActiveCodexTab\('routing'\)/);
   assert.doesNotMatch(page, /modelRoutingOpenRequest/);
   assert.doesNotMatch(header, /onOpenCodexModelRouting|label="模型路由"/);
+});
+
+test('调度编排根据 Codex 路由状态显示接管提示，并跳回模型路由', async () => {
+  const [page, schedule] = await Promise.all([
+    readFile(pageSourcePath, 'utf8'),
+    readFile(join(here, 'schedule/CodexSchedulePage.jsx'), 'utf8')
+  ]);
+  assert.match(schedule, /fetchModelRoutingSettings\(\)/);
+  assert.match(schedule, /subscribeToEvent\('model-routing:update'/);
+  assert.match(schedule, /setEnabled\(settings.codex_enabled\)/);
+  assert.match(schedule, /\{modelRoutingEnabled && \(/);
+  assert.match(schedule, /模型路由已接管 <code>\/v1\/responses<\/code>/);
+  assert.match(schedule, /onClick=\{onOpenModelRouting\}>前往模型路由 →/);
+  assert.match(page, /onOpenModelRouting=\{\(\) => handleTabChange\('routing'\)\}/);
 });
 
 test('嵌入账号池时只隐藏重复标题，账号操作以工具栏按钮保留', async () => {

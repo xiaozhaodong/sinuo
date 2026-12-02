@@ -34,7 +34,7 @@ const ModelRoutingSwitcher = ({ bindings = [], onPatch, loading = false, scopeLa
   const patch = (binding, change) => onPatch?.(binding, change);
 
   const renderTargets = (binding) => {
-    if (!binding.enabled) return <PopoverNote nested>该映射已停用，请到端点页启用后再切换策略</PopoverNote>;
+    if (!binding.enabled) return <PopoverNote nested>该映射已停用，请到「Claude → 模型路由」页签启用</PopoverNote>;
     const endpoints = binding.endpoints || [];
     return (
       <>

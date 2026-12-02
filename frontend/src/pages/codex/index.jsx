@@ -86,7 +86,7 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
       </section>
 
       <section id="codex-panel-schedule" role="tabpanel" aria-labelledby="codex-tab-schedule" hidden={activeTab !== 'schedule'} className="flex min-h-0 flex-1">
-        {scheduleVisited && <CodexSchedulePage active={activeTab === 'schedule'} headerTarget={scheduleActionsTarget} poolData={poolData} onViewInInventory={handleViewInInventory} />}
+        {scheduleVisited && <CodexSchedulePage active={activeTab === 'schedule'} headerTarget={scheduleActionsTarget} poolData={poolData} onViewInInventory={handleViewInInventory} onOpenModelRouting={() => handleTabChange('routing')} />}
       </section>
 
       <section id="codex-panel-routing" role="tabpanel" aria-labelledby="codex-tab-routing" hidden={activeTab !== 'routing'} className="flex min-h-0 flex-1">
