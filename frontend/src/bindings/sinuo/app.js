@@ -249,12 +249,23 @@ export function DeleteCodexModelRouteBinding(assignmentID) {
 }
 
 /**
- * DeleteEndpointRecord 删除端点
+ * DeleteEndpointRecord 删除端点（存在模型路由引用时拒绝，保持向后兼容）
  * @param {string} name
  * @returns {$CancellablePromise<void>}
  */
 export function DeleteEndpointRecord(name) {
     return $Call.ByID(3252528590, name);
+}
+
+/**
+ * DeleteEndpointRecordWithUnbind 校验预览指纹后，在同一 SQLite 事务内解除 Claude 模型路由绑定并删除端点。
+ * 若预览后影响清单已变化，不执行任何写入，返回 Stale=true 及最新影响清单供用户再次确认。
+ * @param {string} name
+ * @param {string} expectedImpactToken
+ * @returns {$CancellablePromise<$models.UpstreamDeleteResult>}
+ */
+export function DeleteEndpointRecordWithUnbind(name, expectedImpactToken) {
+    return $Call.ByID(1426605010, name, expectedImpactToken);
 }
 
 /**
@@ -302,12 +313,23 @@ export function DeletePrivacyRule(id) {
 }
 
 /**
- * DeleteUpstreamAccount 删除账号
+ * DeleteUpstreamAccount 删除账号（存在模型路由引用时拒绝，保持向后兼容）
  * @param {number} id
  * @returns {$CancellablePromise<void>}
  */
 export function DeleteUpstreamAccount(id) {
     return $Call.ByID(221120010, id);
+}
+
+/**
+ * DeleteUpstreamAccountWithUnbind 校验预览指纹后，在同一 SQLite 事务内解除 Codex 模型路由绑定并删除账号。
+ * 若预览后影响清单已变化，不执行任何写入，返回 Stale=true 及最新影响清单供用户再次确认。
+ * @param {number} id
+ * @param {string} expectedImpactToken
+ * @returns {$CancellablePromise<$models.UpstreamDeleteResult>}
+ */
+export function DeleteUpstreamAccountWithUnbind(id, expectedImpactToken) {
+    return $Call.ByID(3729848254, id, expectedImpactToken);
 }
 
 /**
@@ -959,6 +981,15 @@ export function PreviewClaudeCodeAccess(input) {
 }
 
 /**
+ * PreviewEndpointDeleteImpact 预览删除端点对 Claude 模型路由及全局手动路由的影响。
+ * @param {string} name
+ * @returns {$CancellablePromise<$models.UpstreamDeleteImpactInfo>}
+ */
+export function PreviewEndpointDeleteImpact(name) {
+    return $Call.ByID(3458358479, name);
+}
+
+/**
  * PreviewPrivacyConfigImport 本机解析配置并生成候选，不写库，不返回敏感值原文。
  * @param {$models.PrivacyConfigImportFile[] | null} files
  * @returns {$CancellablePromise<$models.PrivacyConfigImportPreview>}
@@ -974,6 +1005,15 @@ export function PreviewPrivacyConfigImport(files) {
  */
 export function PreviewPrivacyConfigSourceImport(sourceID) {
     return $Call.ByID(1937410643, sourceID);
+}
+
+/**
+ * PreviewUpstreamAccountDeleteImpact 预览删除账号对 Codex 模型路由及全局固定状态的影响。
+ * @param {number} id
+ * @returns {$CancellablePromise<$models.UpstreamDeleteImpactInfo>}
+ */
+export function PreviewUpstreamAccountDeleteImpact(id) {
+    return $Call.ByID(1934034088, id);
 }
 
 /**

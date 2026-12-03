@@ -24,9 +24,11 @@ import {
   clearClaudeRoutingOverride,
   createEndpointRecord,
   deleteEndpointRecord,
+  deleteEndpointRecordWithUnbind,
   getClaudeRoutingState,
   getModelRoutingSettings,
   isWailsEnvironment,
+  previewEndpointDeleteImpact,
   setClaudeRoutingOverride,
   subscribeToEvent,
   updateEndpointRecord
@@ -35,6 +37,11 @@ import {
 const initialRoutingState = { mode: 'auto', endpointName: '', fallbackEnabled: true };
 
 const ROUTE_MODE_LABELS = { auto: '自动调度', manual_preferred: '手动优选', manual_fixed: '手动固定' };
+const DELETE_TARGET_REPLACED = '原端点已被删除，请重新选择';
+
+const getEndpointDeleteTargetKey = (endpoint) => (
+  endpoint?.id != null ? `${endpoint.name}#${endpoint.id}` : ''
+);
 
 // embedded：嵌在「Claude 管理」页签内，标题交给外层，操作按钮渲染到 headerTarget；
 // active=false（切到其他页签）时暂停快照轮询、收起弹窗
@@ -48,6 +55,11 @@ const EndpointsPage = ({ embedded = false, active = true, headerTarget = null, o
   const [editingEndpoint, setEditingEndpoint] = useState(undefined);
   const [formOpen, setFormOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteImpact, setDeleteImpact] = useState(null);
+  const [deleteImpactLoading, setDeleteImpactLoading] = useState(false);
+  const [deleteImpactError, setDeleteImpactError] = useState('');
+  const [deleteSubmitError, setDeleteSubmitError] = useState('');
+  const deletePreviewSeqRef = useRef(0);
   const [busyKey, setBusyKey] = useState('');
   const [actionError, setActionError] = useState('');
   // 检查器当前端点；未选或已被删除时落到第一行
@@ -140,6 +152,112 @@ const EndpointsPage = ({ embedded = false, active = true, headerTarget = null, o
   const handleListKeyDown = useListKeyboard({ ids: endpointNames, selectedId: selectedEndpoint?.name ?? null, onSelect: setSelectedName, containerRef: listRef });
 
   const openEdit = (endpoint) => { setEditingEndpoint(endpoint); setFormOpen(true); };
+  const loadDeleteImpact = useCallback(async (endpoint, {
+    preserveSubmitError = false,
+    expectedTargetKey = getEndpointDeleteTargetKey(endpoint)
+  } = {}) => {
+    const seq = deletePreviewSeqRef.current + 1;
+    deletePreviewSeqRef.current = seq;
+    setDeleteImpact(null);
+    setDeleteImpactError('');
+    if (!preserveSubmitError) {
+      setDeleteSubmitError('');
+    }
+    if (!isWailsEnvironment()) {
+      setDeleteImpact({
+        unsupported: true,
+        message: '当前非桌面环境，暂不支持检查模型路由绑定关系与一键解绑',
+        impact_token: '',
+        routing_enabled: false,
+        has_bindings: false,
+        items: []
+      });
+      setDeleteImpactLoading(false);
+      return;
+    }
+    setDeleteImpactLoading(true);
+    try {
+      const impact = await previewEndpointDeleteImpact(endpoint.name);
+      if (deletePreviewSeqRef.current !== seq) return;
+      if (expectedTargetKey && impact.target_key !== expectedTargetKey) {
+        setDeleteImpactError(DELETE_TARGET_REPLACED);
+        setDeleteSubmitError('');
+        void refresh().catch((refreshError) => setActionError(resolveErrorMessage(refreshError, '刷新端点列表失败')));
+        return;
+      }
+      setDeleteImpact(impact);
+    } catch (previewError) {
+      if (deletePreviewSeqRef.current !== seq) return;
+      setDeleteImpactError(resolveErrorMessage(previewError, '检查模型路由引用失败'));
+    } finally {
+      if (deletePreviewSeqRef.current === seq) {
+        setDeleteImpactLoading(false);
+      }
+    }
+  }, [refresh]);
+
+  const openDeleteDialog = useCallback((endpoint) => {
+    if (!endpoint?.name) return;
+    setDeleteTarget(endpoint);
+    void loadDeleteImpact(endpoint);
+  }, [loadDeleteImpact]);
+
+  const closeDeleteDialog = useCallback(() => {
+    if (deleteTarget && busyKey === `delete:${deleteTarget.name}`) return;
+    deletePreviewSeqRef.current += 1;
+    setDeleteTarget(null);
+    setDeleteImpact(null);
+    setDeleteImpactLoading(false);
+    setDeleteImpactError('');
+    setDeleteSubmitError('');
+  }, [busyKey, deleteTarget]);
+
+  const confirmDeleteEndpoint = useCallback(async () => {
+    if (!deleteTarget?.name || deleteImpactLoading || deleteImpactError) return;
+    const endpointName = deleteTarget.name;
+    const expectedTargetKey = getEndpointDeleteTargetKey(deleteTarget) || deleteImpact?.target_key;
+    const expectedImpactToken = deleteImpact?.impact_token || '';
+    const useVerifiedDelete = deleteImpact?.unsupported !== true && Boolean(expectedImpactToken);
+    setDeleteSubmitError('');
+    let result;
+    try {
+      await run(`delete:${endpointName}`, async () => {
+        result = await (useVerifiedDelete
+          ? deleteEndpointRecordWithUnbind(endpointName, expectedImpactToken)
+          : deleteEndpointRecord(endpointName));
+      });
+    } catch (deleteError) {
+      // 列表或路由信息刷新失败时，仍需处理后端已经返回的旧指纹提示。
+      if (!result?.stale) {
+        setDeleteSubmitError(resolveErrorMessage(deleteError, '删除端点失败'));
+        if (!useVerifiedDelete && deleteImpact?.unsupported !== true) {
+          void loadDeleteImpact(deleteTarget, { preserveSubmitError: true, expectedTargetKey });
+        }
+        return;
+      }
+    }
+    if (result?.stale) {
+      if (result.current_impact) {
+        if (expectedTargetKey && result.current_impact.target_key !== expectedTargetKey) {
+          setDeleteImpact(null);
+          setDeleteImpactError(DELETE_TARGET_REPLACED);
+          return;
+        }
+        setDeleteImpact(result.current_impact);
+        setDeleteImpactError('');
+      } else {
+        void loadDeleteImpact(deleteTarget, { preserveSubmitError: true, expectedTargetKey });
+      }
+      setDeleteSubmitError('该端点的路由引用或固定状态刚刚发生了变化，已刷新最新影响清单，请确认后再删除。');
+      return;
+    }
+    deletePreviewSeqRef.current += 1;
+    setDeleteTarget(null);
+    setDeleteImpact(null);
+    setDeleteImpactError('');
+    setDeleteSubmitError('');
+  }, [deleteImpact, deleteImpactError, deleteImpactLoading, deleteTarget, loadDeleteImpact, run]);
+
   const testOne = (name) => run(`test:${name}`, () => testEndpoint(name)).catch(() => {});
   const changeAvailability = (name, enabled) => run(`availability:${name}`, () => setAvailability(name, enabled)).catch(() => {});
   const changeAutoSchedule = (name, enabled) => run(`auto:${name}`, () => setAutoSchedule(name, enabled)).catch(() => {});
@@ -160,7 +278,7 @@ const EndpointsPage = ({ embedded = false, active = true, headerTarget = null, o
       { label: '编辑…', onSelect: () => openEdit(endpoint) },
       { label: '复制 URL', onSelect: () => copyTextToClipboard(endpoint.url, 'URL') },
       '-',
-      { label: '删除…', danger: true, onSelect: () => setDeleteTarget(endpoint) }
+      { label: '删除…', danger: true, onSelect: () => openDeleteDialog(endpoint) }
     ]);
   };
 
@@ -230,7 +348,7 @@ const EndpointsPage = ({ embedded = false, active = true, headerTarget = null, o
         modelRoutingEnabled={modelRoutingEnabled}
         onTest={testOne}
         onEdit={openEdit}
-        onDelete={setDeleteTarget}
+        onDelete={openDeleteDialog}
         onAvailabilityChange={changeAvailability}
         onAutoScheduleChange={changeAutoSchedule}
         onClearCooldown={clearOneCooldown}
@@ -239,7 +357,19 @@ const EndpointsPage = ({ embedded = false, active = true, headerTarget = null, o
 
       {contextMenu}
       {active && formOpen && <EndpointForm endpoint={editingEndpoint} onSave={saveEndpoint} onCancel={() => { setFormOpen(false); setEditingEndpoint(undefined); }} loading={busyKey.startsWith('save:')} />}
-      {active && deleteTarget && <DeleteConfirmDialog endpoint={deleteTarget} loading={busyKey === `delete:${deleteTarget.name}`} onCancel={() => setDeleteTarget(null)} onConfirm={async () => { await run(`delete:${deleteTarget.name}`, () => deleteEndpointRecord(deleteTarget.name)); setDeleteTarget(null); }} />}
+      {active && deleteTarget && (
+        <DeleteConfirmDialog
+          endpoint={deleteTarget}
+          impact={deleteImpact}
+          impactLoading={deleteImpactLoading}
+          impactError={deleteImpactError}
+          submitError={deleteSubmitError}
+          onRetryImpact={deleteImpactError === DELETE_TARGET_REPLACED ? undefined : () => loadDeleteImpact(deleteTarget)}
+          loading={busyKey === `delete:${deleteTarget.name}`}
+          onCancel={closeDeleteDialog}
+          onConfirm={confirmDeleteEndpoint}
+        />
+      )}
     </div>
   );
 };

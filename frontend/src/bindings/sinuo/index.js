@@ -253,6 +253,10 @@ import * as $models from "./models.js";
  */
 
 /**
+ * @typedef {$models.ModelRouteUnbindItemInfo} ModelRouteUnbindItemInfo
+ */
+
+/**
  * @typedef {$models.ModelRoutingMemberInfo} ModelRoutingMemberInfo
  */
 
@@ -523,6 +527,14 @@ import * as $models from "./models.js";
 /**
  * UpstreamAccountInfo 上游账号信息
  * @typedef {$models.UpstreamAccountInfo} UpstreamAccountInfo
+ */
+
+/**
+ * @typedef {$models.UpstreamDeleteImpactInfo} UpstreamDeleteImpactInfo
+ */
+
+/**
+ * @typedef {$models.UpstreamDeleteResult} UpstreamDeleteResult
  */
 
 /**

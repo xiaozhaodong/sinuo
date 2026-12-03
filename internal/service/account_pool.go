@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -311,6 +312,17 @@ func (s *AccountPoolService) UpdateAccount(ctx context.Context, rec *store.Upstr
 }
 
 func (s *AccountPoolService) DeleteAccount(ctx context.Context, id int64) error {
+	return s.DeleteAccountWithTx(ctx, id, nil, nil, nil, nil)
+}
+
+// DeleteAccountWithTx 允许在同一 SQLite 事务中先执行前置变更（如解除 Codex 模型路由绑定）再删除账号，
+// 仅在事务提交成功后才清理内存缓存、固定账号状态并执行 afterCommit 发布路由快照。
+// beforeTxLocked 在账号状态锁下、占用 SQLite 事务连接前执行，可安全读取账号缓存快照。
+func (s *AccountPoolService) DeleteAccountWithTx(ctx context.Context, id int64,
+	beforeTxLocked func() error,
+	runInTx func(ctx context.Context, fn func(tx *sql.Tx) error) error,
+	beforeDeleteInTx func(tx *sql.Tx) error,
+	afterCommit func()) error {
 	s.accountStateMu.Lock()
 	defer s.accountStateMu.Unlock()
 	if s.runtimeWriter != nil {
@@ -323,8 +335,37 @@ func (s *AccountPoolService) DeleteAccount(ctx context.Context, id int64) error 
 	if err := s.ensureRuntimeCache(ctx); err != nil {
 		return err
 	}
-	if err := s.store.DeleteAccount(ctx, id); err != nil {
-		return err
+	if beforeTxLocked != nil || runInTx != nil {
+		if _, ok := s.runtimeCache.get(id); !ok {
+			return fmt.Errorf("账号不存在: %d", id)
+		}
+	}
+	if beforeTxLocked != nil {
+		if err := beforeTxLocked(); err != nil {
+			return err
+		}
+	}
+	if runInTx != nil {
+		if err := runInTx(ctx, func(tx *sql.Tx) error {
+			if beforeDeleteInTx != nil {
+				if err := beforeDeleteInTx(tx); err != nil {
+					return err
+				}
+			}
+			targetStore := s.store
+			if tx != nil {
+				if binder, ok := s.store.(store.AccountPoolTxBinder); ok {
+					targetStore = binder.WithTx(tx)
+				}
+			}
+			return targetStore.DeleteAccount(ctx, id)
+		}); err != nil {
+			return err
+		}
+	} else {
+		if err := s.store.DeleteAccount(ctx, id); err != nil {
+			return err
+		}
 	}
 	s.softFailureTracker.Clear(id)
 	_ = s.clearPersistedPinnedAccountSelectionIfMatches(ctx, id)
@@ -332,6 +373,9 @@ func (s *AccountPoolService) DeleteAccount(ctx context.Context, id int64) error 
 		s.runtimeWriter.Drop(id)
 	}
 	s.runtimeCache.remove(id)
+	if afterCommit != nil {
+		afterCommit()
+	}
 	return nil
 }
 

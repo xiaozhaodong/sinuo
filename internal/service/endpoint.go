@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -73,7 +74,16 @@ func (s *EndpointService) CreateEndpoint(ctx context.Context, record *store.Endp
 
 // GetEndpoint 获取端点详情
 func (s *EndpointService) GetEndpoint(ctx context.Context, name string) (*store.EndpointRecord, error) {
-	record, err := s.store.Get(ctx, name)
+	return s.GetEndpointWithTx(ctx, nil, name)
+}
+
+// GetEndpointWithTx 在可选 SQLite 事务内读取端点记录，供单事务删除流程核对端点 ID 防同名重建误删。
+func (s *EndpointService) GetEndpointWithTx(ctx context.Context, tx *sql.Tx, name string) (*store.EndpointRecord, error) {
+	targetStore := s.store
+	if tx != nil {
+		targetStore = s.store.WithTx(tx)
+	}
+	record, err := targetStore.Get(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("获取端点失败: %w", err)
 	}
@@ -154,6 +164,15 @@ func (s *EndpointService) syncEndpointRuntime(record *store.EndpointRecord) erro
 // DB 删除失败时内存不动、返回错误（替代旧的"先删内存再删 DB、失败不恢复"顺序）
 // v8 §7.6：删除前设置 pending gate 阻断新 attempt 并等待 in-flight admission 排空
 func (s *EndpointService) DeleteEndpoint(ctx context.Context, name string) error {
+	return s.DeleteEndpointWithTx(ctx, name, nil, nil, nil)
+}
+
+// DeleteEndpointWithTx 允许在同一个 SQLite 事务中先执行前置变更（如解除模型路由绑定）再删除端点，
+// 仅在事务提交成功后移除运行时端点并执行 afterCommit 回调发布运行态快照。
+func (s *EndpointService) DeleteEndpointWithTx(ctx context.Context, name string,
+	runInTx func(ctx context.Context, fn func(tx *sql.Tx) error) error,
+	beforeDeleteInTx func(tx *sql.Tx) error,
+	afterCommit func()) error {
 	// 验证端点存在
 	existing, err := s.store.Get(ctx, name)
 	if err != nil {
@@ -168,13 +187,43 @@ func (s *EndpointService) DeleteEndpoint(ctx context.Context, name string) error
 		slog.Warn("⚠️ 端点删除等待 in-flight attempt 排空超时，gate 继续生效", "endpoint", name)
 	}
 
-	if err := s.store.Delete(ctx, name); err != nil {
-		s.manager.SetPendingAvailabilityGate(name, false)
-		return fmt.Errorf("删除端点数据库记录失败: %w", err)
+	var dbErr error
+	if runInTx != nil {
+		dbErr = runInTx(ctx, func(tx *sql.Tx) error {
+			if beforeDeleteInTx != nil {
+				if err := beforeDeleteInTx(tx); err != nil {
+					return err
+				}
+			}
+			targetStore := s.store
+			if tx != nil {
+				targetStore = s.store.WithTx(tx)
+			}
+			if err := targetStore.Delete(ctx, name); err != nil {
+				return fmt.Errorf("删除端点数据库记录失败: %w", err)
+			}
+			return nil
+		})
+	} else {
+		if err := s.store.Delete(ctx, name); err != nil {
+			dbErr = fmt.Errorf("删除端点数据库记录失败: %w", err)
+		}
 	}
-	if err := s.manager.RemoveEndpoint(name); err != nil {
+	if dbErr != nil {
 		s.manager.SetPendingAvailabilityGate(name, false)
-		return fmt.Errorf("删除端点运行态失败: %w", err)
+		return dbErr
+	}
+
+	// 数据库事务已提交：同步发布路由快照并移除运行时端点。
+	// 若运行时管理器中已不存在该端点（例如历史不同步），视为运行态已清理完成，不再报错触发外层误恢复。
+	if afterCommit != nil {
+		afterCommit()
+	}
+	if s.manager.GetEndpointByNameAny(name) != nil {
+		if err := s.manager.RemoveEndpoint(name); err != nil && s.manager.GetEndpointByNameAny(name) != nil {
+			s.manager.SetPendingAvailabilityGate(name, false)
+			return fmt.Errorf("删除端点运行态失败: %w", err)
+		}
 	}
 	s.manager.SetPendingAvailabilityGate(name, false)
 

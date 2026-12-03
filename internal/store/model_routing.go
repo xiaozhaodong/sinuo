@@ -73,6 +73,12 @@ type ModelRoutingStore interface {
 	RunInTx(ctx context.Context, fn func(ModelRoutingStore) error) error
 }
 
+// ModelRoutingSQLTxRunner 允许上层把模型路由修改与上游表删除放进同一个 SQLite 事务，
+// 任一步失败时整体回滚，避免「路由已解绑、上游删除失败」导致配置丢失。
+type ModelRoutingSQLTxRunner interface {
+	RunInSQLTx(ctx context.Context, fn func(tx *sql.Tx, st ModelRoutingStore) error) error
+}
+
 // SQLiteModelRoutingStore 是 SQLite 模型路由存储实现。
 type SQLiteModelRoutingStore struct {
 	db *sql.DB
@@ -100,11 +106,18 @@ func (s *SQLiteModelRoutingStore) WithTx(tx *sql.Tx) ModelRoutingStore {
 // RunInTx 在单个事务内执行 fn，fn 收到的 store 已绑定该事务。
 // fn 返回错误即整体回滚；已处于事务内时直接复用，避免嵌套 BeginTx 在 SQLite 上自锁。
 func (s *SQLiteModelRoutingStore) RunInTx(ctx context.Context, fn func(ModelRoutingStore) error) error {
+	return s.RunInSQLTx(ctx, func(_ *sql.Tx, st ModelRoutingStore) error {
+		return fn(st)
+	})
+}
+
+// RunInSQLTx 在单个 SQLite 事务内执行 fn，并同时把底层 *sql.Tx 暴露给需要跨表原子提交的调用方。
+func (s *SQLiteModelRoutingStore) RunInSQLTx(ctx context.Context, fn func(tx *sql.Tx, st ModelRoutingStore) error) error {
 	if s == nil {
 		return fmt.Errorf("model routing store is nil")
 	}
 	if s.tx != nil {
-		return fn(s)
+		return fn(s.tx, s)
 	}
 	if s.db == nil {
 		return fmt.Errorf("model routing store db is nil")
@@ -117,7 +130,7 @@ func (s *SQLiteModelRoutingStore) RunInTx(ctx context.Context, fn func(ModelRout
 	if err != nil {
 		return fmt.Errorf("begin model routing tx failed: %w", err)
 	}
-	if err := fn(s.WithTx(tx)); err != nil {
+	if err := fn(tx, s.WithTx(tx)); err != nil {
 		_ = tx.Rollback()
 		return err
 	}

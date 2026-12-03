@@ -89,6 +89,11 @@ const AccountPoolPage = ({ embedded = false, active = true, headerTarget = null,
   const {
     busyKey,
     deleteTarget,
+    deleteImpact,
+    deleteImpactLoading,
+    deleteImpactError,
+    deleteSubmitError,
+    retryDeleteImpact,
     closeDeleteDialog,
     handleConfirmDeleteAccount,
     handleClearAccountCooldown,
@@ -325,6 +330,11 @@ const AccountPoolPage = ({ embedded = false, active = true, headerTarget = null,
 
       <DeleteAccountDialog
         deleteTarget={active ? deleteTarget : null}
+        impact={deleteImpact}
+        impactLoading={deleteImpactLoading}
+        impactError={deleteImpactError}
+        submitError={deleteSubmitError}
+        onRetryImpact={retryDeleteImpact}
         busyKey={busyKey}
         onClose={closeDeleteDialog}
         onSubmit={handleConfirmDeleteAccount}

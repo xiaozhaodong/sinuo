@@ -895,6 +895,66 @@ export const getUpstreamAccountCredential = async (id) => {
   };
 };
 
+const normalizeUpstreamDeleteItem = (item = {}) => {
+  const remaining = Number(item?.remaining_member_count ?? item?.remainingMemberCount ?? 0) || 0;
+  const rawRemainingEnabled = item?.remaining_enabled_member_count ?? item?.remainingEnabledMemberCount;
+  const remainingEnabled = rawRemainingEnabled === undefined || rawRemainingEnabled === null
+    ? remaining
+    : (Number(rawRemainingEnabled) || 0);
+  return {
+    assignment_id: Number(item?.assignment_id ?? item?.assignmentId ?? 0) || 0,
+    kind: String(item?.kind || 'model'),
+    display_name: String(item?.display_name ?? item?.displayName ?? ''),
+    action: String(item?.action || 'remove_member'),
+    reset_to_auto: (item?.reset_to_auto ?? item?.resetToAuto) === true,
+    remaining_member_count: remaining,
+    remaining_enabled_member_count: remainingEnabled,
+    enabled: item?.enabled !== false
+  };
+};
+
+const normalizeUpstreamDeleteImpact = (raw = {}) => {
+  const items = Array.isArray(raw?.items) ? raw.items.map(normalizeUpstreamDeleteItem) : [];
+  return {
+    unsupported: raw?.unsupported === true,
+    message: String(raw?.message || ''),
+    impact_token: String(raw?.impact_token ?? raw?.impactToken ?? ''),
+    target_key: String(raw?.target_key ?? raw?.targetKey ?? ''),
+    routing_enabled: (raw?.routing_enabled ?? raw?.routingEnabled) === true,
+    has_bindings: (raw?.has_bindings ?? raw?.hasBindings) === true || items.length > 0,
+    remove_member_count: Number(raw?.remove_member_count ?? raw?.removeMemberCount ?? 0) || 0,
+    delete_binding_count: Number(raw?.delete_binding_count ?? raw?.deleteBindingCount ?? 0) || 0,
+    reset_to_auto_count: Number(raw?.reset_to_auto_count ?? raw?.resetToAutoCount ?? 0) || 0,
+    global_override_mode: String(raw?.global_override_mode ?? raw?.globalOverrideMode ?? ''),
+    items
+  };
+};
+
+const normalizeUpstreamDeleteResult = (raw = {}) => {
+  const items = Array.isArray(raw?.items) ? raw.items.map(normalizeUpstreamDeleteItem) : [];
+  const stale = raw?.stale === true;
+  const rawCurrentImpact = raw?.current_impact ?? raw?.currentImpact;
+  return {
+    success: !stale,
+    deleted: stale ? false : raw?.deleted !== false,
+    stale,
+    current_impact: rawCurrentImpact ? normalizeUpstreamDeleteImpact(rawCurrentImpact) : null,
+    remove_member_count: Number(raw?.remove_member_count ?? raw?.removeMemberCount ?? 0) || 0,
+    delete_binding_count: Number(raw?.delete_binding_count ?? raw?.deleteBindingCount ?? 0) || 0,
+    reset_to_auto_count: Number(raw?.reset_to_auto_count ?? raw?.resetToAutoCount ?? 0) || 0,
+    items
+  };
+};
+
+export const previewUpstreamAccountDeleteImpact = async (id) => {
+  await initWails();
+  if (!WailsApp) throw new Error('Wails not available');
+
+  const method = getWailsMethod('PreviewUpstreamAccountDeleteImpact');
+  const result = await method(normalizeEntityId(id));
+  return normalizeUpstreamDeleteImpact(result);
+};
+
 export const deleteUpstreamAccount = async (id) => {
   await initWails();
   if (!WailsApp) throw new Error('Wails not available');
@@ -902,6 +962,15 @@ export const deleteUpstreamAccount = async (id) => {
   const method = getWailsMethod('DeleteUpstreamAccount');
   const result = await method(normalizeEntityId(id));
   return result ?? { success: true };
+};
+
+export const deleteUpstreamAccountWithUnbind = async (id, expectedImpactToken = '') => {
+  await initWails();
+  if (!WailsApp) throw new Error('Wails not available');
+
+  const method = getWailsMethod('DeleteUpstreamAccountWithUnbind');
+  const result = await method(normalizeEntityId(id), String(expectedImpactToken || ''));
+  return normalizeUpstreamDeleteResult(result);
 };
 
 export const moveUpstreamAccountToTier = async (id, targetTier) => {
@@ -1784,6 +1853,18 @@ export const updateEndpointRecord = async (name, input) => {
 };
 
 /**
+ * 预览删除端点对 Claude 模型路由及全局手动路由的影响
+ * @param {string} name - 端点名称
+ */
+export const previewEndpointDeleteImpact = async (name) => {
+  await initWails();
+  if (!WailsApp) throw new Error('Wails not available');
+
+  const result = await WailsApp.PreviewEndpointDeleteImpact(name);
+  return normalizeUpstreamDeleteImpact(result);
+};
+
+/**
  * 删除端点
  * @param {string} name - 端点名称
  * @returns {Promise<void>}
@@ -1794,6 +1875,19 @@ export const deleteEndpointRecord = async (name) => {
 
   await WailsApp.DeleteEndpointRecord(name);
   return { success: true };
+};
+
+/**
+ * 一键解除模型路由绑定后删除端点
+ * @param {string} name - 端点名称
+ * @param {string} expectedImpactToken - 预览阶段返回的影响清单指纹
+ */
+export const deleteEndpointRecordWithUnbind = async (name, expectedImpactToken = '') => {
+  await initWails();
+  if (!WailsApp) throw new Error('Wails not available');
+
+  const result = await WailsApp.DeleteEndpointRecordWithUnbind(name, String(expectedImpactToken || ''));
+  return normalizeUpstreamDeleteResult(result);
 };
 
 /**

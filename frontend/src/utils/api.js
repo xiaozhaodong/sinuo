@@ -834,6 +834,24 @@ export const fetchUpstreamAccountCredential = async (id) => {
   return await fetchWithTimeout(`/api/v1/upstream-accounts/${normalizeEntityIdForUrl(id)}/credential`);
 };
 
+export const previewUpstreamAccountDeleteImpact = async (id) => {
+  if (isWailsEnvironment()) {
+    return await WailsApi.previewUpstreamAccountDeleteImpact(id);
+  }
+  return {
+    unsupported: true,
+    message: '当前非桌面环境，暂不支持检查模型路由绑定关系与一键解绑',
+    impact_token: '',
+    routing_enabled: false,
+    has_bindings: false,
+    remove_member_count: 0,
+    delete_binding_count: 0,
+    reset_to_auto_count: 0,
+    global_override_mode: '',
+    items: []
+  };
+};
+
 export const deleteUpstreamAccount = async (id) => {
   if (isWailsEnvironment()) {
     return await WailsApi.deleteUpstreamAccount(id);
@@ -842,6 +860,19 @@ export const deleteUpstreamAccount = async (id) => {
   return await fetchWithTimeout(`/api/v1/upstream-accounts/${normalizeEntityIdForUrl(id)}`, {
     method: 'DELETE'
   });
+};
+
+export const deleteUpstreamAccountWithUnbind = async (id, expectedImpactToken = '') => {
+  if (isWailsEnvironment()) {
+    return await WailsApi.deleteUpstreamAccountWithUnbind(id, expectedImpactToken);
+  }
+
+  return {
+    success: false,
+    deleted: false,
+    unsupported: true,
+    message: '当前非桌面环境，暂不支持一键解绑删除'
+  };
 };
 
 export const moveUpstreamAccountToTier = async (id, targetTier) => {

@@ -3,11 +3,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"sinuo/internal/service"
 	"sinuo/internal/store"
 )
 
@@ -357,9 +361,10 @@ func (a *App) GetLatestAccountScheduleSnapshot() (LatestAccountScheduleSnapshotI
 // MoveUpstreamAccountToTier 将账号切到主组/备组。
 func (a *App) MoveUpstreamAccountToTier(id int64, targetTier string) (MoveUpstreamAccountToTierResult, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
+	accountPoolSvc := a.accountPoolService
+	a.mu.RUnlock()
 
-	if a.accountPoolService == nil {
+	if accountPoolSvc == nil {
 		return MoveUpstreamAccountToTierResult{}, fmt.Errorf("账号池服务未启用")
 	}
 
@@ -378,7 +383,10 @@ func (a *App) MoveUpstreamAccountToTier(id int64, targetTier string) (MoveUpstre
 		return MoveUpstreamAccountToTierResult{}, fmt.Errorf("不支持的目标层级: %s", targetTier)
 	}
 
-	changed, err := a.accountPoolService.MoveAccountToTier(ctx, id, targetTierIndex)
+	a.routingMu.Lock()
+	defer a.routingMu.Unlock()
+
+	changed, err := accountPoolSvc.MoveAccountToTier(ctx, id, targetTierIndex)
 	if err != nil {
 		return MoveUpstreamAccountToTierResult{}, fmt.Errorf("切换账号层级失败: %w", err)
 	}
@@ -416,16 +424,20 @@ func accountGroupLabelForDisplay(groupKey string) string {
 // SwapUpstreamAccountGroups 调度编排中的整组交换。
 func (a *App) SwapUpstreamAccountGroups(sourceGroup, targetGroup string) (SwapUpstreamAccountGroupsResult, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
+	accountPoolSvc := a.accountPoolService
+	a.mu.RUnlock()
 
-	if a.accountPoolService == nil {
+	if accountPoolSvc == nil {
 		return SwapUpstreamAccountGroupsResult{}, fmt.Errorf("账号池服务未启用")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	changed, err := a.accountPoolService.SwapAccountGroups(ctx, sourceGroup, targetGroup)
+	a.routingMu.Lock()
+	defer a.routingMu.Unlock()
+
+	changed, err := accountPoolSvc.SwapAccountGroups(ctx, sourceGroup, targetGroup)
 	if err != nil {
 		return SwapUpstreamAccountGroupsResult{}, fmt.Errorf("整组交换失败: %w", err)
 	}
@@ -474,16 +486,21 @@ func (a *App) SetGroupActiveAccount(groupKey string, id int64) (SetGroupActiveAc
 // PinUpstreamAccountSelection 固定具体账号，直到其严格不可用。
 func (a *App) PinUpstreamAccountSelection(id int64) (PinUpstreamAccountSelectionResult, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
+	accountPoolSvc := a.accountPoolService
+	a.mu.RUnlock()
 
-	if a.accountPoolService == nil {
+	if accountPoolSvc == nil {
 		return PinUpstreamAccountSelectionResult{}, fmt.Errorf("账号池服务未启用")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	changed, err := a.accountPoolService.PinAccountSelection(ctx, id)
+	// 与账号删除及模型路由共用 routingMu，消除「并发固定 ↔ 删除」窗口。
+	a.routingMu.Lock()
+	defer a.routingMu.Unlock()
+
+	changed, err := accountPoolSvc.PinAccountSelection(ctx, id)
 	if err != nil {
 		return PinUpstreamAccountSelectionResult{}, fmt.Errorf("固定账号失败: %w", err)
 	}
@@ -503,16 +520,20 @@ func (a *App) PinUpstreamAccountSelection(id int64) (PinUpstreamAccountSelection
 // EnableAutomaticAccountSelection 清除全局固定账号，恢复按编排自动调度。
 func (a *App) EnableAutomaticAccountSelection() (EnableAutomaticAccountSelectionResult, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
+	accountPoolSvc := a.accountPoolService
+	a.mu.RUnlock()
 
-	if a.accountPoolService == nil {
+	if accountPoolSvc == nil {
 		return EnableAutomaticAccountSelectionResult{}, fmt.Errorf("账号池服务未启用")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	changed, err := a.accountPoolService.EnableAutomaticAccountSelection(ctx)
+	a.routingMu.Lock()
+	defer a.routingMu.Unlock()
+
+	changed, err := accountPoolSvc.EnableAutomaticAccountSelection(ctx)
 	if err != nil {
 		return EnableAutomaticAccountSelectionResult{}, fmt.Errorf("启用编排失败: %w", err)
 	}
@@ -643,30 +664,166 @@ func (a *App) UpdateUpstreamAccount(id int64, input CreateUpstreamAccountInput) 
 	return a.syncAccountMultipliersToTracker(ctx)
 }
 
-// DeleteUpstreamAccount 删除账号
-func (a *App) DeleteUpstreamAccount(id int64) error {
+// PreviewUpstreamAccountDeleteImpact 预览删除账号对 Codex 模型路由及全局固定状态的影响。
+func (a *App) PreviewUpstreamAccountDeleteImpact(id int64) (UpstreamDeleteImpactInfo, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
+	accountPoolSvc := a.accountPoolService
+	codexRoutingSvc := a.codexModelRoutingService
+	a.mu.RUnlock()
 
-	if a.accountPoolService == nil {
-		return fmt.Errorf("账号池服务未启用")
+	if accountPoolSvc == nil {
+		return UpstreamDeleteImpactInfo{}, fmt.Errorf("账号池服务未启用")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	a.routingMu.Lock()
+	defer a.routingMu.Unlock()
+
+	var impact service.ModelRouteUnbindImpact
+	if codexRoutingSvc != nil {
+		var err error
+		impact, err = codexRoutingSvc.PreviewAccountUnbindLocked(ctx, id)
+		if err != nil {
+			return UpstreamDeleteImpactInfo{}, fmt.Errorf("检查 Codex 模型路由账号引用失败: %w", err)
+		}
+	}
+
+	globalOverrideMode := ""
+	if activeID, pinned, err := accountPoolSvc.GetActiveSelectionAccountID(ctx); err == nil && pinned && activeID == id {
+		globalOverrideMode = "pinned"
+	}
+	return buildUpstreamDeleteImpactInfo("codex", strconv.FormatInt(id, 10), impact, globalOverrideMode), nil
+}
+
+// DeleteUpstreamAccount 删除账号（存在模型路由引用时拒绝，保持向后兼容）
+func (a *App) DeleteUpstreamAccount(id int64) error {
+	_, err := a.deleteUpstreamAccount(id, false, "")
+	return err
+}
+
+// DeleteUpstreamAccountWithUnbind 校验预览指纹后，在同一 SQLite 事务内解除 Codex 模型路由绑定并删除账号。
+// 若预览后影响清单已变化，不执行任何写入，返回 Stale=true 及最新影响清单供用户再次确认。
+func (a *App) DeleteUpstreamAccountWithUnbind(id int64, expectedImpactToken string) (UpstreamDeleteResult, error) {
+	return a.deleteUpstreamAccount(id, true, expectedImpactToken)
+}
+
+func (a *App) deleteUpstreamAccount(id int64, unbindRoutes bool, expectedImpactToken string) (UpstreamDeleteResult, error) {
+	a.mu.RLock()
+	accountPoolSvc := a.accountPoolService
+	codexRoutingSvc := a.codexModelRoutingService
+	a.mu.RUnlock()
+
+	if accountPoolSvc == nil {
+		return UpstreamDeleteResult{}, fmt.Errorf("账号池服务未启用")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	a.routingMu.Lock()
-	defer a.routingMu.Unlock()
-	var modelsUsing func(context.Context, int64) ([]string, error)
-	if a.codexModelRoutingService != nil {
-		modelsUsing = a.codexModelRoutingService.ModelsUsingAccount
+
+	var (
+		impact         service.ModelRouteUnbindImpact
+		routingMutated bool
+	)
+	deleteErr := func() error {
+		a.routingMu.Lock()
+		defer a.routingMu.Unlock()
+
+		if unbindRoutes {
+			globalOverrideMode := ""
+			targetKey := strconv.FormatInt(id, 10)
+			expectedToken := strings.TrimSpace(expectedImpactToken)
+			checkImpact := func(current service.ModelRouteUnbindImpact) error {
+				freshInfo := buildUpstreamDeleteImpactInfo("codex", targetKey, current, globalOverrideMode)
+				if expectedToken == "" || freshInfo.ImpactToken != expectedToken {
+					return &upstreamDeleteImpactStaleError{current: freshInfo}
+				}
+				return nil
+			}
+			var accountIndex map[int64]*store.UpstreamAccountRecord
+			beforeTxLocked := func() error {
+				activeID, pinned, err := accountPoolSvc.GetActiveSelectionAccountID(ctx)
+				if err != nil {
+					return fmt.Errorf("读取全局固定账号失败: %w", err)
+				}
+				if pinned && activeID == id {
+					globalOverrideMode = "pinned"
+				}
+				if codexRoutingSvc == nil {
+					return checkImpact(service.ModelRouteUnbindImpact{})
+				}
+				accountIndex, err = codexRoutingSvc.LoadAccountSnapshot(ctx)
+				if err != nil {
+					return fmt.Errorf("读取账号池状态失败: %w", err)
+				}
+				return nil
+			}
+			var (
+				runInTx          func(context.Context, func(*sql.Tx) error) error
+				beforeDeleteInTx func(*sql.Tx) error
+				prepared         service.PreparedModelRouteUnbind
+			)
+			if codexRoutingSvc != nil {
+				var txRoutingStore store.ModelRoutingStore
+				runInTx = func(txCtx context.Context, fn func(tx *sql.Tx) error) error {
+					return codexRoutingSvc.RunInSQLTx(txCtx, func(tx *sql.Tx, st store.ModelRoutingStore) error {
+						txRoutingStore = st
+						return fn(tx)
+					})
+				}
+				beforeDeleteInTx = func(_ *sql.Tx) error {
+					var prepErr error
+					prepared, prepErr = codexRoutingSvc.PrepareUnbindAccountInTxLocked(ctx, txRoutingStore, id, accountIndex, checkImpact)
+					if prepErr != nil {
+						return fmt.Errorf("解除 Codex 模型路由绑定失败: %w", prepErr)
+					}
+					return nil
+				}
+			}
+			if err := accountPoolSvc.DeleteAccountWithTx(ctx, id, beforeTxLocked, runInTx, beforeDeleteInTx, nil); err != nil {
+				return err
+			}
+			// 仅在单事务提交且账号移除成功后发布内存路由快照。
+			if prepared.Publish != nil {
+				prepared.Publish()
+			}
+			impact = prepared.Impact
+			routingMutated = prepared.Changed
+		} else {
+			var modelsUsing func(context.Context, int64) ([]string, error)
+			if codexRoutingSvc != nil {
+				modelsUsing = codexRoutingSvc.ModelsUsingAccount
+			}
+			if err := accountPoolSvc.DeleteAccountWithModelGuard(ctx, id, modelsUsing); err != nil {
+				return err
+			}
+			if codexRoutingSvc != nil {
+				codexRoutingSvc.ClearNegativeHits(id)
+			}
+		}
+		return nil
+	}()
+
+	// 必须在释放 a.routingMu 后广播：emitModelRoutingUpdate 会重新读取绑定并获取同一把锁。
+	if routingMutated {
+		a.emitModelRoutingUpdate()
 	}
-	if err := a.accountPoolService.DeleteAccountWithModelGuard(ctx, id, modelsUsing); err != nil {
-		return err
+	var staleErr *upstreamDeleteImpactStaleError
+	if errors.As(deleteErr, &staleErr) {
+		return UpstreamDeleteResult{
+			Deleted:       false,
+			Stale:         true,
+			CurrentImpact: &staleErr.current,
+		}, nil
 	}
-	if a.codexModelRoutingService != nil {
-		a.codexModelRoutingService.ClearNegativeHits(id)
+	if deleteErr != nil {
+		return UpstreamDeleteResult{}, deleteErr
 	}
-	return a.syncAccountMultipliersToTracker(ctx)
+	if err := a.syncAccountMultipliersToTracker(ctx); err != nil {
+		return UpstreamDeleteResult{}, err
+	}
+	return buildUpstreamDeleteResult(impact), nil
 }
 
 // ToggleUpstreamAccount 启停账号

@@ -691,6 +691,18 @@ import * as tracking$0 from "./internal/tracking/models.js";
  */
 
 /**
+ * @typedef {Object} ModelRouteUnbindItemInfo
+ * @property {number} assignment_id
+ * @property {string} kind
+ * @property {string} display_name
+ * @property {string} action
+ * @property {boolean} reset_to_auto
+ * @property {number} remaining_member_count
+ * @property {number} remaining_enabled_member_count
+ * @property {boolean} enabled
+ */
+
+/**
  * @typedef {Object} ModelRoutingMemberInfo
  * @property {string} name
  * @property {boolean} exists
@@ -1421,6 +1433,30 @@ import * as tracking$0 from "./internal/tracking/models.js";
  * @property {string} fingerprint
  * @property {string} created_at
  * @property {string} updated_at
+ */
+
+/**
+ * @typedef {Object} UpstreamDeleteImpactInfo
+ * @property {string} impact_token
+ * @property {string} [target_key]
+ * @property {boolean} routing_enabled
+ * @property {boolean} has_bindings
+ * @property {number} remove_member_count
+ * @property {number} delete_binding_count
+ * @property {number} reset_to_auto_count
+ * @property {string} [global_override_mode]
+ * @property {ModelRouteUnbindItemInfo[] | null} items
+ */
+
+/**
+ * @typedef {Object} UpstreamDeleteResult
+ * @property {boolean} deleted
+ * @property {boolean} [stale]
+ * @property {UpstreamDeleteImpactInfo | null} [current_impact]
+ * @property {number} remove_member_count
+ * @property {number} delete_binding_count
+ * @property {number} reset_to_auto_count
+ * @property {ModelRouteUnbindItemInfo[] | null} items
  */
 
 /**

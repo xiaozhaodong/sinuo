@@ -94,6 +94,11 @@ type AccountPoolStore interface {
 	UpdateAccountProfile(ctx context.Context, record *UpstreamAccountRecord) error
 }
 
+// AccountPoolTxBinder 允许调用方将账号表操作绑定到已有 SQLite 事务，实现跨表原子提交。
+type AccountPoolTxBinder interface {
+	WithTx(tx *sql.Tx) AccountPoolStore
+}
+
 // SQLiteAccountPoolStore SQLite 账号池存储实现
 type SQLiteAccountPoolStore struct {
 	db                *sql.DB
@@ -106,6 +111,17 @@ type SQLiteAccountPoolStore struct {
 // NewSQLiteAccountPoolStore 创建账号池存储
 func NewSQLiteAccountPoolStore(db *sql.DB) *SQLiteAccountPoolStore {
 	return &SQLiteAccountPoolStore{db: db}
+}
+
+// WithTx 返回绑定到指定事务的账号池存储副本。
+func (s *SQLiteAccountPoolStore) WithTx(tx *sql.Tx) AccountPoolStore {
+	if s == nil {
+		return &SQLiteAccountPoolStore{tx: tx}
+	}
+	return &SQLiteAccountPoolStore{
+		db: s.db,
+		tx: tx,
+	}
 }
 
 func (s *SQLiteAccountPoolStore) ensureSchemaCompatibility(ctx context.Context) error {
