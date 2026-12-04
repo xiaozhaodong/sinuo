@@ -390,7 +390,7 @@ import * as $models from "./models.js";
  */
 
 /**
- * PrivacySettingsInput 更新全局设置输入
+ * PrivacySettingsInput 更新全局设置输入（列级 patch：nil 表示保持当前值不变）
  * @typedef {$models.PrivacySettingsInput} PrivacySettingsInput
  */
 

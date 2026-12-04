@@ -72,6 +72,7 @@ func (t *appTray) snapshot() tray.Snapshot {
 	if s.CodexError == "" {
 		t.readCodexRoute(&s)
 	}
+	t.readPrivacy(&s)
 	return s
 }
 
@@ -255,6 +256,44 @@ func (t *appTray) readCodexRoute(s *tray.Snapshot) {
 	}
 	if recent.HasSnapshot {
 		s.RecentAccountID = recent.SelectedAccountID
+	}
+}
+
+func (t *appTray) readPrivacy(s *tray.Snapshot) {
+	a := t.app
+	a.mu.RLock()
+	available := a.privacyService != nil
+	a.mu.RUnlock()
+	if !available {
+		return
+	}
+	s.PrivacyAvailable = true
+	settings, err := a.GetPrivacySettings()
+	if err != nil {
+		s.PrivacyError = err.Error()
+		return
+	}
+	s.PrivacyMode = settings.Mode
+	s.PrivacyRestoreEnabled = settings.ResponseRestoreEnabled
+	s.PrivacyEnabledRules = settings.EnabledRules
+	s.PrivacyStatus = settings.Status
+
+	page, err := a.ListPrivacyRestoreDictionary(0, tray.PrivacyRecentDictLimit)
+	if err != nil {
+		s.PrivacyDictError = err.Error()
+		return
+	}
+	s.PrivacyDictEnabled = page.Enabled
+	s.PrivacyDictTotal = page.Total
+	for _, row := range page.Entries {
+		s.PrivacyDictEntries = append(s.PrivacyDictEntries, tray.PrivacyRestoreEntry{
+			Token:          row.Token,
+			EntryID:        row.EntryID,
+			MaskedValue:    row.MaskedValue,
+			TextCount:      row.TextCount,
+			ToolCount:      row.ToolCount,
+			LastRestoredAt: trayTime(row.LastRestoredAt),
+		})
 	}
 }
 

@@ -49,6 +49,16 @@ type Account struct {
 	CooldownUntil                           time.Time
 }
 
+// PrivacyRestoreEntry 是托盘中展示的近期内存回填字典摘要（不含明文原值）。
+type PrivacyRestoreEntry struct {
+	Token          string
+	EntryID        string
+	MaskedValue    string
+	TextCount      int64
+	ToolCount      int64
+	LastRestoredAt time.Time
+}
+
 type Snapshot struct {
 	// Now 是读取快照的时刻，冷却剩余时间按它计算，菜单构建不直接读系统时钟
 	Now                                     time.Time
@@ -89,8 +99,20 @@ type Snapshot struct {
 	CodexEntryState, CodexEntryLabel, CodexEntryMode string
 	CodexEntryPort                                   int
 	CodexEntryRevision                               int64
-	UpdateVersion                                    string
-	UpdateState                                      string
+	// 隐私保护：PrivacyAvailable 为 false 表示隐私服务未启用；
+	// PrivacyDictEntries 仅包含最近驻留的掩码摘要，不包含明文原值。
+	PrivacyAvailable      bool
+	PrivacyMode           string // disabled | detect | redact
+	PrivacyRestoreEnabled bool
+	PrivacyEnabledRules   int
+	PrivacyStatus         string // ok | degraded
+	PrivacyError          string
+	PrivacyDictEnabled    bool
+	PrivacyDictTotal      int
+	PrivacyDictError      string
+	PrivacyDictEntries    []PrivacyRestoreEntry
+	UpdateVersion         string
+	UpdateState           string
 }
 
 const (

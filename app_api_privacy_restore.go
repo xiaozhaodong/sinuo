@@ -27,10 +27,14 @@ func (a *App) RevealPrivacyRestoreValue(token, entryID string) (string, error) {
 // ClearPrivacyRestoreDictionary 清空后续请求使用的内存回填字典。
 func (a *App) ClearPrivacyRestoreDictionary() error {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
 	svc, err := a.privacyServiceOrError()
+	if err == nil {
+		err = svc.ClearRestoreDictionary()
+	}
+	a.mu.RUnlock()
 	if err != nil {
 		return err
 	}
-	return svc.ClearRestoreDictionary()
+	a.emit(EventPrivacySettingsUpdate, map[string]any{"dict_cleared": true})
+	return nil
 }

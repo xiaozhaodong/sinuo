@@ -1034,13 +1034,13 @@ import * as tracking$0 from "./internal/tracking/models.js";
  */
 
 /**
- * PrivacySettingsInput 更新全局设置输入
+ * PrivacySettingsInput 更新全局设置输入（列级 patch：nil 表示保持当前值不变）
  * @typedef {Object} PrivacySettingsInput
- * @property {boolean} response_restore_enabled
- * @property {string} mode
- * @property {number} scan_max_bytes
- * @property {string} over_limit_action
- * @property {string} on_error
+ * @property {boolean | null} [response_restore_enabled]
+ * @property {string | null} [mode]
+ * @property {number | null} [scan_max_bytes]
+ * @property {string | null} [over_limit_action]
+ * @property {string | null} [on_error]
  */
 
 /**

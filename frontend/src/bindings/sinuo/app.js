@@ -1404,7 +1404,7 @@ export function UpdatePrivacyRule(id, input) {
 }
 
 /**
- * UpdatePrivacySettings 更新全局设置并热生效
+ * UpdatePrivacySettings 按列级 patch 更新全局设置并热生效，未指定字段保持当前值。
  * @param {$models.PrivacySettingsInput} input
  * @returns {$CancellablePromise<$models.PrivacySettingsInfo>}
  */

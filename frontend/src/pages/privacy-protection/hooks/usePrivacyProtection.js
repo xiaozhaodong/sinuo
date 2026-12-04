@@ -24,6 +24,7 @@ import {
   importPrivacyPreset,
   fetchPrivacyRuntimeStats
 } from '@utils/api.js';
+import { subscribeToEvent } from '@utils/wailsApi.js';
 
 const usePrivacyProtection = () => {
   const [settings, setSettings] = useState(null);
@@ -68,6 +69,20 @@ const usePrivacyProtection = () => {
       .then(setPresets)
       .catch(() => setPresets([]));
   }, [reloadAll, reloadStats]);
+
+  // 菜单栏或外部入口修改隐私设置时，实时同步当前页面的模式、回填开关与统计。
+  useEffect(() => {
+    const unsubscribe = subscribeToEvent('privacy:settings-update', (payload) => {
+      const next = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+      if (next && typeof next === 'object' && typeof next.mode === 'string') {
+        setSettings(next);
+      } else {
+        fetchPrivacySettings().then(setSettings).catch(() => {});
+      }
+      reloadStats();
+    });
+    return () => unsubscribe?.();
+  }, [reloadStats]);
 
   // 保存全局设置（模式立即保存；其余字段由调用方收集后提交）
   const saveSettings = useCallback(async (input) => {

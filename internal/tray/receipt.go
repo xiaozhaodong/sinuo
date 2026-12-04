@@ -16,8 +16,20 @@ func IsSwitchAction(kind string) bool {
 
 // ReceiptNotice 使用对象级固定 ID，让同一对象的下一次切换替换上一条通知。
 func ReceiptNotice(r SwitchReceipt) (Notice, bool) {
-	if r.Kind == "model_routing" {
+	switch r.Kind {
+	case "model_routing":
 		return modelRoutingReceipt(r)
+	case "privacy_mode":
+		return privacyModeReceipt(r)
+	case "privacy_restore":
+		return privacyRestoreReceipt(r)
+	case "privacy_clear_dict":
+		return Notice{
+			ID:     "switch:privacy_clear_dict",
+			Title:  "内存回填字典已清空",
+			Body:   "已发出的请求不受影响，后续请求将重新建立映射",
+			Target: "privacy-restore",
+		}, true
 	}
 	notice, ok := switchReceiptBase(r.Kind)
 	if !ok {
@@ -66,6 +78,46 @@ func modelRoutingReceipt(r SwitchReceipt) (Notice, bool) {
 	return Notice{ID: "switch:model_routing:" + r.Target, Title: name + " 模型路由已" + state, Body: body, Target: page}, true
 }
 
+func privacyModeReceipt(r SwitchReceipt) (Notice, bool) {
+	switch r.Mode {
+	case "disabled":
+		body := "出站请求不再扫描或脱敏"
+		if r.Subject == "dict_cleared" {
+			body += "，内存回填字典已清空"
+		}
+		return Notice{ID: "switch:privacy_mode", Title: "隐私保护已关闭", Body: body, Target: "privacy-protection"}, true
+	case "detect":
+		body := "仅检测敏感信息，不改写请求正文"
+		if r.Subject == "dict_cleared" {
+			body += "，内存回填字典已清空"
+		}
+		return Notice{ID: "switch:privacy_mode", Title: "隐私保护已切换为仅检测", Body: body, Target: "privacy-protection"}, true
+	case "redact":
+		body := "出站敏感信息将按规则脱敏"
+		if r.Subject == "restore_active" {
+			body += "，响应回填已生效"
+		}
+		return Notice{ID: "switch:privacy_mode", Title: "隐私保护已切换为脱敏转发", Body: body, Target: "privacy-protection"}, true
+	default:
+		return Notice{}, false
+	}
+}
+
+func privacyRestoreReceipt(r SwitchReceipt) (Notice, bool) {
+	switch r.Mode {
+	case "on":
+		body := "脱敏模式下自动还原响应中的占位符"
+		if r.Subject == "waiting_redact" {
+			body = "当前未处于脱敏模式，切换到「脱敏转发」后生效"
+		}
+		return Notice{ID: "switch:privacy_restore", Title: "响应回填已开启", Body: body, Target: "privacy-restore"}, true
+	case "off":
+		return Notice{ID: "switch:privacy_restore", Title: "响应回填已关闭", Body: "内存回填字典已清空", Target: "privacy-restore"}, true
+	default:
+		return Notice{}, false
+	}
+}
+
 func switchReceiptBase(kind string) (Notice, bool) {
 	notice := Notice{ID: "switch:" + kind}
 	switch kind {
@@ -77,7 +129,7 @@ func switchReceiptBase(kind string) (Notice, bool) {
 		notice.Title, notice.Target = "Codex 账号策略已切换", "account-pool"
 	case "codex_binding":
 		notice.Title, notice.Target = "Codex 模型路由已切换", "codex-model-routing"
-	case "model_routing":
+	case "model_routing", "privacy_mode", "privacy_restore", "privacy_clear_dict":
 	default:
 		return Notice{}, false
 	}

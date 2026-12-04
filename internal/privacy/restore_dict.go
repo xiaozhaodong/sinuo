@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ var nextRestoreEntryID atomic.Uint64
 type restoreEntry struct {
 	token, value string
 	id           uint64
+	writeSeq     uint64
 	strong       bool
 	pins         int
 	text, tool   int64
@@ -60,6 +62,7 @@ type RestoreDict struct {
 	matchCache           *restoreMatchCache
 	index                *restoreIndex
 	revision             uint64
+	nextWriteSeq         uint64
 	toolProofs           map[functionReplayProof]struct{}
 	toolRefs             map[[32]byte]int
 	toolOrder            []functionReplayProof
@@ -109,6 +112,7 @@ func (d *RestoreDict) releaseRetiredPayloadLocked() {
 // Release 可重复调用，但首次释放后不得继续使用视图。
 type RestoreView struct {
 	values              map[string]string
+	order               []string
 	size                int
 	dict                *RestoreDict
 	index               *restoreIndex
@@ -350,15 +354,63 @@ func (v *RestoreView) Publish() *PolicyError {
 			v.revision = d.revision
 		}
 	}
-	for token, value := range v.values {
-		e := d.entries[token]
-		if e == nil {
-			e = &restoreEntry{token: token, value: value, strong: expandable(value), id: nextRestoreEntryID.Add(1)}
-			e.writeOrder = d.writes.PushFront(e)
-			d.entries[token] = e
-		} else {
-			d.writes.MoveToFront(e.writeOrder)
+	// 按确定顺序更新写入链表：已有条目保持彼此的相对先后，新增条目按发现顺序排在最前，
+	// 避免 Go map 随机遍历在连续请求中把字典列表顺序打乱。
+	ordered := make([]string, 0, len(v.values))
+	if len(v.order) == len(v.values) {
+		ordered = append(ordered, v.order...)
+	} else {
+		seenOrdered := make(map[string]struct{}, len(v.values))
+		for _, token := range v.order {
+			if _, ok := v.values[token]; ok {
+				if _, dup := seenOrdered[token]; !dup {
+					seenOrdered[token] = struct{}{}
+					ordered = append(ordered, token)
+				}
+			}
 		}
+		if len(ordered) < len(v.values) {
+			extra := make([]string, 0, len(v.values)-len(ordered))
+			for token := range v.values {
+				if _, ok := seenOrdered[token]; !ok {
+					extra = append(extra, token)
+				}
+			}
+			slices.Sort(extra)
+			ordered = append(ordered, extra...)
+		}
+	}
+	var existing []*restoreEntry
+	var addedTokens []string
+	for _, token := range ordered {
+		if e := d.entries[token]; e != nil {
+			existing = append(existing, e)
+		} else {
+			addedTokens = append(addedTokens, token)
+		}
+	}
+	slices.SortFunc(existing, func(a, b *restoreEntry) int {
+		if a.writeSeq < b.writeSeq {
+			return -1
+		}
+		if a.writeSeq > b.writeSeq {
+			return 1
+		}
+		return 0
+	})
+	for _, e := range existing {
+		d.nextWriteSeq++
+		e.writeSeq = d.nextWriteSeq
+		d.writes.MoveToFront(e.writeOrder)
+		e.pins++
+		v.seen[e.token] = e
+	}
+	for _, token := range addedTokens {
+		value := v.values[token]
+		d.nextWriteSeq++
+		e := &restoreEntry{token: token, value: value, strong: expandable(value), id: nextRestoreEntryID.Add(1), writeSeq: d.nextWriteSeq}
+		e.writeOrder = d.writes.PushFront(e)
+		d.entries[token] = e
 		e.pins++
 		v.seen[token] = e
 	}
@@ -368,6 +420,7 @@ func (v *RestoreView) Publish() *PolicyError {
 	v.published = true
 	v.index = nil
 	v.values = nil
+	v.order = nil
 	return nil
 }
 
@@ -413,6 +466,7 @@ func (v *RestoreView) Release() {
 	}
 	v.index = nil
 	v.values = nil
+	v.order = nil
 	d.releaseRetiredPayloadLocked()
 }
 

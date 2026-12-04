@@ -165,6 +165,7 @@ const AppRoutes = () => {
   const [activeCodexTab, setActiveCodexTab] = useState('accounts');
   const [codexTrayIntent, setCodexTrayIntent] = useState(null);
   const [activeClaudeTab, setActiveClaudeTab] = useState('endpoints');
+  const [activePrivacyTab, setActivePrivacyTab] = useState('exact');
   const [settingsFocusSection, setSettingsFocusSection] = useState(null);
   const appUpdate = useAppUpdate();
   const beforeNavigate = useBeforeNavigate();
@@ -281,6 +282,7 @@ const AppRoutes = () => {
         setActiveTab(route.tab);
         if (route.claudeTab) setActiveClaudeTab(route.claudeTab);
         if (route.codexTab) setActiveCodexTab(route.codexTab);
+        if (route.privacyTab) setActivePrivacyTab(route.privacyTab);
         if (route.codexAccessOperation) setCodexTrayIntent({ operation: route.codexAccessOperation });
         if (route.settingsSection) setSettingsFocusSection(route.settingsSection);
         if (route.requestsFilters) {
@@ -343,7 +345,7 @@ const AppRoutes = () => {
       endpoints: <ClaudePage activeTab={activeClaudeTab} onTabChange={setActiveClaudeTab} />,
       requests: <RequestsPage key={requestsPageKey} onOpenClaudeModelRouting={navigateToClaudeModelRouting} onOpenCodexModelRouting={navigateToCodexModelRouting} onNavigateToClaudeAccess={navigateToClaudeAccess} onNavigateToCodexAccess={navigateToCodexAccess} />,
       // v6.1: 隐私保护页面
-      'privacy-protection': <PrivacyProtectionPage />,
+      'privacy-protection': <PrivacyProtectionPage activeTab={activePrivacyTab} onTabChange={setActivePrivacyTab} />,
       pricing: <PricingPage />,
       'account-pool': <CodexPage activeTab={activeCodexTab} onTabChange={setActiveCodexTab} />,
       // v5.1: 设置页面（可编辑）

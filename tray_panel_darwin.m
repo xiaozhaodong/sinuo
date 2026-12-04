@@ -33,6 +33,7 @@ static BOOL gIsTrackingMenu = NO;
 static __weak NSMenu *gLastTrayMenu = nil;
 static __weak NSStatusItem *gStatusItem = nil;
 static NSMutableArray<id> *gActiveProxies = nil;
+static NSPointerArray *gActiveRevealViews = nil;
 static id<NSMenuDelegate> gMenuDelegate = nil;
 static BOOL gCaptureActionForTest = NO;
 static NSString *gCapturedActionForTest = nil;
@@ -1204,6 +1205,338 @@ static void sAttachActionToMenuItem(NSMenuItem *item, NSDictionary *actionDict) 
 @end
 
 // ============================================================
+// 5.5 隐私保护模式行与按需展开原值卡片（原值仅在点击后读取，关闭菜单立即清空）
+// ============================================================
+
+@interface SinuoPrivacyModeView : NSView
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *iconName;
+@property (nonatomic, copy) NSString *tintKind;
+@property (nonatomic, copy) NSString *statusNote;
+@property (nonatomic, strong) NSView *trailingControl;
+@end
+
+@implementation SinuoPrivacyModeView
+
+- (BOOL)isFlipped { return YES; }
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize { (void)oldSize; [self layout]; }
+
+- (void)layout {
+    [super layout];
+    if (self.trailingControl) {
+        NSSize sz = self.trailingControl.frame.size;
+        self.trailingControl.frame = NSMakeRect(self.bounds.size.width - kSidePad - sz.width, sAlignHalf((self.bounds.size.height - sz.height) / 2.0), sz.width, sz.height);
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    BOOL dark = sIsDark(self);
+    CGFloat h = self.bounds.size.height;
+    NSImage *badge = sBadgeGlyphIcon(self.iconName.length ? self.iconName : @"shield-check", self.tintKind, dark);
+    if (badge) {
+        [badge drawInRect:NSMakeRect(kSidePad + 2.0, sAlignHalf((h - 20.0) / 2.0), 20.0, 20.0)
+                 fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    }
+    NSDictionary *tAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor labelColor],
+    };
+    NSSize ts = [self.title sizeWithAttributes:tAttrs];
+    CGFloat titleX = kSidePad + 28.0;
+    [self.title drawAtPoint:NSMakePoint(titleX, sAlignHalf((h - ts.height) / 2.0)) withAttributes:tAttrs];
+
+    if (self.statusNote.length > 0) {
+        NSDictionary *nAttrs = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:10.0 weight:NSFontWeightSemibold],
+            NSForegroundColorAttributeName: sAmberColor(dark),
+        };
+        NSSize ns = [self.statusNote sizeWithAttributes:nAttrs];
+        CGFloat pillW = ceil(ns.width) + 10.0;
+        CGFloat pillH = 16.0;
+        NSRect pillRect = NSMakeRect(titleX + ts.width + 6.0, sAlignHalf((h - pillH) / 2.0), pillW, pillH);
+        [sAmberSoftColor(dark) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:5.0 yRadius:5.0] fill];
+        [self.statusNote drawAtPoint:NSMakePoint(pillRect.origin.x + sAlignHalf((pillW - ns.width) / 2.0),
+                                                 pillRect.origin.y + sAlignHalf((pillH - ns.height) / 2.0))
+                      withAttributes:nAttrs];
+    }
+}
+
++ (instancetype)viewWithPrivacy:(NSDictionary *)privacy {
+    SinuoPrivacyModeView *v = [[SinuoPrivacyModeView alloc] initWithFrame:NSMakeRect(0, 0, kPanelWidth, 31.0)];
+    v.title = sStr(privacy, @"title");
+    v.iconName = sStr(privacy, @"icon");
+    v.tintKind = sStr(privacy, @"tint");
+    v.statusNote = sStr(privacy, @"status_note");
+    NSArray *segs = sArr(privacy, @"segments");
+    if (segs.count >= 2) {
+        SinuoSegmentedControl *ctrl = [SinuoSegmentedControl controlWithSegments:segs label:@"隐私保护模式切换"];
+        v.trailingControl = ctrl;
+        [v addSubview:ctrl];
+    }
+    [v layout];
+    return v;
+}
+
+@end
+
+@interface SinuoPrivacyRevealView : NSView
+@property (nonatomic, copy) NSString *token;
+@property (nonatomic, copy) NSString *entryID;
+@property (nonatomic, copy) NSString *maskedValue;
+@property (nonatomic, copy) NSString *revealedValue;
+@property (nonatomic, copy) NSString *revealError;
+@property (nonatomic, assign) BOOL revealed;
+@property (nonatomic, strong) SinuoPillButton *revealBtn;
+@property (nonatomic, strong) SinuoPillButton *valueCopyBtn;
+@property (nonatomic, strong) SinuoPillButton *hideBtn;
+- (void)clearRevealedValue;
+@end
+
+static void sRegisterRevealView(SinuoPrivacyRevealView *view) {
+    if (!view) return;
+    if (!gActiveRevealViews) gActiveRevealViews = [NSPointerArray weakObjectsPointerArray];
+    [gActiveRevealViews addPointer:(__bridge void *)view];
+}
+
+static void sClearAllRevealedPrivacyValues(void) {
+    if (!gActiveRevealViews) return;
+    [gActiveRevealViews compact];
+    for (NSUInteger i = 0; i < gActiveRevealViews.count; i++) {
+        id obj = [gActiveRevealViews pointerAtIndex:i];
+        if ([obj isKindOfClass:[SinuoPrivacyRevealView class]]) {
+            [(SinuoPrivacyRevealView *)obj clearRevealedValue];
+        }
+    }
+}
+
+@implementation SinuoPrivacyRevealView
+
+- (BOOL)isFlipped { return YES; }
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize { (void)oldSize; [self layout]; }
+
+- (void)updateControls {
+    self.revealBtn.hidden = self.revealed;
+    self.revealBtn.hovered = NO;
+    self.valueCopyBtn.hidden = !self.revealed;
+    self.valueCopyBtn.hovered = NO;
+    self.hideBtn.hidden = !self.revealed;
+    self.hideBtn.hovered = NO;
+    [self layout];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)clearRevealedValue {
+    self.revealedValue = nil;
+    self.revealError = nil;
+    self.revealed = NO;
+    self.toolTip = nil;
+    self.valueCopyBtn.pillText = @"复制";
+    self.valueCopyBtn.iconName = @"copy";
+    self.valueCopyBtn.greenFeedback = NO;
+    [self updateControls];
+}
+
+- (void)layout {
+    [super layout];
+    CGFloat rightEdge = self.bounds.size.width - 18.0;
+    CGFloat btnY = 8.0, btnH = 19.0;
+    if (self.revealBtn) {
+        CGFloat w = 62.0;
+        self.revealBtn.frame = NSMakeRect(rightEdge - w, btnY, w, btnH);
+    }
+    if (self.hideBtn && self.valueCopyBtn) {
+        CGFloat hideW = 40.0, copyW = 54.0, gap = 4.0;
+        self.hideBtn.frame = NSMakeRect(rightEdge - hideW, btnY, hideW, btnH);
+        self.valueCopyBtn.frame = NSMakeRect(rightEdge - hideW - gap - copyW, btnY, copyW, btnH);
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    BOOL dark = sIsDark(self);
+    NSRect cardRect = NSMakeRect(10.0, 3.0, MAX(120.0, self.bounds.size.width - 20.0), MAX(40.0, self.bounds.size.height - 6.0));
+    sDrawTileCard(cardRect, 8.0, dark, NO, nil, nil);
+
+    NSString *header = self.revealed ? @"内存原值" : (self.revealError.length > 0 ? @"读取失败" : @"掩码预览");
+    NSColor *headerColor = self.revealed
+        ? [NSColor controlAccentColor]
+        : (self.revealError.length > 0 ? sRedColor(dark) : [NSColor secondaryLabelColor]);
+    [header drawAtPoint:NSMakePoint(18.0, 10.5) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:10.5 weight:(self.revealed || self.revealError.length > 0 ? NSFontWeightSemibold : NSFontWeightMedium)],
+        NSForegroundColorAttributeName: headerColor,
+    }];
+
+    NSString *body = nil;
+    NSColor *bodyColor = nil;
+    if (self.revealed) {
+        NSString *sanitized = [[self.revealedValue stringByReplacingOccurrencesOfString:@"\r\n" withString:@" ↵ "]
+            stringByReplacingOccurrencesOfString:@"\n" withString:@" ↵ "];
+        body = sanitized.length > 0 ? sanitized : @"（空值）";
+        bodyColor = [NSColor labelColor];
+    } else if (self.revealError.length > 0) {
+        body = self.revealError;
+        bodyColor = sRedColor(dark);
+    } else {
+        body = self.maskedValue.length > 0 ? self.maskedValue : @"••••••••";
+        bodyColor = [NSColor secondaryLabelColor];
+    }
+
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineBreakMode = NSLineBreakByCharWrapping;
+    NSDictionary *bAttrs = @{
+        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: bodyColor,
+        NSParagraphStyleAttributeName: ps,
+    };
+    NSRect textRect = NSMakeRect(18.0, 31.0, MAX(80.0, self.bounds.size.width - 36.0), 28.0);
+    [body drawWithRect:textRect options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine) attributes:bAttrs context:nil];
+}
+
++ (instancetype)viewWithToken:(NSString *)token entryID:(NSString *)entryID masked:(NSString *)masked {
+    SinuoPrivacyRevealView *v = [[SinuoPrivacyRevealView alloc] initWithFrame:NSMakeRect(0, 0, 296.0, 66.0)];
+    v.token = token;
+    v.entryID = entryID;
+    v.maskedValue = masked;
+
+    SinuoPillButton *revealBtn = [[SinuoPillButton alloc] initWithFrame:NSZeroRect];
+    revealBtn.pillText = @"查看原值";
+    revealBtn.accessibilityLabel = @"按需查看内存中的隐私原值";
+    __weak SinuoPrivacyRevealView *weakSelf = v;
+    revealBtn.onPress = ^(SinuoActionButton *sender) {
+        (void)sender;
+        SinuoPrivacyRevealView *strong = weakSelf;
+        if (!strong) return;
+        const char *tokUTF8 = [strong.token UTF8String];
+        const char *idUTF8 = [strong.entryID UTF8String];
+        if (tokUTF8 == NULL || idUTF8 == NULL) return;
+        char *tokDup = strdup(tokUTF8);
+        char *idDup = strdup(idUTF8);
+        char *resp = goTrayPanelRevealPrivacyValue(tokDup, idDup);
+        free(tokDup);
+        free(idDup);
+        if (resp == NULL) {
+            strong.revealError = @"原值读取失败";
+            strong.revealed = NO;
+            [strong updateControls];
+            return;
+        }
+        NSData *data = [NSData dataWithBytes:resp length:strlen(resp)];
+        memset(resp, 0, strlen(resp));
+        free(resp);
+        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![parsed isKindOfClass:[NSDictionary class]]) {
+            strong.revealError = @"原值解析失败";
+            strong.revealed = NO;
+            [strong updateControls];
+            return;
+        }
+        NSString *errText = sStr((NSDictionary *)parsed, @"error");
+        if (errText.length > 0) {
+            strong.revealError = errText;
+            strong.revealedValue = nil;
+            strong.revealed = NO;
+            strong.toolTip = nil;
+        } else {
+            strong.revealError = nil;
+            strong.revealedValue = sStr((NSDictionary *)parsed, @"value");
+            strong.revealed = YES;
+            strong.toolTip = strong.revealedValue;
+        }
+        [strong updateControls];
+    };
+
+    SinuoPillButton *copyBtn = [[SinuoPillButton alloc] initWithFrame:NSZeroRect];
+    copyBtn.pillText = @"复制";
+    copyBtn.iconName = @"copy";
+    copyBtn.accessibilityLabel = @"复制隐私原值";
+    __weak SinuoPillButton *weakCopy = copyBtn;
+    copyBtn.onPress = ^(SinuoActionButton *sender) {
+        SinuoPrivacyRevealView *strong = weakSelf;
+        if (!strong || !strong.revealed) return;
+        const char *tokUTF8 = [strong.token UTF8String];
+        const char *idUTF8 = [strong.entryID UTF8String];
+        if (tokUTF8 == NULL || idUTF8 == NULL) return;
+        char *tokDup = strdup(tokUTF8);
+        char *idDup = strdup(idUTF8);
+        // 每次复制都经 Go 侧重新校验当前内存字典中的条目有效性，不直接复制视图旧缓存。
+        char *resp = goTrayPanelCopyPrivacyValue(tokDup, idDup);
+        free(tokDup);
+        free(idDup);
+        if (resp == NULL) {
+            strong.revealedValue = nil;
+            strong.revealed = NO;
+            strong.toolTip = nil;
+            strong.revealError = @"原值复制失败";
+            [strong updateControls];
+            return;
+        }
+        NSData *data = [NSData dataWithBytes:resp length:strlen(resp)];
+        memset(resp, 0, strlen(resp));
+        free(resp);
+        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![parsed isKindOfClass:[NSDictionary class]]) {
+            strong.revealedValue = nil;
+            strong.revealed = NO;
+            strong.toolTip = nil;
+            strong.revealError = @"原值复制失败";
+            [strong updateControls];
+            return;
+        }
+        if (sBool((NSDictionary *)parsed, @"copy_failed")) {
+            NSMenu *menu = sender.enclosingMenuItem.menu;
+            if (menu) [menu cancelTracking];
+            return;
+        }
+        NSString *errText = sStr((NSDictionary *)parsed, @"error");
+        if (errText.length > 0 || !sBool((NSDictionary *)parsed, @"ok")) {
+            strong.revealedValue = nil;
+            strong.revealed = NO;
+            strong.toolTip = nil;
+            strong.revealError = errText.length > 0 ? errText : @"这条映射已失效，请刷新字典";
+            [strong updateControls];
+            return;
+        }
+        SinuoPillButton *b = weakCopy;
+        if (!b) return;
+        b.pillText = @"已复制";
+        b.iconName = @"";
+        b.greenFeedback = YES;
+        [b setNeedsDisplay:YES];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!weakCopy) return;
+            weakCopy.pillText = @"复制";
+            weakCopy.iconName = @"copy";
+            weakCopy.greenFeedback = NO;
+            [weakCopy setNeedsDisplay:YES];
+        });
+    };
+
+    SinuoPillButton *hideBtn = [[SinuoPillButton alloc] initWithFrame:NSZeroRect];
+    hideBtn.pillText = @"收起";
+    hideBtn.accessibilityLabel = @"收起隐私原值";
+    hideBtn.onPress = ^(SinuoActionButton *sender) {
+        (void)sender;
+        [weakSelf clearRevealedValue];
+    };
+
+    v.revealBtn = revealBtn;
+    v.valueCopyBtn = copyBtn;
+    v.hideBtn = hideBtn;
+    [v addSubview:revealBtn];
+    [v addSubview:copyBtn];
+    [v addSubview:hideBtn];
+    [v updateControls];
+    sRegisterRevealView(v);
+    return v;
+}
+
+@end
+
+// ============================================================
 // 6. 底部 4 格动作坞（运行态：请求 / 日志 / 主窗口 / 退出）
 //    均继承原生 NSButton（AXButton 语义），⌘O / ⌘Q 由原生 NSMenuItem 快捷键承载
 // ============================================================
@@ -1457,6 +1790,19 @@ static NSMenu *sBuildSubmenu(NSArray<NSDictionary *> *items, BOOL dark) {
             [sub addItem:sMakeSectionHeaderItem(secHdr)];
             continue;
         }
+        NSString *revealToken = sStr(spec, @"reveal_token");
+        NSString *revealEntryID = sStr(spec, @"reveal_entry_id");
+        if (revealToken.length > 0 && revealEntryID.length > 0) {
+            SinuoPrivacyRevealView *rv = [SinuoPrivacyRevealView viewWithToken:revealToken
+                                                                       entryID:revealEntryID
+                                                                        masked:sStr(spec, @"reveal_masked")];
+            rv.autoresizingMask = NSViewWidthSizable;
+            NSMenuItem *revealItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+            revealItem.enabled = YES;
+            revealItem.view = rv;
+            [sub addItem:revealItem];
+            continue;
+        }
         NSString *title = sStr(spec, @"title"), *subtitle = sStr(spec, @"subtitle"), *subTone = sStr(spec, @"sub_tone");
         NSString *badge = sStr(spec, @"badge"), *iconName = sStr(spec, @"icon"), *keyEq = sStr(spec, @"key_equivalent");
         BOOL checked = sBool(spec, @"checked"), disabled = sBool(spec, @"disabled");
@@ -1681,13 +2027,29 @@ static void sAddSectionToMenu(NSMenu *menu, NSDictionary *sec, BOOL dark, CGFloa
     }
 }
 
+static void sAddPrivacySectionToMenu(NSMenu *menu, NSDictionary *privacy, BOOL dark, CGFloat badgeColumnWidth) {
+    if (!privacy) return;
+    NSDictionary *errRow = sDict(privacy, @"error_row");
+    if (errRow != nil) {
+        [menu addItem:sBuildRouteMenuItem(errRow, dark, badgeColumnWidth, YES)];
+        return;
+    }
+    sAddCustomViewItem(menu, [SinuoPrivacyModeView viewWithPrivacy:privacy], YES);
+    NSDictionary *dictRow = sDict(privacy, @"dict_row");
+    if (dictRow != nil) {
+        [menu addItem:sBuildRouteMenuItem(dictRow, dark, badgeColumnWidth, YES)];
+    }
+}
+
 static void sPopulateMenu(NSMenu *menu, NSDictionary *model) {
     if (!menu || !model) return;
     BOOL dark = sIsDark(nil);
     menu.autoenablesItems = NO;
     menu.minimumWidth = kPanelWidth;
+    sClearAllRevealedPrivacyValues();
     [menu removeAllItems];
     gActiveProxies = [NSMutableArray array];
+    gActiveRevealViews = [NSPointerArray weakObjectsPointerArray];
 
     BOOL running = sBool(model, @"running");
     NSString *quitLabel = sStr(model, @"quit_label");
@@ -1735,6 +2097,9 @@ static void sPopulateMenu(NSMenu *menu, NSDictionary *model) {
 
     NSDictionary *codex = sDict(model, @"codex");
     if (codex) { [menu addItem:[NSMenuItem separatorItem]]; sAddSectionToMenu(menu, codex, dark, badgeColumnWidth); }
+
+    NSDictionary *privacy = sDict(model, @"privacy");
+    if (privacy) { [menu addItem:[NSMenuItem separatorItem]]; sAddPrivacySectionToMenu(menu, privacy, dark, badgeColumnWidth); }
 
     [menu addItem:[NSMenuItem separatorItem]];
     if (update) {
@@ -1806,6 +2171,7 @@ static void sRefreshAndPopulateIfNeeded(NSMenu *menu) {
 - (void)menuDidClose:(NSMenu *)menu {
     if (menu == gLastTrayMenu) {
         gIsTrackingMenu = NO;
+        sClearAllRevealedPrivacyValues();
     }
 }
 
@@ -2002,6 +2368,7 @@ void trayPanelInstallHooks(void) {
                 usingBlock:^(NSNotification *note) {
                     if (note.object == gLastTrayMenu) {
                         gIsTrackingMenu = NO;
+                        sClearAllRevealedPrivacyValues();
                         id pending = gPendingAttachController;
                         gPendingAttachController = nil;
                         if (pending != nil) {
@@ -2083,6 +2450,34 @@ char *trayPanelInspectMenuForTest(const char *jsonBytes, int length) {
             @"items": sSerializeMenuForTest(menu),
             @"cmd_o_action": sMenuPerformCmdKeyForTest(menu, @"o", 31),
             @"cmd_q_action": sMenuPerformCmdKeyForTest(menu, @"q", 12),
+        };
+        NSData *out = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
+        if (!out) return NULL;
+        char *buf = (char *)malloc(out.length + 1);
+        if (!buf) return NULL;
+        memcpy(buf, out.bytes, out.length);
+        buf[out.length] = '\0';
+        return buf;
+    }
+}
+
+char *trayPanelTestRevealCardCopyForTest(const char *token, const char *entryID, const char *masked) {
+    if (token == NULL || entryID == NULL) return NULL;
+    @autoreleasepool {
+        (void)[NSApplication sharedApplication];
+        SinuoPrivacyRevealView *rv = [SinuoPrivacyRevealView
+            viewWithToken:[NSString stringWithUTF8String:token]
+                  entryID:[NSString stringWithUTF8String:entryID]
+                   masked:(masked != NULL ? [NSString stringWithUTF8String:masked] : @"")];
+        [rv.revealBtn accessibilityPerformPress];
+        BOOL revealedAfterReveal = rv.revealed;
+        [rv.valueCopyBtn accessibilityPerformPress];
+        NSDictionary *report = @{
+            @"revealed_after_reveal": @((BOOL)revealedAfterReveal),
+            @"revealed_after_copy": @((BOOL)rv.revealed),
+            @"has_cached_value_after_copy": @((BOOL)(rv.revealedValue.length > 0)),
+            @"error_after_copy": rv.revealError ?: @"",
+            @"copy_green_feedback": @((BOOL)rv.valueCopyBtn.greenFeedback),
         };
         NSData *out = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
         if (!out) return NULL;

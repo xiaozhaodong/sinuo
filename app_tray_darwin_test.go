@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -67,6 +68,82 @@ func TestTray_DarwinPanelSyncAndActionBridge(t *testing.T) {
 	dispatchDarwinTrayRefreshBeforeOpen()
 	if !refreshed {
 		t.Fatal("打开前同步刷新回调未触发")
+	}
+
+	bindDarwinTrayRevealHandler(func(token, entryID string) (string, error) {
+		if token == "{{SNU_0123456789abcdef0123456789abcdef}}" && entryID == "42" {
+			return "sk-secret-synthetic-value", nil
+		}
+		return "", json.Unmarshal([]byte("bad"), new(any))
+	})
+	t.Cleanup(unbindDarwinTrayRevealHandler)
+	if val, err := dispatchDarwinTrayRevealPrivacyValue("{{SNU_0123456789abcdef0123456789abcdef}}", "42"); err != nil || val != "sk-secret-synthetic-value" {
+		t.Fatalf("按需查看原值回调异常: val=%q err=%v", val, err)
+	}
+	if _, err := dispatchDarwinTrayRevealPrivacyValue("", "42"); err == nil {
+		t.Fatal("空 token 不得返回原值")
+	}
+}
+
+func TestTray_DarwinRevealCardCopyRevalidatesEntry(t *testing.T) {
+	const token = "{{SNU_0123456789abcdef0123456789abcdef}}"
+	const entryID = "42"
+	const secret = "sk-synthetic-live-value"
+
+	valid := true
+	copied := ""
+	bindDarwinTrayRevealHandler(func(tok, id string) (string, error) {
+		if !valid || tok != token || id != entryID {
+			return "", errors.New("这条映射已失效，请刷新字典")
+		}
+		return secret, nil
+	})
+	t.Cleanup(unbindDarwinTrayRevealHandler)
+	bindDarwinTrayCopyPrivacyHandler(func(tok, id string) error {
+		if !valid || tok != token || id != entryID {
+			return errors.New("这条映射已失效，请刷新字典")
+		}
+		copied = secret
+		return nil
+	})
+	t.Cleanup(unbindDarwinTrayCopyPrivacyHandler)
+
+	type cardCopyReport struct {
+		RevealedAfterReveal     bool   `json:"revealed_after_reveal"`
+		RevealedAfterCopy       bool   `json:"revealed_after_copy"`
+		HasCachedValueAfterCopy bool   `json:"has_cached_value_after_copy"`
+		ErrorAfterCopy          string `json:"error_after_copy"`
+		CopyGreenFeedback       bool   `json:"copy_green_feedback"`
+	}
+
+	// 1. 映射有效时：先展开原值，再点击「复制」，校验通过并写入剪贴板。
+	raw := testDarwinRevealCardCopyForTest(token, entryID, "sk-syn…alue")
+	var okReport cardCopyReport
+	if err := json.Unmarshal(raw, &okReport); err != nil {
+		t.Fatalf("解析有效复制报告失败: %v", err)
+	}
+	if !okReport.RevealedAfterReveal || !okReport.RevealedAfterCopy || !okReport.CopyGreenFeedback || copied != secret {
+		t.Fatalf("有效映射复制异常: report=%+v copied=%q", okReport, copied)
+	}
+
+	// 2. 展开后映射失效：点击「复制」必须拒绝写剪贴板，并清空卡片里的旧原值缓存。
+	copied = ""
+	bindDarwinTrayRevealHandler(func(tok, id string) (string, error) {
+		// 模拟刚展开时有效，随后在点击复制前字典被清空或条目被淘汰。
+		valid = false
+		return secret, nil
+	})
+	raw = testDarwinRevealCardCopyForTest(token, entryID, "sk-syn…alue")
+	var expiredReport cardCopyReport
+	if err := json.Unmarshal(raw, &expiredReport); err != nil {
+		t.Fatalf("解析失效复制报告失败: %v", err)
+	}
+	if !expiredReport.RevealedAfterReveal {
+		t.Fatalf("展开阶段应先成功展示原值: %+v", expiredReport)
+	}
+	if copied != "" || expiredReport.RevealedAfterCopy || expiredReport.HasCachedValueAfterCopy ||
+		expiredReport.CopyGreenFeedback || expiredReport.ErrorAfterCopy != "这条映射已失效，请刷新字典" {
+		t.Fatalf("映射失效后原值卡片不得复制旧缓存且须清空已展示原值: report=%+v copied=%q", expiredReport, copied)
 	}
 }
 
@@ -266,6 +343,18 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 		CodexEntryMode:        "pool",
 		CodexEntryPort:        28088,
 		CodexEntryRevision:    5,
+		PrivacyAvailable:      true,
+		PrivacyMode:           "redact",
+		PrivacyRestoreEnabled: true,
+		PrivacyDictEnabled:    true,
+		PrivacyDictTotal:      1,
+		PrivacyDictEntries: []tray.PrivacyRestoreEntry{{
+			Token:          "{{SNU_0123456789abcdef0123456789abcdef}}",
+			EntryID:        "9",
+			MaskedValue:    "sk-pro…a1b2",
+			TextCount:      2,
+			LastRestoredAt: now,
+		}},
 	})
 	assertNoCustomViewOuterActions(t, running.Items)
 	if running.CmdOAction == "" || decodeReportAction(t, running.CmdOAction) != (tray.Action{Kind: "navigate", Target: ""}) ||
@@ -273,13 +362,29 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 		t.Fatalf("运行态原生菜单 ⌘O/⌘Q 分发动作错误: cmdO=%q cmdQ=%q", running.CmdOAction, running.CmdQAction)
 	}
 
-	// 保留 4 格 Dock、分组头开关与入口分段自定义视图
-	for _, cls := range []string{"SinuoDockView", "SinuoSectionHeaderView", "SinuoEntryView"} {
+	// 保留 4 格 Dock、分组头开关、入口分段与隐私保护模式自定义视图
+	for _, cls := range []string{"SinuoDockView", "SinuoSectionHeaderView", "SinuoEntryView", "SinuoPrivacyModeView"} {
 		if !slices.ContainsFunc(running.Items, func(it darwinMenuItemReport) bool {
 			return it.ViewClass == cls && it.Enabled && !it.Hidden && !it.HasAction
 		}) {
 			t.Fatalf("运行态应保留 %s 且不绑定外层假 action: %+v", cls, running.Items)
 		}
+	}
+	// 字典子项内嵌按需查看原值视图（同样不绑外层假 action）
+	var hasRevealView func([]darwinMenuItemReport) bool
+	hasRevealView = func(items []darwinMenuItemReport) bool {
+		for _, it := range items {
+			if it.ViewClass == "SinuoPrivacyRevealView" && it.Enabled && !it.HasAction {
+				return true
+			}
+			if len(it.Submenu) > 0 && hasRevealView(it.Submenu) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasRevealView(running.Items) {
+		t.Fatalf("内存回填字典子项应包含 SinuoPrivacyRevealView: %+v", running.Items)
 	}
 
 	// 顶层隐藏快捷键项使用 allowsKeyEquivalentWhenHidden，确保菜单追踪期原生触发
@@ -314,6 +419,14 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 		{Kind: "navigate", Target: "requests"},
 		{Kind: "navigate", Target: "logs"},
 		{Kind: "navigate", Target: ""},
+		{Kind: "privacy_mode", Mode: "disabled"},
+		{Kind: "privacy_mode", Mode: "detect"},
+		{Kind: "privacy_restore", Mode: "off"},
+		{Kind: "privacy_copy_value", Target: "{{SNU_0123456789abcdef0123456789abcdef}}", Mode: "9"},
+		{Kind: "copy", Target: "{{SNU_0123456789abcdef0123456789abcdef}}"},
+		{Kind: "privacy_clear_dict"},
+		{Kind: "navigate", Target: "privacy-restore"},
+		{Kind: "navigate", Target: "privacy-protection"},
 		{Kind: "quit"},
 	} {
 		if !findNativePerformedAction(t, running.Items, want) {

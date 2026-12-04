@@ -2487,14 +2487,20 @@ export const updatePrivacySettings = async (input = {}) => {
   await initWails();
   if (!WailsApp) throw new Error('Wails not available');
 
+  // 仅提交调用方显式修改的字段，避免覆盖托盘或其他入口刚保存的设置。
+  const payload = {};
+  if (input.mode !== undefined) payload.mode = String(input.mode);
+  const restore = input.response_restore_enabled ?? input.responseRestoreEnabled;
+  if (restore !== undefined) payload.response_restore_enabled = Boolean(restore);
+  const scanMaxBytes = input.scan_max_bytes ?? input.scanMaxBytes;
+  if (scanMaxBytes !== undefined) payload.scan_max_bytes = Number(scanMaxBytes);
+  const overLimitAction = input.over_limit_action ?? input.overLimitAction;
+  if (overLimitAction !== undefined) payload.over_limit_action = String(overLimitAction);
+  const onError = input.on_error ?? input.onError;
+  if (onError !== undefined) payload.on_error = String(onError);
+
   const method = getWailsMethod('UpdatePrivacySettings');
-  const result = await method({
-    mode: String(input.mode ?? 'disabled'),
-    response_restore_enabled: Boolean(input.response_restore_enabled ?? input.responseRestoreEnabled ?? false),
-    scan_max_bytes: Number(input.scan_max_bytes ?? input.scanMaxBytes ?? 4194304),
-    over_limit_action: String(input.over_limit_action ?? input.overLimitAction ?? 'scan_prefix'),
-    on_error: String(input.on_error ?? input.onError ?? 'fail_open')
-  });
+  const result = await method(payload);
   return normalizePrivacySettings(result);
 };
 

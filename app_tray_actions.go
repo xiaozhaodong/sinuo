@@ -60,6 +60,12 @@ func (a *App) executeTrayAction(action tray.Action, confirm trayConfirmFunc) err
 			return err
 		}
 		return a.UpdateSetting(UpdateSettingInput{Category: "desktop", Key: "close_to_tray", Value: strconv.FormatBool(!current)})
+	case "privacy_mode":
+		return setTrayPrivacyMode(a, action.Mode)
+	case "privacy_restore":
+		return setTrayPrivacyRestore(a, action.Mode)
+	case "privacy_clear_dict":
+		return clearTrayPrivacyDictionary(a, confirm)
 	}
 	return fmt.Errorf("未知托盘操作: %s", action.Kind)
 }

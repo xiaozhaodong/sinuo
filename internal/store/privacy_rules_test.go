@@ -54,6 +54,27 @@ func TestPrivacyStoreSettingsDefaultsAndUpdate(t *testing.T) {
 	}
 }
 
+func TestPrivacyStorePatchSettingsUpdatesOnlySpecifiedColumns(t *testing.T) {
+	st := newTestPrivacyStore(t)
+	ctx := context.Background()
+
+	modeDetect := "detect"
+	if err := st.PatchSettings(ctx, PrivacySettingsPatch{Mode: &modeDetect}); err != nil {
+		t.Fatalf("patch mode failed: %v", err)
+	}
+	restoreOn := true
+	if err := st.PatchSettings(ctx, PrivacySettingsPatch{ResponseRestoreEnabled: &restoreOn}); err != nil {
+		t.Fatalf("patch restore failed: %v", err)
+	}
+	reloaded, err := st.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("reload settings failed: %v", err)
+	}
+	if reloaded.Mode != "detect" || !reloaded.ResponseRestoreEnabled || len(reloaded.RestoreKey) != 32 {
+		t.Fatalf("列级 patch 不得覆盖未指定列且开启回填须生成密钥: %+v keyLen=%d", reloaded, len(reloaded.RestoreKey))
+	}
+}
+
 func TestPrivacyStoreRuleCRUD(t *testing.T) {
 	store := newTestPrivacyStore(t)
 	ctx := context.Background()

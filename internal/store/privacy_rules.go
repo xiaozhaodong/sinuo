@@ -23,6 +23,15 @@ type PrivacySettingsRecord struct {
 	UpdatedAt              time.Time `json:"updated_at"`
 }
 
+// PrivacySettingsPatch 是隐私保护全局设置的列级更新意图：nil 表示不改动该列。
+type PrivacySettingsPatch struct {
+	ResponseRestoreEnabled *bool
+	Mode                   *string
+	ScanMaxBytes           *int64
+	OverLimitAction        *string
+	OnError                *string
+}
+
 // PrivacyRuleRecord 隐私规则记录
 type PrivacyRuleRecord struct {
 	ID           int64     `json:"id"`
@@ -63,6 +72,7 @@ type PrivacyStore interface {
 	PrivacyConfigSourceStore
 	GetSettings(ctx context.Context) (*PrivacySettingsRecord, error)
 	UpdateSettings(ctx context.Context, record *PrivacySettingsRecord) error
+	PatchSettings(ctx context.Context, patch PrivacySettingsPatch) error
 	ListRules(ctx context.Context) ([]*PrivacyRuleRecord, error)
 	GetRule(ctx context.Context, id int64) (*PrivacyRuleRecord, error)
 	CreateRule(ctx context.Context, record *PrivacyRuleRecord) (*PrivacyRuleRecord, error)
@@ -239,6 +249,53 @@ func (s *SQLitePrivacyStore) UpdateSettings(ctx context.Context, record *Privacy
 	`, record.ResponseRestoreEnabled, key, record.Mode, record.ScanMaxBytes, record.OverLimitAction, record.OnError)
 	if err != nil {
 		return fmt.Errorf("update privacy settings failed: %w", err)
+	}
+	return nil
+}
+
+// PatchSettings 按列级 patch 更新全局设置，仅修改非 nil 字段，避免并发切换覆盖其他列。
+func (s *SQLitePrivacyStore) PatchSettings(ctx context.Context, patch PrivacySettingsPatch) error {
+	if patch.ResponseRestoreEnabled == nil && patch.Mode == nil && patch.ScanMaxBytes == nil &&
+		patch.OverLimitAction == nil && patch.OnError == nil {
+		return nil
+	}
+	if err := s.ensureSchema(ctx); err != nil {
+		return err
+	}
+	var key any
+	if patch.ResponseRestoreEnabled != nil && *patch.ResponseRestoreEnabled {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return fmt.Errorf("generate privacy restore key: %w", err)
+		}
+		key = buf
+	}
+	var modeArg, overLimitArg, onErrorArg, scanMaxArg any
+	if patch.Mode != nil {
+		modeArg = *patch.Mode
+	}
+	if patch.ScanMaxBytes != nil {
+		scanMaxArg = *patch.ScanMaxBytes
+	}
+	if patch.OverLimitAction != nil {
+		overLimitArg = *patch.OverLimitAction
+	}
+	if patch.OnError != nil {
+		onErrorArg = *patch.OnError
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE privacy_settings
+		SET response_restore_enabled = COALESCE(?1, response_restore_enabled),
+		    restore_key = COALESCE(restore_key, ?2),
+		    mode = COALESCE(?3, mode),
+		    scan_max_bytes = COALESCE(?4, scan_max_bytes),
+		    over_limit_action = COALESCE(?5, over_limit_action),
+		    on_error = COALESCE(?6, on_error),
+		    updated_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')
+		WHERE id = 1
+	`, boolPtrToNullableInt(patch.ResponseRestoreEnabled), key, modeArg, scanMaxArg, overLimitArg, onErrorArg)
+	if err != nil {
+		return fmt.Errorf("patch privacy settings failed: %w", err)
 	}
 	return nil
 }

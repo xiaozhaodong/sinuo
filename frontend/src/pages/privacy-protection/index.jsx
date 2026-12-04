@@ -93,12 +93,16 @@ const ScanSettingsBar = ({ settings, busy, onSave }) => {
   const summary = `${formatScanBytes(settings.scan_max_bytes)} · ${settings.response_restore_enabled ? '回填开' : '回填关'}`;
 
   const handleSave = async () => {
-    const saved = await onSave({
-      response_restore_enabled: restore,
-      scan_max_bytes: Number(scanMaxBytes),
-      over_limit_action: overLimitAction,
-      on_error: onError
-    });
+    const patch = {};
+    if (restore !== settings.response_restore_enabled) patch.response_restore_enabled = restore;
+    if (Number(scanMaxBytes) !== settings.scan_max_bytes) patch.scan_max_bytes = Number(scanMaxBytes);
+    if (overLimitAction !== settings.over_limit_action) patch.over_limit_action = overLimitAction;
+    if (onError !== settings.on_error) patch.on_error = onError;
+    if (Object.keys(patch).length === 0) {
+      setOpen(false);
+      return;
+    }
+    const saved = await onSave(patch);
     if (saved) {
       setOpen(false);
     }
@@ -200,7 +204,7 @@ const PRIVACY_TABS = [
   { id: 'restore', label: '内存回填字典' }
 ];
 
-const PrivacyProtectionPage = () => {
+const PrivacyProtectionPage = ({ activeTab: controlledTab, onTabChange }) => {
   const {
     settings, rules, exactSecrets, presets, stats, loading, error,
     reloadAll, reloadStats, saveSettings, saveRule, removeRule,
@@ -209,7 +213,9 @@ const PrivacyProtectionPage = () => {
     toggleRule, reorderRules, importPreset, runTest
   } = usePrivacyProtection();
 
-  const [activeTab, setActiveTab] = useState('exact');
+  const [uncontrolledTab, setUncontrolledTab] = useState('exact');
+  const activeTab = controlledTab ?? uncontrolledTab;
+  const setActiveTab = onTabChange ?? setUncontrolledTab;
   const [filters, setFilters] = useState({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerRule, setDrawerRule] = useState(null);
@@ -260,8 +266,8 @@ const PrivacyProtectionPage = () => {
     }
   };
 
-  const handleModeChange = (mode) => runAction(() => saveSettings({ ...settings, mode }));
-  const handleScanSettingsSave = (patch) => runAction(() => saveSettings({ ...settings, ...patch }));
+  const handleModeChange = (mode) => runAction(() => saveSettings({ mode }));
+  const handleScanSettingsSave = (patch) => runAction(() => saveSettings(patch));
   const handleToggle = (rule, enabled) => runAction(() => toggleRule(rule, enabled));
   const handleMove = (rule, direction) => runAction(async () => {
     const next = moveRuleInList(advancedRules, rule.id, direction);

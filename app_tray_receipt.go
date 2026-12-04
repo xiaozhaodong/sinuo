@@ -124,6 +124,22 @@ func resolveSwitchReceipt(api trayReceiptAPI, action tray.Action) tray.SwitchRec
 				r.Target = "账号 #" + action.Target
 			}
 		}
+	case "privacy_mode":
+		if p, ok := api.(interface {
+			GetPrivacySettings() (PrivacySettingsInfo, error)
+		}); ok {
+			if settings, err := p.GetPrivacySettings(); err == nil && action.Mode == "redact" && settings.ResponseRestoreEnabled {
+				r.Subject = "restore_active"
+			}
+		}
+	case "privacy_restore":
+		if p, ok := api.(interface {
+			GetPrivacySettings() (PrivacySettingsInfo, error)
+		}); ok {
+			if settings, err := p.GetPrivacySettings(); err == nil && action.Mode == "on" && settings.Mode != "redact" {
+				r.Subject = "waiting_redact"
+			}
+		}
 	}
 	return r
 }

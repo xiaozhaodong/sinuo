@@ -12,6 +12,8 @@ export const resolveTrayNavigation = (target) => {
     case 'codex-access-disable': return { tab: 'account-pool', codexTab: 'client-access', codexAccessOperation: 'disable' };
     case 'claude-model-routing': return { tab: 'endpoints', claudeTab: 'routing' };
     case 'codex-model-routing': return { tab: 'account-pool', codexTab: 'routing' };
+    case 'privacy-protection': return { tab: 'privacy-protection', privacyTab: 'exact' };
+    case 'privacy-restore': return { tab: 'privacy-protection', privacyTab: 'restore' };
     default: return null;
   }
 };

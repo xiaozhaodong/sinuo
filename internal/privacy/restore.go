@@ -161,6 +161,7 @@ func (v *RestoreView) add(key []byte, value string) (string, *PolicyError) {
 	}
 	v.size += len(token) + len(value)
 	v.values[token] = strings.Clone(value)
+	v.order = append(v.order, token)
 	return token, nil
 }
 

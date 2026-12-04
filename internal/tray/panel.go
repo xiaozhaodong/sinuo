@@ -12,27 +12,28 @@ import (
 // 排序、过滤、勾选、禁用与动作规则全部复用 choices.go 中的唯一真源，
 // 本文件仅负责把共享规则整理为 B1 面板的区块结构。
 type PanelModel struct {
-	Running       bool           `json:"running"`
-	Degraded      bool           `json:"degraded"`
-	Waiting       bool           `json:"waiting"`
-	StatusText    string         `json:"status_text"`
-	PortBadge     string         `json:"port_badge,omitempty"`
-	CopyMainURL   string         `json:"copy_main_url,omitempty"`
-	StatsError    bool           `json:"stats_error"`
-	Active        int            `json:"active"`
-	TodayRequests int64          `json:"today_requests"`
-	TodayFailed   int64          `json:"today_failed"`
-	TodayCost     string         `json:"today_cost"`
-	StatsTarget   string         `json:"stats_target"`
-	Quotas        []QuotaCard    `json:"quotas,omitempty"`
-	Alerts        []PanelAlert   `json:"alerts,omitempty"`
-	Claude        *PanelSection  `json:"claude,omitempty"`
-	Codex         *PanelSection  `json:"codex,omitempty"`
-	Update        *PanelUpdate   `json:"update,omitempty"`
-	MoreTitle     string         `json:"more_title,omitempty"`
-	MoreBadge     string         `json:"more_badge,omitempty"`
-	MoreItems     []PanelSubItem `json:"more_items,omitempty"`
-	QuitLabel     string         `json:"quit_label"`
+	Running       bool                 `json:"running"`
+	Degraded      bool                 `json:"degraded"`
+	Waiting       bool                 `json:"waiting"`
+	StatusText    string               `json:"status_text"`
+	PortBadge     string               `json:"port_badge,omitempty"`
+	CopyMainURL   string               `json:"copy_main_url,omitempty"`
+	StatsError    bool                 `json:"stats_error"`
+	Active        int                  `json:"active"`
+	TodayRequests int64                `json:"today_requests"`
+	TodayFailed   int64                `json:"today_failed"`
+	TodayCost     string               `json:"today_cost"`
+	StatsTarget   string               `json:"stats_target"`
+	Quotas        []QuotaCard          `json:"quotas,omitempty"`
+	Alerts        []PanelAlert         `json:"alerts,omitempty"`
+	Claude        *PanelSection        `json:"claude,omitempty"`
+	Codex         *PanelSection        `json:"codex,omitempty"`
+	Privacy       *PanelPrivacySection `json:"privacy,omitempty"`
+	Update        *PanelUpdate         `json:"update,omitempty"`
+	MoreTitle     string               `json:"more_title,omitempty"`
+	MoreBadge     string               `json:"more_badge,omitempty"`
+	MoreItems     []PanelSubItem       `json:"more_items,omitempty"`
+	QuitLabel     string               `json:"quit_label"`
 }
 
 // QuotaCard 是顶部双列额度模块中的单张卡片（Claude 订阅或 Codex 当前账号）。
@@ -108,6 +109,18 @@ type PanelSegment struct {
 	Action   *Action `json:"action,omitempty"`
 }
 
+// PanelPrivacySection 是隐私保护区块：行内三段模式切换 + 内存回填字典级联菜单。
+type PanelPrivacySection struct {
+	Title      string         `json:"title"`
+	Icon       string         `json:"icon"`
+	Tint       string         `json:"tint,omitempty"` // "" | warn | accent
+	StatusNote string         `json:"status_note,omitempty"`
+	ErrorText  string         `json:"error_text,omitempty"`
+	Segments   []PanelSegment `json:"segments,omitempty"`
+	DictRow    *PanelRouteRow `json:"dict_row,omitempty"`
+	ErrorRow   *PanelRouteRow `json:"error_row,omitempty"`
+}
+
 // PanelUpdate 是有新版本时的顶层显式入口。
 type PanelUpdate struct {
 	Title   string `json:"title"`
@@ -128,6 +141,9 @@ type PanelSubItem struct {
 	KeyEquivalent string         `json:"key_equivalent,omitempty"`
 	Checked       bool           `json:"checked,omitempty"`
 	Disabled      bool           `json:"disabled,omitempty"`
+	RevealToken   string         `json:"reveal_token,omitempty"`
+	RevealEntryID string         `json:"reveal_entry_id,omitempty"`
+	RevealMasked  string         `json:"reveal_masked,omitempty"`
 	Action        *Action        `json:"action,omitempty"`
 	Children      []PanelSubItem `json:"children,omitempty"`
 }
@@ -167,6 +183,7 @@ func BuildPanel(s Snapshot) PanelModel {
 	model.Alerts = buildPanelAlerts(problems, s.Now)
 	model.Claude = buildPanelClaude(s)
 	model.Codex = buildPanelCodex(s)
+	model.Privacy = buildPanelPrivacy(s)
 	model.Update = buildPanelUpdate(s)
 	model.MoreTitle, model.MoreBadge, model.MoreItems = buildPanelMore(s)
 	return model
@@ -662,6 +679,9 @@ func buildPanelMore(s Snapshot) (title, badge string, items []PanelSubItem) {
 			Icon:   iconEnable,
 			Action: &enAct,
 		})
+	}
+	if privacyMore := buildPanelPrivacyMoreItem(s); privacyMore != nil {
+		routingAndEntries = append(routingAndEntries, *privacyMore)
 	}
 	if len(routingAndEntries) > 0 {
 		items = append(items, PanelSubItem{SectionHeader: "路由与入口"})

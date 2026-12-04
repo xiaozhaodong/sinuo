@@ -13,7 +13,9 @@ test('托盘导航覆盖请求、今日失败、日志、管理页、模型路�
     'codex-access-disable': { tab: 'account-pool', codexTab: 'client-access', codexAccessOperation: 'disable' },
     'settings-update': { tab: 'settings', settingsSection: 'app_update' },
     'claude-model-routing': { tab: 'endpoints', claudeTab: 'routing' },
-    'codex-model-routing': { tab: 'account-pool', codexTab: 'routing' }
+    'codex-model-routing': { tab: 'account-pool', codexTab: 'routing' },
+    'privacy-protection': { tab: 'privacy-protection', privacyTab: 'exact' },
+    'privacy-restore': { tab: 'privacy-protection', privacyTab: 'restore' }
   };
   for (const [target, route] of Object.entries(expected)) assert.deepEqual(resolveTrayNavigation(target), route);
   for (const invalid of [null, undefined, '', {}, '/logs', 'https://example.com']) assert.equal(resolveTrayNavigation(invalid), null);

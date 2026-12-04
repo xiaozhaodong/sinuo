@@ -160,6 +160,90 @@ func (s *PrivacyService) UpdateSettings(ctx context.Context, record *store.Priva
 	return s.store.GetSettings(ctx)
 }
 
+// PatchSettings 按列级 patch 更新全局设置并热生效，只改动 patch 中非 nil 字段，
+// 避免托盘与主窗口并发修改不同字段时互相覆盖。返回 changed 表示实际发生了变更。
+func (s *PrivacyService) PatchSettings(ctx context.Context, patch store.PrivacySettingsPatch) (*store.PrivacySettingsRecord, bool, error) {
+	if s == nil || s.store == nil {
+		return nil, false, fmt.Errorf("privacy service is not initialized")
+	}
+	normalized := store.PrivacySettingsPatch{
+		ResponseRestoreEnabled: patch.ResponseRestoreEnabled,
+		ScanMaxBytes:           patch.ScanMaxBytes,
+	}
+	if patch.Mode != nil {
+		v := strings.TrimSpace(strings.ToLower(*patch.Mode))
+		normalized.Mode = &v
+	}
+	if patch.OverLimitAction != nil {
+		v := strings.TrimSpace(strings.ToLower(*patch.OverLimitAction))
+		normalized.OverLimitAction = &v
+	}
+	if patch.OnError != nil {
+		v := strings.TrimSpace(strings.ToLower(*patch.OnError))
+		normalized.OnError = &v
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	current, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	candidate := privacy.Settings{
+		ResponseRestoreEnabled: current.ResponseRestoreEnabled,
+		Mode:                   current.Mode,
+		ScanMaxBytes:           current.ScanMaxBytes,
+		OverLimitAction:        current.OverLimitAction,
+		OnError:                current.OnError,
+	}
+	changed := false
+	if normalized.ResponseRestoreEnabled != nil {
+		candidate.ResponseRestoreEnabled = *normalized.ResponseRestoreEnabled
+		if *normalized.ResponseRestoreEnabled != current.ResponseRestoreEnabled {
+			changed = true
+		}
+	}
+	if normalized.Mode != nil {
+		candidate.Mode = *normalized.Mode
+		if *normalized.Mode != current.Mode {
+			changed = true
+		}
+	}
+	if normalized.ScanMaxBytes != nil {
+		candidate.ScanMaxBytes = *normalized.ScanMaxBytes
+		if *normalized.ScanMaxBytes != current.ScanMaxBytes {
+			changed = true
+		}
+	}
+	if normalized.OverLimitAction != nil {
+		candidate.OverLimitAction = *normalized.OverLimitAction
+		if *normalized.OverLimitAction != current.OverLimitAction {
+			changed = true
+		}
+	}
+	if normalized.OnError != nil {
+		candidate.OnError = *normalized.OnError
+		if *normalized.OnError != current.OnError {
+			changed = true
+		}
+	}
+	if err := privacy.ValidateSettings(candidate); err != nil {
+		return nil, false, err
+	}
+	if !changed {
+		return current, false, nil
+	}
+	if err := s.store.PatchSettings(ctx, normalized); err != nil {
+		return nil, false, err
+	}
+	if err := s.rebuildSnapshotLocked(ctx, false); err != nil {
+		return nil, false, err
+	}
+	updated, err := s.store.GetSettings(ctx)
+	return updated, true, err
+}
+
 // ListRules 列出全部规则
 func (s *PrivacyService) ListRules(ctx context.Context) ([]*store.PrivacyRuleRecord, error) {
 	if s == nil || s.store == nil {

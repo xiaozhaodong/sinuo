@@ -276,6 +276,7 @@ func TestTray_RebuildTriggersExcludeStatusAndRequestChanges(t *testing.T) {
 		{name: EventCodexSubscriptionProxyStatus, want: true},
 		{name: EventConfigReloaded, want: true},
 		{name: EventAppUpdateStatus, want: true},
+		{name: EventPrivacySettingsUpdate, want: true},
 		{name: EventSystemStatus, want: false},
 		{name: EventRequestUpdate, want: false},
 	} {

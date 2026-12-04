@@ -20,11 +20,14 @@ int trayPanelHasPermanentMenu(void);
 void trayPanelRegisterIcon(const char *name, const unsigned char *pngBytes, int length);
 void trayPanelSetModel(const char *jsonBytes, int length);
 char *trayPanelInspectMenuForTest(const char *jsonBytes, int length);
+char *trayPanelTestRevealCardCopyForTest(const char *token, const char *entryID, const char *masked);
 
 // Go 侧导出的回调（由 tray_panel_darwin.m 触发）
 extern void goTrayPanelAction(char *actionJSON);
 extern int goTrayPanelCopyText(char *text);
 extern void goTrayPanelRefreshBeforeOpen(void);
+extern char *goTrayPanelRevealPrivacyValue(char *token, char *entryID);
+extern char *goTrayPanelCopyPrivacyValue(char *token, char *entryID);
 
 #ifdef __cplusplus
 }

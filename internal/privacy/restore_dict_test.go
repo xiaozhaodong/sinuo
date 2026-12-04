@@ -341,3 +341,38 @@ func TestLargeRestoreIndexPrefixPairs(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreDictionaryPublishOrderStableAcrossRepeats(t *testing.T) {
+	d := NewRestoreDict()
+	first := prepareDictionaryTest(t, d)
+	var expectedTokens []string
+	for i := range 12 {
+		tok := addDictionaryTest(t, first, fmt.Sprintf("synthetic-secret-%02d", i))
+		expectedTokens = append(expectedTokens, tok)
+	}
+	publishDictionaryTest(t, first)
+	first.Release()
+	slices.Reverse(expectedTokens) // 最新写入排在最前
+
+	// 连续多轮重放相同集合，条目相对顺序必须稳定不因 map 遍历随机洗牌。
+	for round := range 20 {
+		next := prepareDictionaryTest(t, d)
+		for i := range 12 {
+			addDictionaryTest(t, next, fmt.Sprintf("synthetic-secret-%02d", i))
+		}
+		publishDictionaryTest(t, next)
+		next.Release()
+
+		page, err := d.Page(0, 20, func(string) string { return "mask" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, 0, len(page.Entries))
+		for _, entry := range page.Entries {
+			got = append(got, entry.Token)
+		}
+		if !slices.Equal(got, expectedTokens) {
+			t.Fatalf("第 %d 轮重放后字典顺序发生漂移: got=%v want=%v", round, got, expectedTokens)
+		}
+	}
+}

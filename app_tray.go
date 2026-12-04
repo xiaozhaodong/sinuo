@@ -68,6 +68,8 @@ func (a *App) setupTray(window *application.WebviewWindow) {
 		t.panelRefresh = make(chan struct{}, 1)
 		bindDarwinTrayActionHandler(t.handleDarwinPanelAction)
 		bindDarwinTrayCopyHandler(t.copyText)
+		bindDarwinTrayRevealHandler(t.revealPrivacyValue)
+		bindDarwinTrayCopyPrivacyHandler(t.copyValidatedPrivacyValue)
 		bindDarwinTrayRefreshHandler(t.refreshBeforeOpen)
 		installDarwinTrayMenuHooks()
 		registerDarwinTrayIcons()
@@ -137,7 +139,7 @@ func trayRebuildEvent(name string) bool {
 	switch name {
 	case EventClaudeRoutingUpdate, EventModelRoutingUpdate, EventClaudeCodeEntryUpdate,
 		EventClaudeSubscriptionRateLimit, EventEndpointUpdate, EventCodexSubscriptionProxyStatus,
-		EventConfigReloaded, EventAppUpdateStatus:
+		EventConfigReloaded, EventAppUpdateStatus, EventPrivacySettingsUpdate:
 		return true
 	default:
 		return false
@@ -396,6 +398,35 @@ func (t *appTray) copyText(text string) bool {
 	return true
 }
 
+var errTrayCopyFailed = errors.New("复制到剪贴板失败")
+
+func (t *appTray) revealPrivacyValue(token, entryID string) (string, error) {
+	if t.closed.Load() {
+		return "", errors.New("托盘已关闭")
+	}
+	return t.app.RevealPrivacyRestoreValue(token, entryID)
+}
+
+// copyValidatedPrivacyValue 按当前内存字典重新校验条目有效性后写入剪贴板；
+// 原值卡片「复制」与原生「复制原值」菜单项共用此路径。
+func (t *appTray) copyValidatedPrivacyValue(token, entryID string) error {
+	raw, err := t.revealPrivacyValue(token, entryID)
+	if err != nil {
+		t.signal(t.immediate)
+		return err
+	}
+	if !t.copyText(raw) {
+		return errTrayCopyFailed
+	}
+	return nil
+}
+
+func (t *appTray) copyPrivacyValue(token, entryID string) {
+	if err := t.copyValidatedPrivacyValue(token, entryID); err != nil && !errors.Is(err, errTrayCopyFailed) {
+		go t.showError(err)
+	}
+}
+
 func (t *appTray) runAction(action tray.Action) {
 	if t.closed.Load() {
 		return
@@ -407,6 +438,9 @@ func (t *appTray) runAction(action tray.Action) {
 	case "copy":
 		// 只写剪贴板，不改任何状态，不进写入锁
 		t.copyText(action.Target)
+		return
+	case "privacy_copy_value":
+		t.copyPrivacyValue(action.Target, action.Mode)
 		return
 	case "quit":
 		t.app.wailsApp.Quit()
@@ -512,6 +546,8 @@ func (a *App) stopTray() {
 	if a.tray != nil && a.tray.closed.CompareAndSwap(false, true) {
 		unbindDarwinTrayActionHandler()
 		unbindDarwinTrayCopyHandler()
+		unbindDarwinTrayRevealHandler()
+		unbindDarwinTrayCopyPrivacyHandler()
 		unbindDarwinTrayRefreshHandler()
 		close(a.tray.done)
 	}

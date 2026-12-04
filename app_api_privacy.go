@@ -26,13 +26,13 @@ type PrivacySettingsInfo struct {
 	UpdatedAt              string `json:"updated_at"`
 }
 
-// PrivacySettingsInput 更新全局设置输入
+// PrivacySettingsInput 更新全局设置输入（列级 patch：nil 表示保持当前值不变）
 type PrivacySettingsInput struct {
-	ResponseRestoreEnabled bool   `json:"response_restore_enabled"`
-	Mode                   string `json:"mode"`
-	ScanMaxBytes           int64  `json:"scan_max_bytes"`
-	OverLimitAction        string `json:"over_limit_action"`
-	OnError                string `json:"on_error"`
+	ResponseRestoreEnabled *bool   `json:"response_restore_enabled,omitempty"`
+	Mode                   *string `json:"mode,omitempty"`
+	ScanMaxBytes           *int64  `json:"scan_max_bytes,omitempty"`
+	OverLimitAction        *string `json:"over_limit_action,omitempty"`
+	OnError                *string `json:"on_error,omitempty"`
 }
 
 // PrivacyRuleInfo 隐私规则
@@ -156,28 +156,39 @@ func (a *App) GetPrivacySettings() (PrivacySettingsInfo, error) {
 	return a.buildPrivacySettingsInfo(svc, settings), nil
 }
 
-// UpdatePrivacySettings 更新全局设置并热生效
+// UpdatePrivacySettings 按列级 patch 更新全局设置并热生效，未指定字段保持当前值。
 func (a *App) UpdatePrivacySettings(input PrivacySettingsInput) (PrivacySettingsInfo, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
+	info, _, err := a.patchPrivacySettings(store.PrivacySettingsPatch{
+		ResponseRestoreEnabled: input.ResponseRestoreEnabled,
+		Mode:                   input.Mode,
+		ScanMaxBytes:           input.ScanMaxBytes,
+		OverLimitAction:        input.OverLimitAction,
+		OnError:                input.OnError,
+	})
+	return info, err
+}
 
+// patchPrivacySettings 仅更新指定隐私设置列并热生效，供托盘等单字段操作调用。
+func (a *App) patchPrivacySettings(patch store.PrivacySettingsPatch) (PrivacySettingsInfo, bool, error) {
+	a.mu.RLock()
 	svc, err := a.privacyServiceOrError()
 	if err != nil {
-		return PrivacySettingsInfo{}, err
+		a.mu.RUnlock()
+		return PrivacySettingsInfo{}, false, err
 	}
 	ctx, cancel := privacyAPIContext()
 	defer cancel()
-	updated, err := svc.UpdateSettings(ctx, &store.PrivacySettingsRecord{
-		ResponseRestoreEnabled: input.ResponseRestoreEnabled,
-		Mode:                   strings.TrimSpace(strings.ToLower(input.Mode)),
-		ScanMaxBytes:           input.ScanMaxBytes,
-		OverLimitAction:        strings.TrimSpace(strings.ToLower(input.OverLimitAction)),
-		OnError:                strings.TrimSpace(strings.ToLower(input.OnError)),
-	})
+	updated, changed, err := svc.PatchSettings(ctx, patch)
 	if err != nil {
-		return PrivacySettingsInfo{}, err
+		a.mu.RUnlock()
+		return PrivacySettingsInfo{}, false, err
 	}
-	return a.buildPrivacySettingsInfo(svc, updated), nil
+	info := a.buildPrivacySettingsInfo(svc, updated)
+	a.mu.RUnlock()
+	if changed {
+		a.emit(EventPrivacySettingsUpdate, info)
+	}
+	return info, changed, nil
 }
 
 // ListPrivacyRules 列出全部规则

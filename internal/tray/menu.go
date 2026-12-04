@@ -28,6 +28,10 @@ func Build(s Snapshot) []Item {
 	items = append(items, separator())
 	items = append(items, codexItems(s)...)
 	items = append(items, codexEntryItems(s)...)
+	if privacy := privacyItems(s); len(privacy) > 0 {
+		items = append(items, separator())
+		items = append(items, privacy...)
+	}
 	items = append(items, separator(), open,
 		navigate("打开请求追踪", "requests").withIcon(iconRequests), navigate("打开日志", "logs").withIcon(iconLogs))
 	if s.MainURL != "" {

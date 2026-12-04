@@ -750,3 +750,37 @@ func TestPrivacyServiceClearRestoreDictionaryAfterRuleDeletion(t *testing.T) {
 	}
 	defer fresh.Restore.Release()
 }
+
+func TestPrivacyServicePatchSettingsPreservesOtherFields(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestPrivacyService(t)
+
+	modeRedact := privacy.ModeRedact
+	updated, changed, err := svc.PatchSettings(ctx, store.PrivacySettingsPatch{Mode: &modeRedact})
+	if err != nil || !changed || updated.Mode != privacy.ModeRedact {
+		t.Fatalf("patch mode redact failed: updated=%+v changed=%v err=%v", updated, changed, err)
+	}
+
+	// 重复相同值不触发写入或快照重建
+	vBefore := svc.SnapshotVersion()
+	if _, changed, err := svc.PatchSettings(ctx, store.PrivacySettingsPatch{Mode: &modeRedact}); err != nil || changed || svc.SnapshotVersion() != vBefore {
+		t.Fatalf("无变更 patch 不应重建快照: changed=%v err=%v", changed, err)
+	}
+
+	// 仅切模式为 detect，再仅开启回填：两个独立 patch 互不覆盖
+	modeDetect := privacy.ModeDetect
+	if _, changed, err := svc.PatchSettings(ctx, store.PrivacySettingsPatch{Mode: &modeDetect}); err != nil || !changed {
+		t.Fatalf("patch mode detect failed: changed=%v err=%v", changed, err)
+	}
+	restoreOn := true
+	updated, changed, err = svc.PatchSettings(ctx, store.PrivacySettingsPatch{ResponseRestoreEnabled: &restoreOn})
+	if err != nil || !changed || updated.Mode != privacy.ModeDetect || !updated.ResponseRestoreEnabled {
+		t.Fatalf("开启回填不应覆盖已切换的 detect 模式: updated=%+v changed=%v err=%v", updated, changed, err)
+	}
+
+	// 非法模式必须拒绝
+	badMode := "invalid"
+	if _, _, err := svc.PatchSettings(ctx, store.PrivacySettingsPatch{Mode: &badMode}); err == nil {
+		t.Fatal("非法模式 patch 应报错")
+	}
+}

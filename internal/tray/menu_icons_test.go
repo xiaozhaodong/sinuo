@@ -48,8 +48,21 @@ func iconSnapshots() map[string]Snapshot {
 	failed.ClaudeError, failed.CodexError = "映射读取失败", "账号读取失败"
 	readOnly := runningSnapshot()
 	readOnly.CodexEntryState, readOnly.CodexEntryLabel = CodexEntryUnavailable, "启动失败"
+	privacy := runningSnapshot()
+	privacy.PrivacyAvailable = true
+	privacy.PrivacyMode = "redact"
+	privacy.PrivacyRestoreEnabled = true
+	privacy.PrivacyDictEnabled = true
+	privacy.PrivacyDictTotal = 1
+	privacy.PrivacyDictEntries = []PrivacyRestoreEntry{{
+		Token: "{{SNU_0123456789abcdef0123456789abcdef}}", EntryID: "1", MaskedValue: "sk-pro…a1b2", TextCount: 2,
+	}}
+	privacyFailed := runningSnapshot()
+	privacyFailed.PrivacyAvailable = true
+	privacyFailed.PrivacyError = "设置读取失败"
 	return map[string]Snapshot{"stopped": stopped, "global": global, "models": models, "empty": empty, "failed": failed, "readOnly": readOnly,
-		"degraded": degraded, "unfixable": unfixable, "subscriptionModels": subscriptionModels, "emptyModels": emptyModels, "unavailable": unavailable}
+		"degraded": degraded, "unfixable": unfixable, "subscriptionModels": subscriptionModels, "emptyModels": emptyModels, "unavailable": unavailable,
+		"privacy": privacy, "privacyFailed": privacyFailed}
 }
 
 func walkItems(items []Item, visit func(Item)) {

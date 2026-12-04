@@ -33,6 +33,10 @@ const (
 	// 最近切换与菜单栏文字
 	iconHistory     = "history"
 	iconMenuBarText = "type"
+	// 隐私保护与内存回填字典
+	iconPrivacy = "shield-check"
+	iconDict    = "book-open"
+	iconTrash   = "trash-2"
 )
 
 var menuIcons = loadMenuIcons()

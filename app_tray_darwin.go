@@ -12,6 +12,7 @@ import "C"
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 	"unsafe"
 
@@ -26,10 +27,12 @@ const (
 )
 
 var (
-	darwinTrayActionMu       sync.RWMutex
-	darwinTrayActionHandler  func(tray.Action)
-	darwinTrayCopyHandler    func(string) bool
-	darwinTrayRefreshHandler func()
+	darwinTrayActionMu           sync.RWMutex
+	darwinTrayActionHandler      func(tray.Action)
+	darwinTrayCopyHandler        func(string) bool
+	darwinTrayRevealHandler      func(token, entryID string) (string, error)
+	darwinTrayCopyPrivacyHandler func(token, entryID string) error
+	darwinTrayRefreshHandler     func()
 )
 
 func installTrayPlatformHooks() {
@@ -90,6 +93,19 @@ func inspectDarwinTrayMenuForTest(model tray.PanelModel) []byte {
 	return []byte(C.GoString(out))
 }
 
+func testDarwinRevealCardCopyForTest(token, entryID, masked string) []byte {
+	ctok, cid, cmasked := C.CString(token), C.CString(entryID), C.CString(masked)
+	defer C.free(unsafe.Pointer(ctok))
+	defer C.free(unsafe.Pointer(cid))
+	defer C.free(unsafe.Pointer(cmasked))
+	out := C.trayPanelTestRevealCardCopyForTest(ctok, cid, cmasked)
+	if out == nil {
+		return nil
+	}
+	defer C.free(unsafe.Pointer(out))
+	return []byte(C.GoString(out))
+}
+
 func bindDarwinTrayActionHandler(handler func(tray.Action)) {
 	darwinTrayActionMu.Lock()
 	darwinTrayActionHandler = handler
@@ -111,6 +127,30 @@ func bindDarwinTrayCopyHandler(handler func(string) bool) {
 func unbindDarwinTrayCopyHandler() {
 	darwinTrayActionMu.Lock()
 	darwinTrayCopyHandler = nil
+	darwinTrayActionMu.Unlock()
+}
+
+func bindDarwinTrayRevealHandler(handler func(token, entryID string) (string, error)) {
+	darwinTrayActionMu.Lock()
+	darwinTrayRevealHandler = handler
+	darwinTrayActionMu.Unlock()
+}
+
+func unbindDarwinTrayRevealHandler() {
+	darwinTrayActionMu.Lock()
+	darwinTrayRevealHandler = nil
+	darwinTrayActionMu.Unlock()
+}
+
+func bindDarwinTrayCopyPrivacyHandler(handler func(token, entryID string) error) {
+	darwinTrayActionMu.Lock()
+	darwinTrayCopyPrivacyHandler = handler
+	darwinTrayActionMu.Unlock()
+}
+
+func unbindDarwinTrayCopyPrivacyHandler() {
+	darwinTrayActionMu.Lock()
+	darwinTrayCopyPrivacyHandler = nil
 	darwinTrayActionMu.Unlock()
 }
 
@@ -185,4 +225,78 @@ func goTrayPanelAction(actionJSON *C.char) {
 		return
 	}
 	dispatchDarwinTrayActionJSON(C.GoString(actionJSON))
+}
+
+func dispatchDarwinTrayRevealPrivacyValue(token, entryID string) (string, error) {
+	if token == "" || entryID == "" {
+		return "", errors.New("参数无效")
+	}
+	darwinTrayActionMu.RLock()
+	handler := darwinTrayRevealHandler
+	darwinTrayActionMu.RUnlock()
+	if handler == nil {
+		return "", errors.New("托盘服务未就绪")
+	}
+	return handler(token, entryID)
+}
+
+//export goTrayPanelRevealPrivacyValue
+func goTrayPanelRevealPrivacyValue(token, entryID *C.char) *C.char {
+	if token == nil || entryID == nil {
+		return C.CString(`{"error":"参数无效"}`)
+	}
+	value, err := dispatchDarwinTrayRevealPrivacyValue(C.GoString(token), C.GoString(entryID))
+	payload := struct {
+		Value string `json:"value,omitempty"`
+		Error string `json:"error,omitempty"`
+	}{}
+	if err != nil {
+		payload.Error = err.Error()
+	} else {
+		payload.Value = value
+	}
+	raw, mErr := json.Marshal(payload)
+	if mErr != nil {
+		return C.CString(`{"error":"编码失败"}`)
+	}
+	return C.CString(string(raw))
+}
+
+func dispatchDarwinTrayCopyPrivacyValue(token, entryID string) error {
+	if token == "" || entryID == "" {
+		return errors.New("参数无效")
+	}
+	darwinTrayActionMu.RLock()
+	handler := darwinTrayCopyPrivacyHandler
+	darwinTrayActionMu.RUnlock()
+	if handler == nil {
+		return errors.New("托盘服务未就绪")
+	}
+	return handler(token, entryID)
+}
+
+//export goTrayPanelCopyPrivacyValue
+func goTrayPanelCopyPrivacyValue(token, entryID *C.char) *C.char {
+	if token == nil || entryID == nil {
+		return C.CString(`{"error":"参数无效"}`)
+	}
+	err := dispatchDarwinTrayCopyPrivacyValue(C.GoString(token), C.GoString(entryID))
+	payload := struct {
+		OK         bool   `json:"ok,omitempty"`
+		CopyFailed bool   `json:"copy_failed,omitempty"`
+		Error      string `json:"error,omitempty"`
+	}{}
+	switch {
+	case err == nil:
+		payload.OK = true
+	case errors.Is(err, errTrayCopyFailed):
+		payload.CopyFailed = true
+	default:
+		payload.Error = err.Error()
+	}
+	raw, mErr := json.Marshal(payload)
+	if mErr != nil {
+		return C.CString(`{"error":"编码失败"}`)
+	}
+	return C.CString(string(raw))
 }
