@@ -35,21 +35,12 @@ func RecordFailover(entries []FailoverEntry, key, text string, at time.Time) []F
 
 // recentFailovers：明细只读；不是当天的切换带上日期。这一级没有图标（明细与末尾的跳转同属一级）。
 func recentFailovers(s Snapshot) Item {
-	location := s.Location
-	if location == nil {
-		location = time.Local
-	}
-	today := s.Now.In(location).Format("2006-01-02")
-	rows := make([]Item, 0, len(s.Failovers)+2)
-	for _, e := range s.Failovers {
-		at := e.At.In(location)
-		label := at.Format("15:04")
-		if at.Format("2006-01-02") != today {
-			label = at.Format("01-02 15:04")
-		}
-		label += "  " + e.Text
-		if e.Count > 1 {
-			label += fmt.Sprintf(" ×%d", e.Count)
+	formatted := formatFailovers(s)
+	rows := make([]Item, 0, len(formatted)+2)
+	for _, r := range formatted {
+		label := r.Time + "  " + r.Text
+		if r.Count > 1 {
+			label += fmt.Sprintf(" ×%d", r.Count)
 		}
 		rows = append(rows, info(label))
 	}

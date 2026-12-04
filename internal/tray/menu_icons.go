@@ -52,6 +52,15 @@ func loadMenuIcons() map[string][]byte {
 // MenuIcon 返回菜单项图标（32px、144dpi 的黑色透明图，即 16pt @2x）；未知名称返回 nil。
 func MenuIcon(name string) []byte { return menuIcons[name] }
 
+// MenuIconNames 返回全部内置菜单图标名称，供原生渲染层预注册。
+func MenuIconNames() []string {
+	names := make([]string, 0, len(menuIcons))
+	for name := range menuIcons {
+		names = append(names, name)
+	}
+	return names
+}
+
 func (i Item) withIcon(icon string) Item {
 	i.Icon = icon
 	return i

@@ -74,6 +74,9 @@ type Snapshot struct {
 	EntryEnabled, EntryRunning                          bool
 	EntryMode, EntryQuota, EntryError, EntryListenError string
 	EntryQuotaShort                                     string // 菜单栏文字用：剩余更少的窗口，如「5h 62%」
+	EntryQuotaKnown                                     bool
+	EntryQuota5HLeft, EntryQuota7DLeft                  *float64
+	EntryQuota5HReset, EntryQuota7DReset                bool
 	EntryPort                                           int
 	CodexModels                                         bool
 	CodexRoutingAvailable                               bool
@@ -122,19 +125,8 @@ func choice(label string, checked, disabled bool, action Action) Item {
 	return Item{Label: label, Checked: checked, Checkable: true, Disabled: disabled, Action: action}
 }
 
-func operationSection(mode string) Item {
-	if mode == "manual_fixed" {
-		return info("── 固定 · 不可用时直接失败 ──")
-	}
-	return info("── 优选 · 不可用时回落 ──")
-}
-
 func routingToggle(target string, enabled, available bool) Item {
-	mode := "on"
-	if enabled {
-		mode = "off"
-	}
-	return choice("按模型路由", enabled, !available, Action{Kind: "model_routing", Target: target, Mode: mode})
+	return choice("按模型路由", enabled, !available, modelRoutingAction(target, enabled))
 }
 
 func routingHeader(target string, bindings []Binding, available bool) []Item {

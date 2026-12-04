@@ -20,7 +20,11 @@ type appTray struct {
 	window                                           *application.WebviewWindow
 	native                                           *application.SystemTray
 	menu                                             *application.Menu
-	model                                            []tray.Item // 只由刷新循环读写
+	model                                            []tray.Item     // 非 macOS 面板模式由刷新循环读写
+	panel                                            tray.PanelModel // macOS B1 面板模式由刷新循环读写
+	panelRefresh                                     chan struct{}
+	panelRefreshMu                                   sync.Mutex
+	panelRefreshDone                                 chan struct{} // 已请求或正在读快照的同一次刷新
 	refresh, immediate, open, done                   chan struct{}
 	closed, windowReady, autoQuit, fullscreenClosing atomic.Bool
 	metrics                                          atomic.Pointer[monitor.Metrics]
@@ -60,9 +64,32 @@ func (a *App) setupTray(window *application.WebviewWindow) {
 	a.tray = t
 	t.applyIcon(tray.IconStopped, -1)
 	t.native.SetTooltip("Sinuo · 正在启动")
-	t.appendMenu(t.menu, tray.Build(tray.Snapshot{StartupState: "正在启动"}))
+	if trayUseDarwinPanel {
+		t.panelRefresh = make(chan struct{}, 1)
+		bindDarwinTrayActionHandler(t.handleDarwinPanelAction)
+		bindDarwinTrayCopyHandler(t.copyText)
+		bindDarwinTrayRefreshHandler(t.refreshBeforeOpen)
+		installDarwinTrayMenuHooks()
+		registerDarwinTrayIcons()
+		initial := tray.BuildPanel(tray.Snapshot{StartupState: "正在启动"})
+		t.panel = initial
+		syncDarwinTrayPanel(initial)
+		// Wails 需要至少一项占位来初始化底层 NSMenu 宿主，首次展开前由原生钩子替换为 B1 视图。
+		t.menu.Add("正在启动")
+	} else {
+		t.appendMenu(t.menu, tray.Build(tray.Snapshot{StartupState: "正在启动"}))
+	}
 	t.native.SetMenu(t.menu)
-	if runtime.GOOS != "linux" {
+	if trayUseDarwinPanel {
+		// 常驻菜单由 AppKit 弹出；Wails 兜底弹出时也由原生钩子限时等快照。
+		openFallback := func() {
+			if !t.closed.Load() && !darwinTrayHasPermanentMenu() {
+				t.native.OpenMenu()
+			}
+		}
+		t.native.OnClick(openFallback)
+		t.native.OnRightClick(openFallback)
+	} else if runtime.GOOS != "linux" {
 		t.native.OnClick(func() {
 			if runtime.GOOS == "windows" {
 				t.showWindow("")
@@ -130,6 +157,8 @@ func (t *appTray) refreshLoop() {
 		select {
 		case <-t.done:
 			return
+		case <-t.panelRefresh:
+			t.refreshDarwinPanel(t.snapshot, true)
 		case <-t.open:
 			t.rebuild(true, true)
 		case <-t.immediate:
@@ -147,6 +176,10 @@ func (t *appTray) refreshLoop() {
 }
 
 func (t *appTray) rebuild(open, force bool) {
+	if trayUseDarwinPanel {
+		t.refreshDarwinPanel(t.snapshot, false)
+		return
+	}
 	snapshot := t.snapshot()
 	model := tray.Build(snapshot)
 	tooltip := trayTooltip(model[0].Label, t.setIconStatus(snapshot))
@@ -184,6 +217,100 @@ func (t *appTray) rebuild(open, force bool) {
 		}
 	})
 	t.model, t.tooltip, t.label = model, tooltip, label
+}
+
+func (t *appTray) refreshDarwinPanel(readSnapshot func() tray.Snapshot, onlyIfRequested bool) {
+	t.panelRefreshMu.Lock()
+	if t.panelRefreshDone == nil && !onlyIfRequested {
+		t.panelRefreshDone = make(chan struct{})
+	}
+	done := t.panelRefreshDone
+	t.panelRefreshMu.Unlock()
+	if done == nil {
+		return // 待处理的打开请求已经由其他刷新信号完成。
+	}
+	defer func() {
+		t.panelRefreshMu.Lock()
+		t.panelRefreshDone = nil
+		close(done)
+		t.panelRefreshMu.Unlock()
+	}()
+	if t.closed.Load() {
+		return
+	}
+	snapshot := readSnapshot()
+	panel := tray.BuildPanel(snapshot)
+	if t.closed.Load() {
+		return
+	}
+	if !reflect.DeepEqual(t.panel, panel) {
+		syncDarwinTrayPanel(panel)
+		t.panel = panel
+	}
+
+	statusLine := panel.StatusText
+	if panel.Running && snapshot.Address != "" && !panel.Waiting {
+		statusLine = "代理运行中 · " + snapshot.Address
+	}
+	tooltip := trayTooltip(statusLine, t.setIconStatus(snapshot))
+	label := tray.MenuBarText(snapshot)
+	checkProblems := t.notify != nil && problemsComparable(snapshot)
+	tooltipChanged, labelChanged := tooltip != t.tooltip, label != t.label
+	if !checkProblems && !tooltipChanged && !labelChanged {
+		return
+	}
+	var problems []tray.Problem
+	if checkProblems {
+		problems = tray.Diagnose(snapshot)
+	}
+	// AppKit 可能正在等待这次刷新。菜单模型已经可读，其他 UI 操作异步派发。
+	application.InvokeAsync(func() {
+		if t.closed.Load() {
+			return
+		}
+		if tooltipChanged {
+			t.native.SetTooltip(tooltip)
+		}
+		if labelChanged {
+			t.native.SetLabel(label)
+		}
+		if checkProblems {
+			t.notify.problems(problems)
+		}
+	})
+	t.tooltip, t.label = tooltip, label
+}
+
+func (t *appTray) handleDarwinPanelAction(action tray.Action) {
+	if t.closed.Load() || action.Kind == "" {
+		return
+	}
+	go t.runAction(action)
+}
+
+func (t *appTray) requestPanelRefresh() <-chan struct{} {
+	t.panelRefreshMu.Lock()
+	defer t.panelRefreshMu.Unlock()
+	if t.panelRefreshDone == nil {
+		t.panelRefreshDone = make(chan struct{})
+		t.signal(t.panelRefresh)
+	}
+	return t.panelRefreshDone
+}
+
+// AppKit 等待后台刷新至多 150ms。超时先使用已有模型，后台继续完成同一次刷新。
+func (t *appTray) refreshBeforeOpen() {
+	if t.closed.Load() {
+		return
+	}
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	done := t.requestPanelRefresh()
+	select {
+	case <-done:
+	case <-t.done:
+	case <-timer.C:
+	}
 }
 
 func sameTrayMenuShape(previous, next []tray.Item) bool {
@@ -258,6 +385,17 @@ func setTrayMenuIcon(native *application.MenuItem, name string) {
 	}
 }
 
+func (t *appTray) copyText(text string) bool {
+	if t.closed.Load() || text == "" {
+		return false
+	}
+	if !t.app.wailsApp.Clipboard.SetText(text) {
+		go t.showError(errors.New("复制到剪贴板失败"))
+		return false
+	}
+	return true
+}
+
 func (t *appTray) runAction(action tray.Action) {
 	if t.closed.Load() {
 		return
@@ -268,9 +406,7 @@ func (t *appTray) runAction(action tray.Action) {
 		return
 	case "copy":
 		// 只写剪贴板，不改任何状态，不进写入锁
-		if !t.app.wailsApp.Clipboard.SetText(action.Target) {
-			t.showError(errors.New("复制到剪贴板失败"))
-		}
+		t.copyText(action.Target)
 		return
 	case "quit":
 		t.app.wailsApp.Quit()
@@ -374,6 +510,9 @@ func (t *appTray) activeCount() int {
 
 func (a *App) stopTray() {
 	if a.tray != nil && a.tray.closed.CompareAndSwap(false, true) {
+		unbindDarwinTrayActionHandler()
+		unbindDarwinTrayCopyHandler()
+		unbindDarwinTrayRefreshHandler()
 		close(a.tray.done)
 	}
 }

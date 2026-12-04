@@ -4,19 +4,7 @@ import "fmt"
 
 // Build 不读数据库、不调用 App，也不执行任何写入。
 func Build(s Snapshot) []Item {
-	status := "代理未运行"
-	if s.Recovery {
-		status = "迁移恢复中"
-	}
-	if s.StartupState != "" {
-		status = s.StartupState
-	}
-	if s.Running && !s.Recovery {
-		status = "代理运行中 · " + s.Address
-	}
-	if s.Waiting {
-		status = fmt.Sprintf("退出中，等待 %d 个请求", s.Active)
-	}
+	status, _ := statusTexts(s)
 	items := []Item{info(status).withIcon(iconStatus)}
 	open := navigate("打开 Sinuo", "").withIcon(iconApp)
 	open.Shortcut = "CmdOrCtrl+O"
@@ -50,15 +38,8 @@ func Build(s Snapshot) []Item {
 	if s.MenuBarLabel != "" {
 		items = append(items, menuBarMenu(s))
 	}
-	if s.UpdateVersion != "" {
-		label := "有新版本 " + s.UpdateVersion + "…"
-		switch s.UpdateState {
-		case "downloading", "installing":
-			label = "正在下载 " + s.UpdateVersion + "…"
-		case "ready", "waiting_idle", "restarting":
-			label = "重启以更新到 " + s.UpdateVersion + "…"
-		}
-		items = append(items, navigate(label, "settings-update"))
+	if label, _ := updateTexts(s); label != "" {
+		items = append(items, navigate(label, "settings-update").withIcon(iconInfo))
 	}
 	return append(items, quit)
 }

@@ -111,7 +111,7 @@ func problemsComparable(s tray.Snapshot) bool {
 	return s.Running && !s.Recovery && s.StartupState == "" && s.ClaudeError == "" && s.CodexError == ""
 }
 
-// problems 由菜单重建调用（刷新循环），只在 problemsComparable 时调用。
+// problems 由托盘刷新调用，只处理 problemsComparable 的快照。
 func (n *trayNotify) problems(problems []tray.Problem) {
 	if n == nil || n.service.Load() == nil {
 		return
@@ -176,7 +176,7 @@ func noticeClickTarget(result notifications.NotificationResult) (string, bool) {
 	return target, true
 }
 
-// windowHidden：主窗口已隐藏到托盘或最小化。查询会派发到主线程，只在后台 goroutine 调用。
+// windowHidden 判断主窗口是否已隐藏到托盘或最小化；Wails 在主线程读取窗口状态。
 func (t *appTray) windowHidden() bool {
 	return !t.window.IsVisible() || t.window.IsMinimised()
 }

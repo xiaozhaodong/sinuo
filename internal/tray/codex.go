@@ -2,8 +2,6 @@ package tray
 
 import (
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -31,8 +29,7 @@ func codexGlobalMenu(s Snapshot) Item {
 			label += fmt.Sprintf(" · %s 剩 %.0f%%", name, left)
 		}
 	}
-	items := []Item{choice("自动调度（按编排）", pinned == 0, pinned == 0, Action{Kind: "codex", Mode: "auto"})}
-	items = append(items, accountChoices(s.Accounts, pinned, s.RecentAccountID, s.Now)...)
+	items := choiceEntriesToItems(buildCodexPoolChoiceEntries(s.Accounts, pinned, s.RecentAccountID, s.Now))
 	if len(s.Accounts) == 0 {
 		items = []Item{info("无可用 Codex 账号")}
 	}
@@ -57,44 +54,6 @@ func accountGroup(a Account) int {
 		return 1
 	}
 	return 2
-}
-
-func accountChoices(accounts []Account, pinned, recent int64, now time.Time) []Item {
-	sorted := append([]Account(nil), accounts...)
-	order := nameOrder()
-	sort.SliceStable(sorted, func(i, j int) bool {
-		a, b := sorted[i], sorted[j]
-		if accountGroup(a) != accountGroup(b) {
-			return accountGroup(a) < accountGroup(b)
-		}
-		if a.Priority != b.Priority {
-			return a.Priority < b.Priority
-		}
-		return order.CompareString(strconv.FormatInt(a.ID, 10), strconv.FormatInt(b.ID, 10)) < 0
-	})
-	items, previous := []Item{}, -1
-	for _, a := range sorted {
-		group := accountGroup(a)
-		if group != previous {
-			items = append(items, info([]string{"── 固定到 · 主组 ──", "── 固定到 · 备组 ──", "── 固定到 · 冷备 ──"}[group]))
-			previous = group
-		}
-		label := a.Name + "  " + accountQuota(a)
-		if a.ID == recent && a.ID != pinned {
-			label += " · 最近命中"
-		}
-		if !a.Enabled {
-			label += " · 已停用"
-		}
-		authDisabled := strings.ToLower(strings.TrimSpace(a.State)) == accountAuthDisabled
-		if authDisabled {
-			label += " · 鉴权失效"
-		} else if a.Cooling {
-			label += " · " + withCooldown(cooldownStatus, a.CooldownUntil, now)
-		}
-		items = append(items, choice(label, a.ID == pinned, !a.Enabled || authDisabled, Action{Kind: "codex", Mode: "manual_fixed", ID: a.ID}))
-	}
-	return items
 }
 
 func accountQuota(a Account) string {
@@ -149,34 +108,18 @@ func tightestWindow(a Account) (name string, left float64, ok bool) {
 }
 
 func codexBindings(s Snapshot) []Item {
-	bindings := append([]Binding(nil), s.CodexBindings...)
-	order := nameOrder()
-	sort.SliceStable(bindings, func(i, j int) bool {
-		if (bindings[i].Kind == "search") != (bindings[j].Kind == "search") {
-			return bindings[i].Kind == "search"
-		}
-		return order.CompareString(bindings[i].Name, bindings[j].Name) < 0
-	})
-	accounts := make(map[int64]Account, len(s.Accounts))
-	for _, a := range s.Accounts {
-		accounts[a.ID] = a
-	}
+	enabled, modelCount, _ := sortedCodexBindings(s.CodexBindings)
+	accounts := accountsByID(s.Accounts)
 	items := []Item{}
-	modelCount := 0
-	for _, b := range bindings {
-		if !b.Enabled {
-			continue
-		}
+	for _, b := range enabled {
 		target := ""
 		if b.TargetID != 0 {
 			target = modelAccountName(accounts, b.TargetID)
 		}
-		choices := append(modelAccountChoices(b, accounts, s.Now), separator(), navigate("管理模型映射…", "codex-model-routing"))
+		choices := append(choiceEntriesToItems(buildCodexModelChoiceEntries(b, accounts, s.Now)), separator(), navigate("管理模型映射…", "codex-model-routing"))
 		icon := iconModel
 		if b.Kind == "search" {
 			icon = iconWebTools
-		} else {
-			modelCount++
 		}
 		items = append(items, Item{Label: b.Name + "  " + routeLabel(b.Mode, target, ""), Icon: icon,
 			Children: scopeNote("Codex", s.codexEntrySubscription(), choices)})
@@ -192,30 +135,6 @@ func modelAccountName(accounts map[int64]Account, id int64) string {
 		return account.Name
 	}
 	return fmt.Sprintf("账号 %d", id)
-}
-
-func modelAccountChoices(b Binding, accounts map[int64]Account, now time.Time) []Item {
-	items := []Item{choice("自动调度", b.Mode == "auto", b.Mode == "auto", Action{Kind: "codex_binding", ID: b.ID, Mode: "auto"})}
-	for _, mode := range []string{"manual_preferred", "manual_fixed"} {
-		items = append(items, operationSection(mode))
-		targets := []Item{}
-		for _, id := range b.AccountIDs {
-			account, exists := accounts[id]
-			paused := false
-			if enabled, ok := b.MemberEnabled[id]; ok {
-				paused = !enabled
-			}
-			label := fmt.Sprintf("%s #%d · %s", modelAccountName(accounts, id), id, modelAccountState(account, exists, paused, now))
-			// 与 CodexModelRoutingSwitcher 一致：仅暂停成员不能优选，其他状态由写入 API 校验。
-			targets = append(targets, choice(label, b.Mode == mode && b.TargetID == id, mode == "manual_preferred" && paused,
-				Action{Kind: "codex_binding", ID: b.ID, Mode: mode, Target: strconv.FormatInt(id, 10)}))
-		}
-		if len(targets) == 0 {
-			targets = append(targets, info("未选择任何账号"))
-		}
-		items = append(items, targets...)
-	}
-	return items
 }
 
 func modelAccountState(a Account, exists, paused bool, now time.Time) string {

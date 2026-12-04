@@ -61,6 +61,12 @@ func (t *appTray) snapshot() tray.Snapshot {
 	if entry.Enabled && entry.Mode == "subscription" {
 		quota := a.GetClaudeSubscriptionRateLimit()
 		s.EntryQuota, s.EntryQuotaShort = trayClaudeQuota(quota, s.Now), trayClaudeQuotaShort(quota, s.Now)
+		if quota != nil && (quota.Headers != nil || quota.Usage != nil) {
+			left, reset := trayClaudeQuotaWindows(quota, s.Now)
+			s.EntryQuotaKnown = true
+			s.EntryQuota5HLeft, s.EntryQuota7DLeft = left[0], left[1]
+			s.EntryQuota5HReset, s.EntryQuota7DReset = reset[0], reset[1]
+		}
 	}
 	t.readCodexEntry(&s)
 	if s.CodexError == "" {
