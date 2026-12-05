@@ -88,15 +88,14 @@ type PanelRouteRow struct {
 	SubItems  []PanelSubItem `json:"sub_items,omitempty"`
 }
 
-// PanelEntry 是独立入口行（运行中内联两段热切；停用带启用按钮或模式子菜单；异常只读或展开详情）。
+// PanelEntry 是独立入口行（运行中内联两段热切；停用展开原生模式/启用子菜单；异常只读或展开详情）。
 type PanelEntry struct {
 	Title      string         `json:"title"`
 	Port       string         `json:"port,omitempty"`
-	Kind       string         `json:"kind"` // segmented | button | submenu | link | error
+	Kind       string         `json:"kind"` // segmented | submenu | link | error
 	StatusText string         `json:"status_text,omitempty"`
 	ModeText   string         `json:"mode_text,omitempty"`
 	Segments   []PanelSegment `json:"segments,omitempty"`
-	ButtonText string         `json:"button_text,omitempty"`
 	Action     *Action        `json:"action,omitempty"`
 	SubItems   []PanelSubItem `json:"sub_items,omitempty"`
 }
@@ -569,8 +568,22 @@ func buildPanelCodexEntry(s Snapshot) *PanelEntry {
 		nav := Action{Kind: "navigate", Target: "codex-access"}
 		return &PanelEntry{Title: "Codex 入口", Port: port, Kind: "link", StatusText: s.CodexEntryLabel, Action: &nav}
 	case CodexEntryStopped:
-		act := Action{Kind: "codex_entry_enable", ID: s.CodexEntryRevision}
-		return &PanelEntry{Title: "Codex 入口", Port: port, Kind: "button", StatusText: "已停用", ButtonText: "启用", Action: &act}
+		subAct := Action{Kind: "codex_entry", Mode: "subscription", ID: s.CodexEntryRevision}
+		poolAct := Action{Kind: "codex_entry", Mode: "pool", ID: s.CodexEntryRevision}
+		enAct := Action{Kind: "codex_entry_enable", ID: s.CodexEntryRevision}
+		modeText := ""
+		if s.CodexEntryMode == "subscription" || s.CodexEntryMode == "pool" {
+			modeText = CodexEntryModeLabel(s.CodexEntryMode)
+		}
+		return &PanelEntry{
+			Title: "Codex 入口", Port: port, Kind: "submenu", StatusText: "已停用", ModeText: modeText,
+			SubItems: []PanelSubItem{
+				{Title: "订阅直通", Icon: modeIcon("subscription", iconPool), Checked: s.CodexEntryMode == "subscription", Disabled: true, Action: &subAct},
+				{Title: "账号池", Icon: modeIcon("pool", iconPool), Checked: s.CodexEntryMode == "pool", Disabled: true, Action: &poolAct},
+				{Separator: true},
+				{Title: "启用入口…", Icon: iconEnable, Action: &enAct},
+			},
+		}
 	default:
 		subAct := Action{Kind: "codex_entry", Mode: "subscription", ID: s.CodexEntryRevision}
 		poolAct := Action{Kind: "codex_entry", Mode: "pool", ID: s.CodexEntryRevision}
@@ -656,8 +669,7 @@ func buildPanelMore(s Snapshot) (title, badge string, items []PanelSubItem) {
 			},
 		})
 	}
-	switch s.CodexEntryState {
-	case CodexEntryReady:
+	if s.CodexEntryState == CodexEntryReady {
 		subAct := Action{Kind: "codex_entry", Mode: "subscription", ID: s.CodexEntryRevision}
 		poolAct := Action{Kind: "codex_entry", Mode: "pool", ID: s.CodexEntryRevision}
 		disAct := Action{Kind: "codex_entry_disable", ID: s.CodexEntryRevision}
@@ -671,13 +683,6 @@ func buildPanelMore(s Snapshot) (title, badge string, items []PanelSubItem) {
 				{Separator: true},
 				{Title: "停用入口…", Icon: iconDisable, Action: &disAct},
 			},
-		})
-	case CodexEntryStopped:
-		enAct := Action{Kind: "codex_entry_enable", ID: s.CodexEntryRevision}
-		routingAndEntries = append(routingAndEntries, PanelSubItem{
-			Title:  "启用 Codex 入口…",
-			Icon:   iconEnable,
-			Action: &enAct,
 		})
 	}
 	if privacyMore := buildPanelPrivacyMoreItem(s); privacyMore != nil {

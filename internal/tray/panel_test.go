@@ -144,6 +144,46 @@ func TestBuildPanel_DisabledClaudeEntryAllowsModeSwitchBeforeEnable(t *testing.T
 	}
 }
 
+func TestBuildPanel_StoppedCodexEntryMatchesClaudeSubmenuStyle(t *testing.T) {
+	s := runningSnapshot()
+	s.CodexEntryState, s.CodexEntryMode, s.CodexEntryPort, s.CodexEntryRevision = CodexEntryStopped, "subscription", 28088, 12
+
+	p := BuildPanel(s)
+	entry := p.Codex.Entry
+	if entry == nil || entry.Kind != "submenu" || entry.Port != ":28088" || entry.StatusText != "已停用" || entry.ModeText != "订阅直通" {
+		t.Fatalf("停用态 Codex 入口应与 Claude 一致展示已停用+模式并展开子菜单: %+v", entry)
+	}
+	hasSub := slices.ContainsFunc(entry.SubItems, func(it PanelSubItem) bool {
+		return it.Title == "订阅直通" && it.Checked && it.Disabled && it.Action != nil &&
+			*it.Action == (Action{Kind: "codex_entry", Mode: "subscription", ID: 12})
+	})
+	hasPool := slices.ContainsFunc(entry.SubItems, func(it PanelSubItem) bool {
+		return it.Title == "账号池" && !it.Checked && it.Disabled && it.Action != nil &&
+			*it.Action == (Action{Kind: "codex_entry", Mode: "pool", ID: 12})
+	})
+	hasEnable := slices.ContainsFunc(entry.SubItems, func(it PanelSubItem) bool {
+		return it.Title == "启用入口…" && !it.Disabled && it.Action != nil &&
+			*it.Action == (Action{Kind: "codex_entry_enable", ID: 12})
+	})
+	if !hasSub || !hasPool || !hasEnable {
+		t.Fatalf("停用态 Codex 入口子菜单应只读展示已保存模式并提供启用: %+v", entry.SubItems)
+	}
+	if slices.ContainsFunc(p.MoreItems, func(it PanelSubItem) bool {
+		return it.Action != nil && it.Action.Kind == "codex_entry_enable"
+	}) {
+		t.Fatalf("停用态 Codex 入口已为顶层原生子菜单，更多菜单不应重复出现启用项: %+v", p.MoreItems)
+	}
+
+	s.CodexEntryMode = "pool"
+	if entry = BuildPanel(s).Codex.Entry; entry == nil || entry.ModeText != "账号池" {
+		t.Fatalf("账号池停用态应保留账号池模式标签: %+v", entry)
+	}
+	s.CodexEntryMode = ""
+	if entry = BuildPanel(s).Codex.Entry; entry == nil || entry.ModeText != "" {
+		t.Fatalf("未知模式时停用态 ModeText 应留空以避免展示未知模式: %+v", entry)
+	}
+}
+
 func TestBuildPanel_CodexPinnedAccountStatus(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {

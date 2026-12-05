@@ -994,7 +994,7 @@ static void sAttachActionToMenuItem(NSMenuItem *item, NSDictionary *actionDict) 
 @end
 
 // ============================================================
-// 5. 独立入口行（B1 控制中心风胶囊分段滑块 / 启用按钮）
+// 5. 独立入口行（运行态 B1 控制中心风胶囊分段滑块）
 // ============================================================
 
 @interface SinuoSegmentButton : SinuoActionButton
@@ -1118,7 +1118,6 @@ static void sAttachActionToMenuItem(NSMenuItem *item, NSDictionary *actionDict) 
 @interface SinuoEntryView : NSView
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *port;
-@property (nonatomic, copy) NSString *statusText;
 @property (nonatomic, strong) NSView *trailingControl;
 @end
 
@@ -1159,15 +1158,6 @@ static void sAttachActionToMenuItem(NSMenuItem *item, NSDictionary *actionDict) 
         };
         NSSize ps = [self.port sizeWithAttributes:pAttrs];
         [self.port drawAtPoint:NSMakePoint(nextX, sAlignHalf((h - ps.height) / 2.0) + 0.5) withAttributes:pAttrs];
-        nextX += ps.width + 6.0;
-    }
-    if (self.statusText.length > 0) {
-        NSDictionary *sAttrs = @{
-            NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular],
-            NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
-        };
-        NSSize ss = [self.statusText sizeWithAttributes:sAttrs];
-        [self.statusText drawAtPoint:NSMakePoint(nextX, sAlignHalf((h - ss.height) / 2.0)) withAttributes:sAttrs];
     }
 }
 
@@ -1175,28 +1165,12 @@ static void sAttachActionToMenuItem(NSMenuItem *item, NSDictionary *actionDict) 
     SinuoEntryView *v = [[SinuoEntryView alloc] initWithFrame:NSMakeRect(0, 0, kPanelWidth, 31.0)];
     v.title = sStr(entry, @"title");
     v.port = sStr(entry, @"port");
-    NSString *kind = sStr(entry, @"kind");
-
-    if ([kind isEqualToString:@"segmented"]) {
-        NSArray *segs = sArr(entry, @"segments");
-        if (segs.count >= 2) {
-            SinuoSegmentedControl *ctrl = [SinuoSegmentedControl controlWithSegments:segs
-                                                                               label:[NSString stringWithFormat:@"%@ 模式切换", v.title]];
-            v.trailingControl = ctrl;
-            [v addSubview:ctrl];
-        }
-    } else if ([kind isEqualToString:@"button"]) {
-        v.statusText = sStr(entry, @"status_text");
-        NSDictionary *act = sDict(entry, @"action");
-        NSString *btnText = sStr(entry, @"button_text");
-        SinuoPillButton *btn = [[SinuoPillButton alloc] initWithFrame:NSMakeRect(kPanelWidth - kSidePad - 52.0, 4.5, 52.0, 22.0)];
-        btn.pillText = btnText;
-        btn.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", btnText, v.title];
-        btn.onPress = ^(SinuoActionButton *sender) { sTriggerAndClose(sender, act); };
-        v.trailingControl = btn;
-        [v addSubview:btn];
-    } else {
-        v.statusText = sStr(entry, @"status_text");
+    NSArray *segs = sArr(entry, @"segments");
+    if (segs.count >= 2) {
+        SinuoSegmentedControl *ctrl = [SinuoSegmentedControl controlWithSegments:segs
+                                                                           label:[NSString stringWithFormat:@"%@ 模式切换", v.title]];
+        v.trailingControl = ctrl;
+        [v addSubview:ctrl];
     }
     [v layout];
     return v;
@@ -1639,6 +1613,56 @@ static void sClearAllRevealedPrivacyValues(void) {
 // 原生子菜单与右对齐路由行构建器
 // ============================================================
 
+@interface SinuoPortTagCell : NSTextAttachmentCell
+@property (nonatomic, copy) NSString *portText;
+@property (nonatomic, strong) NSFont *portFont;
+@property (nonatomic, assign) BOOL itemDisabled;
+@property (nonatomic, weak) NSMenuItem *menuItem;
+@property (nonatomic, assign) CGFloat leadingGap;
+@property (nonatomic, assign) CGFloat lineHeight;
+@property (nonatomic, assign) CGFloat mainCapHeight;
+@property (nonatomic, assign) CGFloat mainDescender;
+@end
+
+@implementation SinuoPortTagCell
+
+- (NSSize)measurePort {
+    if (self.portText.length == 0 || !self.portFont) return NSZeroSize;
+    return [self.portText sizeWithAttributes:@{NSFontAttributeName: self.portFont}];
+}
+
+- (NSSize)cellSize {
+    NSSize ps = [self measurePort];
+    CGFloat w = ps.width > 0.0 ? self.leadingGap + ceil(ps.width) : 0.0;
+    CGFloat h = self.lineHeight > 0.0 ? self.lineHeight : 16.0;
+    return NSMakeSize(MAX(1.0, w), h);
+}
+
+- (NSPoint)cellBaselineOffset {
+    return NSMakePoint(0.0, self.mainDescender);
+}
+
+- (BOOL)wantsToTrackMouse { return NO; }
+
+- (void)drawWithFrame:(NSRect)frame inView:(NSView *)view {
+    (void)view;
+    if (self.portText.length == 0 || !self.portFont) return;
+    BOOL highlighted = self.menuItem.highlighted;
+    NSSize ps = [self measurePort];
+    CGFloat baselineY = NSMaxY(frame) + self.mainDescender;
+    CGFloat opticalCenterY = baselineY - self.mainCapHeight / 2.0;
+    CGFloat textY = sAlignHalf(opticalCenterY - ps.height / 2.0);
+    NSColor *color = highlighted
+        ? [[NSColor selectedMenuItemTextColor] colorWithAlphaComponent:0.80]
+        : (self.itemDisabled ? [NSColor disabledControlTextColor] : [NSColor tertiaryLabelColor]);
+    [self.portText drawAtPoint:NSMakePoint(frame.origin.x + self.leadingGap, textY) withAttributes:@{
+        NSFontAttributeName: self.portFont,
+        NSForegroundColorAttributeName: color,
+    }];
+}
+
+@end
+
 @interface SinuoRouteValueCell : NSTextAttachmentCell
 @property (nonatomic, copy) NSString *modeText;
 @property (nonatomic, strong) NSFont *modeFont;
@@ -1844,7 +1868,7 @@ static NSMenu *sBuildSubmenu(NSArray<NSDictionary *> *items, BOOL dark) {
 }
 
 static NSMenuItem *sBuildRouteMenuItem(NSDictionary *row, BOOL dark, CGFloat badgeColumnWidth, BOOL usePill) {
-    NSString *name = sStr(row, @"name"), *mode = sStr(row, @"mode"), *value = sStr(row, @"value");
+    NSString *name = sStr(row, @"name"), *port = sStr(row, @"port"), *mode = sStr(row, @"mode"), *value = sStr(row, @"value");
     NSString *valueTone = sStr(row, @"value_tone"), *badge = sStr(row, @"badge");
     NSString *iconName = sStr(row, @"icon"), *tint = sStr(row, @"tint");
     BOOL disabled = sBool(row, @"disabled");
@@ -1852,12 +1876,17 @@ static NSMenuItem *sBuildRouteMenuItem(NSDictionary *row, BOOL dark, CGFloat bad
     NSArray *subItems = sArr(row, @"sub_items");
     BOOL cascade = subItems.count > 0;
 
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:name action:nil keyEquivalent:@""];
+    NSString *lineName = sMenuLine(name);
+    NSString *linePort = sMenuLine(port);
+    NSString *fullName = linePort.length > 0 ? [NSString stringWithFormat:@"%@ %@", name, port] : name;
+
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:fullName action:nil keyEquivalent:@""];
     item.enabled = !disabled;
     item.image = sBadgeGlyphIcon(iconName, tint, dark);
     sApplyMenuItemVisibility(item);
 
     NSFont *mainFont = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    NSFont *portFont = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
     NSFont *modeFont = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
     BOOL warning = [valueTone isEqualToString:@"warn"];
     BOOL fixed = [valueTone isEqualToString:@"fixed"];
@@ -1871,10 +1900,10 @@ static NSMenuItem *sBuildRouteMenuItem(NSDictionary *row, BOOL dark, CGFloat bad
     // 在右列胶囊与原生级联箭头之间保留约 8pt 间距（与 B1 Demo 比例一致），AppKit 仍按制表位计算菜单宽度。
     CGFloat trailingSpace = (cascade || (pill && badge.length == 0)) ? 18.5 + badgeColumnWidth : 0.0;
     CGFloat columnGap = 12.0;
-    NSString *lineName = sMenuLine(name);
     NSString *displayMode = sMenuLine(mode);
     NSString *displayValue = sMenuLine(value);
-    CGFloat minNameWidth = MIN(96.0, ceil([lineName sizeWithAttributes:@{NSFontAttributeName: mainFont}].width));
+    CGFloat lineNameWidth = ceil([lineName sizeWithAttributes:@{NSFontAttributeName: mainFont}].width);
+    CGFloat minNameWidth = MIN(96.0, lineNameWidth);
     CGFloat modeWidth = displayMode.length > 0 ? ceil([displayMode sizeWithAttributes:@{NSFontAttributeName: modeFont}].width) : 0.0;
     CGFloat modeGap = (displayMode.length > 0 && displayValue.length > 0) ? (pill ? 5.0 : 6.0) : 0.0;
     CGFloat pillPadTotal = pill ? kRoutePillPadX * 2.0 : 0.0;
@@ -1904,16 +1933,28 @@ static NSMenuItem *sBuildRouteMenuItem(NSDictionary *row, BOOL dark, CGFloat bad
     CGFloat rightW = modeWidth + finalModeGap + finalValW;
     NSString *displayBadge = sMenuLine(badge);
     CGFloat nameWidth = rightW > 0.0 ? MIN(tabLoc - 5.0, tabLoc + trailingSpace - rightW - columnGap) : tabLoc;
-    NSString *displayName = sTruncateToWidth(lineName, mainFont, nameWidth);
+    CGFloat portGap = 6.0;
+    CGFloat portWidth = linePort.length > 0 ? ceil([linePort sizeWithAttributes:@{NSFontAttributeName: portFont}].width) : 0.0;
+    NSString *displayPort = linePort;
+    CGFloat nameAvail = nameWidth;
+    if (displayPort.length > 0) {
+        if (portGap + portWidth + lineNameWidth <= nameWidth) {
+            nameAvail = nameWidth - portGap - portWidth;
+        } else {
+            displayPort = @"";
+        }
+    }
+    NSString *displayName = sTruncateToWidth(lineName, mainFont, nameAvail);
 
-    BOOL truncated = ![name isEqualToString:displayName] || ![value isEqualToString:displayValue] || ![badge isEqualToString:displayBadge];
-    if (cascade || truncated) {
-        NSMutableArray<NSString *> *fullText = [NSMutableArray arrayWithObject:name];
+    BOOL hasAttachment = displayPort.length > 0 || displayMode.length > 0 || displayValue.length > 0;
+    BOOL truncated = ![name isEqualToString:displayName] || ![port isEqualToString:displayPort] || ![value isEqualToString:displayValue] || ![badge isEqualToString:displayBadge];
+    if (cascade || truncated || hasAttachment) {
+        NSMutableArray<NSString *> *fullText = [NSMutableArray arrayWithObject:fullName];
         if (mode.length > 0 && value.length > 0) [fullText addObject:[NSString stringWithFormat:@"%@ · %@", mode, value]];
         else if (mode.length > 0 || value.length > 0) [fullText addObject:mode.length > 0 ? mode : value];
         if (badge.length > 0) [fullText addObject:badge];
         if (truncated) item.toolTip = [fullText componentsJoinedByString:@"\n"];
-        if (cascade) item.accessibilityTitle = [fullText componentsJoinedByString:@"，"];
+        item.accessibilityTitle = [fullText componentsJoinedByString:@"，"];
     }
 
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
@@ -1925,6 +1966,21 @@ static NSMenuItem *sBuildRouteMenuItem(NSDictionary *row, BOOL dark, CGFloat bad
         NSForegroundColorAttributeName: disabled ? [NSColor disabledControlTextColor] : [NSColor labelColor],
         NSParagraphStyleAttributeName: ps,
     }];
+    if (displayPort.length > 0) {
+        NSTextAttachment *portAttachment = [[NSTextAttachment alloc] init];
+        SinuoPortTagCell *portCell = [[SinuoPortTagCell alloc] initTextCell:displayPort];
+        portCell.portText = displayPort;
+        portCell.portFont = portFont;
+        portCell.itemDisabled = disabled;
+        portCell.menuItem = item;
+        portCell.leadingGap = portGap;
+        portCell.lineHeight = ceil(mainFont.ascender - mainFont.descender);
+        portCell.mainCapHeight = mainFont.capHeight;
+        portCell.mainDescender = mainFont.descender;
+        portAttachment.attachmentCell = portCell;
+        [attr appendAttributedString:[NSAttributedString attributedStringWithAttachment:portAttachment]];
+        [attr addAttribute:NSParagraphStyleAttributeName value:ps range:NSMakeRange(0, attr.length)];
+    }
     if (displayMode.length > 0 || displayValue.length > 0) {
         [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@"\t" attributes:@{NSFontAttributeName: mainFont, NSParagraphStyleAttributeName: ps}]];
         NSTextAttachment *attachment = [[NSTextAttachment alloc] init];
@@ -1995,17 +2051,16 @@ static void sAddSectionToMenu(NSMenu *menu, NSDictionary *sec, BOOL dark, CGFloa
     NSDictionary *entry = sDict(sec, @"entry");
     if (!entry) return;
     NSString *kind = sStr(entry, @"kind");
-    if ([kind isEqualToString:@"segmented"] || [kind isEqualToString:@"button"]) {
+    if ([kind isEqualToString:@"segmented"]) {
         sAddCustomViewItem(menu, [SinuoEntryView viewWithEntry:entry], YES);
     } else if ([kind isEqualToString:@"submenu"]) {
         NSString *entryTitle = sStr(entry, @"title");
         NSString *port = sStr(entry, @"port");
-        NSString *displayName = port.length ? [NSString stringWithFormat:@"%@ %@", entryTitle, port] : entryTitle;
         NSString *statusText = sStr(entry, @"status_text");
         NSString *modeText = sStr(entry, @"mode_text");
         NSArray *sub = sArr(entry, @"sub_items");
         [menu addItem:sBuildRouteMenuItem(@{
-            @"icon": @"plug", @"tint": @"", @"name": displayName,
+            @"icon": @"plug", @"tint": @"", @"name": entryTitle, @"port": port,
             @"mode": modeText.length ? statusText : @"",
             @"value": modeText.length ? modeText : statusText,
             @"value_tone": @"",
@@ -2013,14 +2068,14 @@ static void sAddSectionToMenu(NSMenu *menu, NSDictionary *sec, BOOL dark, CGFloa
         }, dark, badgeColumnWidth, YES)];
     } else if ([kind isEqualToString:@"link"]) {
         [menu addItem:sBuildRouteMenuItem(@{
-            @"icon": @"plug", @"tint": @"", @"name": sStr(entry, @"title"),
+            @"icon": @"plug", @"tint": @"", @"name": sStr(entry, @"title"), @"port": sStr(entry, @"port"),
             @"value": sStr(entry, @"status_text"), @"value_tone": @"warn",
             @"action": sDict(entry, @"action") ?: @{},
         }, dark, badgeColumnWidth, YES)];
     } else {
         NSArray *sub = sArr(entry, @"sub_items");
         [menu addItem:sBuildRouteMenuItem(@{
-            @"icon": @"plug", @"tint": @"warn", @"name": sStr(entry, @"title"),
+            @"icon": @"plug", @"tint": @"warn", @"name": sStr(entry, @"title"), @"port": sStr(entry, @"port"),
             @"value": sStr(entry, @"status_text"), @"value_tone": @"warn",
             @"disabled": @(sub.count == 0), @"sub_items": sub ?: @[],
         }, dark, badgeColumnWidth, YES)];
@@ -2399,8 +2454,26 @@ static NSArray<NSDictionary *> *sSerializeMenuForTest(NSMenu *menu) {
             performedJSON = gCapturedActionForTest ?: @"";
             gCapturedActionForTest = nil;
         }
+        __block NSString *portTag = @"";
+        if (it.attributedTitle != nil) {
+            [it.attributedTitle enumerateAttribute:NSAttachmentAttributeName
+                                           inRange:NSMakeRange(0, it.attributedTitle.length)
+                                           options:0
+                                        usingBlock:^(id val, NSRange range, BOOL *stop) {
+                (void)range;
+                if ([val isKindOfClass:[NSTextAttachment class]]) {
+                    id cell = [(NSTextAttachment *)val attachmentCell];
+                    if ([cell isKindOfClass:[SinuoPortTagCell class]]) {
+                        portTag = ((SinuoPortTagCell *)cell).portText ?: @"";
+                        *stop = YES;
+                    }
+                }
+            }];
+        }
         NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:@{
             @"title": it.title ?: @"",
+            @"accessibility_title": it.accessibilityTitle ?: @"",
+            @"port_tag": portTag,
             @"enabled": @((BOOL)it.enabled),
             @"hidden": @((BOOL)it.hidden),
             @"allows_key_when_hidden": @((BOOL)it.allowsKeyEquivalentWhenHidden),

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -244,6 +245,8 @@ func TestTray_DarwinOpenTimeoutReusesBackgroundSnapshot(t *testing.T) {
 
 type darwinMenuItemReport struct {
 	Title               string                 `json:"title"`
+	AccessibilityTitle  string                 `json:"accessibility_title"`
+	PortTag             string                 `json:"port_tag"`
 	Enabled             bool                   `json:"enabled"`
 	Hidden              bool                   `json:"hidden"`
 	AllowsKeyWhenHidden bool                   `json:"allows_key_when_hidden"`
@@ -398,6 +401,14 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 		t.Fatalf("运行态应配置原生隐藏 ⌘O/⌘Q 菜单项: %+v", running.Items)
 	}
 
+	// 停用态 Claude Code 入口应为顶层原生子菜单，并带等宽端口样式
+	if !slices.ContainsFunc(running.Items, func(it darwinMenuItemReport) bool {
+		return it.ViewClass == "" && strings.HasPrefix(it.Title, "Claude Code") &&
+			it.PortTag == ":18088" && it.AccessibilityTitle == "Claude Code :18088，已停用 · 订阅直通" && len(it.Submenu) > 0
+	}) {
+		t.Fatalf("停用态 Claude Code 入口应为原生子菜单并渲染端口标签: %+v", running.Items)
+	}
+
 	// 单步告警直接为顶层原生可执行菜单项（无 custom view），方向键 + 回车/空格原生触发
 	if !slices.ContainsFunc(running.Items, func(it darwinMenuItemReport) bool {
 		return it.ViewClass == "" && !it.Hidden && it.Enabled && it.PerformedJSON != "" &&
@@ -434,7 +445,7 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 		}
 	}
 
-	// 3. Claude Code 运行中与 Codex 停用态：在「更多」中同样有原生可执行的模式切换与启用项；不可用的 Codex 模型路由项保持禁用。
+	// 3. Claude Code 运行中与 Codex 停用态：运行中入口在「更多」中保留原生动作；停用态 Codex 入口直接为顶层原生子菜单并带端口标签；不可用的 Codex 模型路由项保持禁用。
 	mixed := inspectDarwinMenu(t, tray.Snapshot{
 		Running:               true,
 		EntryEnabled:          true,
@@ -443,10 +454,27 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 		EntryPort:             18088,
 		CodexRoutingAvailable: false,
 		CodexEntryState:       tray.CodexEntryStopped,
+		CodexEntryMode:        "subscription",
 		CodexEntryPort:        28088,
 		CodexEntryRevision:    11,
 	})
 	assertNoCustomViewOuterActions(t, mixed.Items)
+	codexIdx := slices.IndexFunc(mixed.Items, func(it darwinMenuItemReport) bool {
+		return it.ViewClass == "" && strings.HasPrefix(it.Title, "Codex 入口") &&
+			it.PortTag == ":28088" && it.AccessibilityTitle == "Codex 入口 :28088，已停用 · 订阅直通" && len(it.Submenu) > 0
+	})
+	if codexIdx < 0 {
+		t.Fatalf("停用态 Codex 入口应与 Claude 一致为顶层原生子菜单并渲染端口标签: %+v", mixed.Items)
+	}
+	codexSub := mixed.Items[codexIdx].Submenu
+	if !slices.ContainsFunc(codexSub, func(it darwinMenuItemReport) bool { return it.Title == "订阅直通" && !it.Enabled }) ||
+		!slices.ContainsFunc(codexSub, func(it darwinMenuItemReport) bool { return it.Title == "账号池" && !it.Enabled }) ||
+		!slices.ContainsFunc(codexSub, func(it darwinMenuItemReport) bool {
+			return it.Title == "启用入口…" && it.Enabled && it.PerformedJSON != "" &&
+				decodeReportAction(t, it.PerformedJSON) == (tray.Action{Kind: "codex_entry_enable", ID: 11})
+		}) {
+		t.Fatalf("停用态 Codex 子菜单应只读显示模式并原生可执行启用: %+v", codexSub)
+	}
 	for _, want := range []tray.Action{
 		{Kind: "entry", Mode: "endpoint"},
 		{Kind: "entry_disable"},
@@ -456,7 +484,65 @@ func TestTray_DarwinMenuKeyboardActionsAndShortcuts(t *testing.T) {
 			t.Fatalf("混合状态下缺少原生可执行动作 %+v", want)
 		}
 	}
-	if findNativePerformedAction(t, mixed.Items, tray.Action{Kind: "model_routing", Target: "codex", Mode: "on"}) {
-		t.Fatal("Codex 按模型路由不可用时，原生菜单项不得启用")
+	for _, forbidden := range []tray.Action{
+		{Kind: "codex_entry", Mode: "subscription", ID: 11},
+		{Kind: "codex_entry", Mode: "pool", ID: 11},
+		{Kind: "model_routing", Target: "codex", Mode: "on"},
+	} {
+		if findNativePerformedAction(t, mixed.Items, forbidden) {
+			t.Fatalf("禁用或不可用动作不得原生可执行: %+v", forbidden)
+		}
+	}
+
+	// 4. 异常/链接态入口：Claude 监听失败（error+子菜单）与 Codex 不可用（link 非级联）均应透传端口并保留完整无障碍标题。
+	degraded := inspectDarwinMenu(t, tray.Snapshot{
+		Running:          true,
+		EntryEnabled:     true,
+		EntryRunning:     false,
+		EntryMode:        "subscription",
+		EntryPort:        18088,
+		EntryListenError: "端口 18088 已被占用",
+		CodexEntryState:  tray.CodexEntryUnavailable,
+		CodexEntryLabel:  "尚未完成设置",
+		CodexEntryPort:   28088,
+	})
+	assertNoCustomViewOuterActions(t, degraded.Items)
+	if !slices.ContainsFunc(degraded.Items, func(it darwinMenuItemReport) bool {
+		return it.ViewClass == "" && strings.HasPrefix(it.Title, "Claude Code") &&
+			it.PortTag == ":18088" && it.AccessibilityTitle == "Claude Code :18088，监听失败" && len(it.Submenu) > 0
+	}) {
+		t.Fatalf("Claude 监听失败入口应透传端口标签并保留无障碍标题: %+v", degraded.Items)
+	}
+	if !slices.ContainsFunc(degraded.Items, func(it darwinMenuItemReport) bool {
+		return it.ViewClass == "" && strings.HasPrefix(it.Title, "Codex 入口") &&
+			it.PortTag == ":28088" && it.AccessibilityTitle == "Codex 入口 :28088，尚未完成设置" &&
+			len(it.Submenu) == 0 && it.PerformedJSON != "" &&
+			decodeReportAction(t, it.PerformedJSON) == (tray.Action{Kind: "navigate", Target: "codex-access"})
+	}) {
+		t.Fatalf("Codex 不可用链接入口应透传端口标签、保留无障碍标题并可跳转: %+v", degraded.Items)
+	}
+
+	// 5. 无端口的非级联错误项与极端长状态文案（窄宽度藏端口保入口名）均不得丢失无障碍标题。
+	const longStatus = "一个非常长的异常状态描述用于验证窄宽度隐藏端口不截断入口名"
+	narrow := inspectDarwinMenu(t, tray.Snapshot{
+		Running:         true,
+		EntryError:      "读取配置失败",
+		EntryPort:       0,
+		CodexEntryState: tray.CodexEntryUnavailable,
+		CodexEntryLabel: longStatus,
+		CodexEntryPort:  28088,
+	})
+	assertNoCustomViewOuterActions(t, narrow.Items)
+	if !slices.ContainsFunc(narrow.Items, func(it darwinMenuItemReport) bool {
+		return it.ViewClass == "" && strings.HasPrefix(it.Title, "Claude Code") &&
+			it.PortTag == "" && !it.Enabled && it.AccessibilityTitle == "Claude Code，读取失败"
+	}) {
+		t.Fatalf("无端口的非级联错误入口仍应保留包含右列状态的无障碍标题: %+v", narrow.Items)
+	}
+	if !slices.ContainsFunc(narrow.Items, func(it darwinMenuItemReport) bool {
+		return it.ViewClass == "" && strings.HasPrefix(it.Title, "Codex 入口") &&
+			it.PortTag == "" && it.AccessibilityTitle == "Codex 入口 :28088，"+longStatus
+	}) {
+		t.Fatalf("窄宽度隐藏端口时应保完整入口名并保留含端口的完整无障碍标题: %+v", narrow.Items)
 	}
 }
