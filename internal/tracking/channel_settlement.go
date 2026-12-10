@@ -54,7 +54,8 @@ func (d *BillingDecision) resolveSpeed(path string) {
 		d.Speed = "standard"
 		return
 	case "default":
-		if !sub {
+		// 上游可能按 Fast 收费却回 default；请求为 Fast 时不采信 default，改按请求档位估算。
+		if !sub && d.RequestedSpeed != "fast" && d.RequestedSpeed != "priority" {
 			d.Speed = "standard"
 			return
 		}
@@ -66,9 +67,8 @@ func (d *BillingDecision) resolveSpeed(path string) {
 
 	switch d.RequestedSpeed {
 	case "fast", "priority":
-		if sub {
-			d.Speed, d.Estimated = "fast", true
-		}
+		// 客户端明确要求 Fast：订阅与中转渠道都按请求档位估算，并标记为估算。
+		d.Speed, d.Estimated = "fast", true
 	case "", "standard", "default", "auto":
 		family := reasoning.FamilyForPath(path)
 		claudeStandard := family == reasoning.FamilyClaude && d.ResponseSpeed == "" && d.RequestedSpeed != "auto"
