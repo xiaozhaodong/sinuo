@@ -264,7 +264,7 @@ const CodexBindingEditor = ({ binding, accounts, bindings, catalog = [], prefill
               >
                 <span
                   aria-hidden="true"
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border ${selected ? 'border-accent-ring bg-accent-ring text-white' : 'border-line-strong bg-surface'}`}
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border ${selected ? 'border-accent-solid bg-accent-solid text-white' : 'border-line-strong bg-surface'}`}
                 >
                   {selected && <Check size={11} strokeWidth={2.5} />}
                 </span>

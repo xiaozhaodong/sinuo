@@ -12,6 +12,8 @@ import { useCallback, useContext, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PanelLeftOpen, PanelRight } from 'lucide-react';
 import { readStorage, writeStorage } from '@components/desktop/storage.js';
+import { useTheme } from '@contexts/ThemeContext.jsx';
+import { PRISM_IMAGE } from './ThemePreview.jsx';
 import { formatAltShortcut, isMacPlatform } from '@utils/platform.js';
 import { ToolbarButton, ToolbarSeparator } from './ToolbarButton.jsx';
 import { ToolbarSlotsContext, useShellLayout } from './shellLayoutContext.js';
@@ -100,6 +102,7 @@ export { useShellLayout };
 
 // sidebarNotice：侧边栏收起后，原本在侧边栏底部的提示（如有新版本）改挂在「显示侧边栏」按钮上
 export const AppToolbar = ({ title, sidebarNotice = '' }) => {
+  const { appearance, resolved } = useTheme();
   const {
     setSubtitleSlot,
     setToolsSlot,
@@ -130,7 +133,12 @@ export const AppToolbar = ({ title, sidebarNotice = '' }) => {
         <div ref={setSubtitleSlot} className="truncate text-[11px] leading-4 text-fg-muted empty:hidden" />
       </div>
       {/* @container：页面工具栏按自身可用宽度收放（侧边栏占去 220px，视口断点不再准确） */}
-      <div ref={setToolsSlot} className="@container flex min-w-0 flex-1 items-center gap-2" />
+      <div
+        ref={setToolsSlot}
+        data-toolbar-tools
+        style={appearance.skin === 'prism' ? { '--prism-art': `url("${PRISM_IMAGE[resolved]}")` } : undefined}
+        className="@container flex min-w-0 flex-1 items-center gap-2"
+      />
       {hasInspector && (
         <>
           <ToolbarSeparator />

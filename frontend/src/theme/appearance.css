@@ -1,0 +1,193 @@
+/* 只覆盖皮肤相关的语义色，保留状态色与未调色的默认外观。 */
+html[data-skin]:not([data-skin="default"]) {
+  --app-line-soft: color-mix(in srgb, var(--app-line) 60%, var(--app-surface));
+  --app-line-strong: color-mix(in srgb, var(--app-line) 70%, var(--app-fg-subtle));
+  --app-surface-emph: var(--app-line);
+  --app-scrollbar-thumb: var(--app-line-strong);
+  --app-scrollbar-thumb-hover: var(--app-fg-subtle);
+  --app-sidebar-sel: color-mix(in srgb, var(--app-fg) 9%, var(--app-sidebar));
+  --app-row-hover: color-mix(in srgb, var(--app-fg) 5%, var(--app-surface));
+  --app-inverted: var(--app-fg);
+  --app-fg-inverted: var(--app-surface);
+}
+
+html[data-custom-accent] {
+  --app-accent-fg: color-mix(in srgb, var(--app-accent) 90%, var(--app-fg));
+  --app-accent-soft: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
+  --app-accent-line: color-mix(in srgb, var(--app-accent) 30%, var(--app-surface));
+  --app-accent-solid-hover: color-mix(in srgb, var(--app-accent-solid) 87%, black);
+  --app-row-selected: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
+}
+
+html.dark[data-custom-accent] {
+  --app-accent-soft: color-mix(in srgb, var(--app-accent) 14%, var(--app-surface));
+  --app-row-selected: color-mix(in srgb, var(--app-accent) 18%, var(--app-surface));
+}
+
+/* 分段选择器复用桌面组件，仅在外观面板内增大点击区域。 */
+.appearance-panel > [role="radiogroup"] {
+  display: flex;
+  width: 100%;
+}
+
+.appearance-panel [role="radio"] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 11px;
+  color: var(--app-fg-muted);
+}
+
+.appearance-panel [role="radio"]:hover { color: var(--app-fg); }
+
+.appearance-panel [role="radio"][aria-checked="true"] {
+  background: var(--app-surface);
+  color: var(--app-accent-fg);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 #ffffff26, 0 0 0 1px var(--app-accent-line), 0 1px 4px #0001;
+}
+
+.appearance-skins {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.appearance-tile {
+  position: relative;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--app-fg-body);
+  border-radius: 7px;
+}
+
+.appearance-tile img {
+  width: 100%;
+  height: 46px;
+  object-fit: cover;
+  border-radius: 7px;
+  margin-bottom: 5px;
+  outline: 1px solid var(--app-hairline);
+  outline-offset: -1px;
+}
+
+.appearance-tile[data-preview="prism"] {
+  grid-column: span 2;
+}
+
+/* 稜镜横跨两列，保留完整的射线与三角轮廓。 */
+.appearance-tile[data-preview="prism"] img {
+  object-fit: contain;
+  background: #cbd9f3;
+}
+
+.dark .appearance-tile[data-preview="prism"] img { background: #0a0c16; }
+.appearance-tile:hover img { filter: brightness(1.09); }
+.appearance-tile[aria-pressed="true"] { font-weight: 600; color: var(--app-accent-fg); }
+
+.appearance-tile[aria-pressed="true"] img {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+
+.appearance-tile svg {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  padding: 2px;
+  border-radius: 50%;
+  color: white;
+  background: var(--app-accent-solid);
+  box-shadow: 0 1px 3px #0003;
+}
+
+.appearance-panel input[type="color"] {
+  border: 1px solid var(--app-line-strong);
+  border-radius: 6px;
+  padding: 2px;
+  width: 36px;
+  height: 25px;
+  cursor: pointer;
+}
+
+.appearance-panel input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.appearance-panel input[type="color"]::-webkit-color-swatch { border: none; border-radius: 3px; }
+
+@media (max-width: 360px) {
+  .appearance-panel [role="radio"] { padding-inline: 5px; }
+  .appearance-skins { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* 只混合已识别的模型渐变，不影响协议、客户端和告警。 */
+html[data-model-style="themed"] [data-model-tag].grad-tone {
+  --tint: color-mix(in srgb, var(--gt-fg) 82%, var(--app-accent));
+  --gt-text: linear-gradient(90deg, color-mix(in srgb, var(--tint) 78%, var(--app-fg)),
+    color-mix(in srgb, var(--tint) 56%, var(--app-fg)));
+  --gt-bg: linear-gradient(120deg, color-mix(in srgb, var(--tint) 12%, var(--app-surface)),
+    color-mix(in srgb, var(--tint) 4%, var(--app-surface)));
+  --gt-line: linear-gradient(120deg, color-mix(in srgb, var(--tint) 44%, var(--app-surface)),
+    color-mix(in srgb, var(--tint) 23%, var(--app-surface)));
+}
+
+/* 稜镜：光束仅占用工具栏已有的空白，窄窗口优先显示操作按钮。 */
+html[data-skin="prism"] [data-app-toolbar] {
+  background-image: linear-gradient(116deg, transparent 46%, #679ffa12 63%, #b993ed10 71%, transparent 85%);
+  box-shadow: inset 0 1px 0 #ffffff1a;
+}
+
+html[data-skin="prism"] [data-toolbar-tools] > .flex-1.justify-end::before {
+  content: "";
+  flex: 1 1 0;
+  min-width: 0;
+  align-self: center;
+}
+
+html[data-skin="prism"] [data-toolbar-tools]:empty,
+html[data-skin="prism"] [data-toolbar-tools] > .flex-1.justify-end::before,
+html[data-skin="prism"] [data-toolbar-tools] > span.flex-1[aria-hidden="true"] {
+  height: 48px;
+  background: var(--prism-art) center / contain no-repeat;
+  pointer-events: none;
+}
+
+html[data-skin="prism"] nav.bg-sidebar {
+  background-image: radial-gradient(ellipse 145% 34% at 0% 0%, #669df61c, transparent);
+}
+
+html[data-skin="prism"] nav.bg-sidebar [aria-current="page"] {
+  background: linear-gradient(117deg, #659cf72c, #a47dd11c 61%, #f0af4f12), var(--app-surface);
+  box-shadow: inset 0 1px 0 #ffffff32, inset 0 0 0 1px #7da1db40, 0 1px 3px #0000000b;
+}
+
+html[data-skin="prism"] .requests-table tr[aria-selected="true"] {
+  --app-row-selected: transparent;
+  background: linear-gradient(104deg, #4588f633, #658ff92b 26%, #aa81eb26 50%, #de69861b 79%, #f2b84b15), var(--app-surface);
+}
+
+html[data-skin="prism"] .requests-table tr[aria-selected="true"] td:first-child {
+  box-shadow: none;
+  background: linear-gradient(#5ccaff, #a180f4, #f5a05a) left / 3px 100% no-repeat;
+}
+
+html[data-skin="prism"][data-model-style="themed"] [data-model-tag].grad-tone {
+  --facet: color-mix(in srgb, var(--gt-fg) 66%, var(--app-fg));
+  --gt-text: linear-gradient(100deg, var(--facet), color-mix(in srgb, var(--facet) 84%, var(--app-accent)));
+  --gt-bg: linear-gradient(117deg, color-mix(in srgb, var(--gt-fg) 13%, var(--app-surface)),
+    color-mix(in srgb, var(--gt-fg) 7%, var(--app-surface)) 40%,
+    color-mix(in srgb, var(--app-accent) 5%, var(--app-surface)) 41%, var(--app-surface));
+  --gt-line: linear-gradient(118deg, color-mix(in srgb, var(--gt-fg) 55%, var(--app-surface)),
+    #699de863 35%, #b58fea72 61%, #e9778042 84%, #f2b84b73);
+  box-shadow: inset 0 1px 0 #ffffff14;
+}
+
+html.dark[data-skin="prism"][data-model-style="themed"] [data-model-tag].grad-tone {
+  --facet: color-mix(in srgb, var(--gt-fg) 78%, var(--app-fg));
+}
+
+html[data-skin="prism"][data-model-style="themed"] tr[aria-selected="true"] [data-model-tag].grad-tone {
+  --gt-line: linear-gradient(100deg, #519bfa, #a182ea 44%, #e47386 73%, #edb147);
+  box-shadow: 0 0 10px #5995ff20, inset 0 1px 0 #ffffff24;
+}

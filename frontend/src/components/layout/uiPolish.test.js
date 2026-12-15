@@ -47,6 +47,19 @@ test('CustomSelect 使用 Portal、role=option 与完整键盘导航，老版废
   }
 });
 
+test('白勾和筛选计数使用实心强调色，避免亮色主题下白色标记消失', async () => {
+  const css = await readSrc('index.css');
+  assert.match(css, /\.app-checkbox:checked\s*\{[^}]*background-color:\s*var\(--app-accent-solid\)/);
+  for (const path of [
+    'pages/requests/components/Toolbar.jsx',
+    'pages/endpoints/components/model-routing/EndpointPicker.jsx',
+    'pages/account-pool/components/CodexBindingEditor.jsx'
+  ]) {
+    const source = await readSrc(path);
+    assert.match(source, /bg-accent-solid[^'"\n]*text-white/, path);
+  }
+});
+
 test('PageTabs 与 SegmentedControl 支持左右方向键与 roving tabIndex', async () => {
   const [tabs, seg] = await Promise.all([
     readSrc('components/layout/PageTabs.jsx'),

@@ -72,7 +72,7 @@ const EndpointPicker = ({ endpoints = [], selected = [], disabled = false, onTog
                 {/* 整行可点，所以勾选框是自绘的；规格对齐 index.css 的 .app-checkbox */}
                 <span aria-hidden="true"
                   className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
-                    checked ? 'border-accent-ring bg-accent-ring text-white' : 'border-line-strong bg-surface'
+                    checked ? 'border-accent-solid bg-accent-solid text-white' : 'border-line-strong bg-surface'
                   }`}
                 >
                   {checked && <Check size={11} strokeWidth={2.5} />}

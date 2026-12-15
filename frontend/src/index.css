@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./pages/requests/components/input-composition.css";
+@import "./theme/appearance.css";
 
 /* ============================================================
  * 暗黑模式：class 驱动的 dark 变体
@@ -485,8 +486,7 @@
  * 原生 checkbox 的 border-* / text-* / focus:ring-* 需要
  * @tailwindcss/forms 才生效，本项目未装该插件（也不打算装：
  * 它会重写全部表单控件默认样式，与现有手写 input 冲突）。
- * 因此这里 appearance-none 自绘，勾选态用饱和实色 + 白勾，
- * 深浅两主题同值。
+ * 因此这里 appearance-none 自绘，勾选态用实心强调色 + 白勾。
  * 块级：放进表格单元格时按盒子垂直居中；行内会贴文字基线，在 32px 行里偏上约 2.5px。
  * ============================================================ */
 @layer components {
@@ -503,14 +503,13 @@
     transition: background-color .15s, border-color .15s;
   }
 
-  .app-checkbox:hover:not(:disabled) {
+  .app-checkbox:hover:not(:disabled):not(:checked) {
     border-color: var(--app-accent-ring);
   }
 
   .app-checkbox:checked {
-    background-color: var(--app-accent-ring);
-    border-color: var(--app-accent-ring);
-    /* 白勾为内嵌 SVG：勾选底恒为饱和 indigo，白色在双主题下都成立 */
+    background-color: var(--app-accent-solid);
+    border-color: var(--app-accent-solid);
     background-image: url("data:image/svg+xml,%3csvg viewBox='0 0 16 16' fill='none' xmlns='http://www.w3.org/2000/svg'%3e%3cpath d='M3.5 8.2l3 3 6-6.4' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3e%3c/svg%3e");
     background-size: 100% 100%;
     background-position: center;

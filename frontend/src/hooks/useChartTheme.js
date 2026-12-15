@@ -4,6 +4,7 @@
 // 键名按语义定，不按色值定：同一 hex 在不同图表里语义不同，暗色可分别调。
 // ============================================
 
+import { useMemo } from 'react';
 import { useTheme } from '@contexts/ThemeContext.jsx';
 
 const LIGHT_CHART_THEME = {
@@ -92,10 +93,33 @@ const DARK_CHART_THEME = {
   }
 };
 
-// 两套色板都是模块级常量，引用天然稳定，无需 useMemo
 const useChartTheme = () => {
-  const { resolved } = useTheme();
-  return resolved === 'dark' ? DARK_CHART_THEME : LIGHT_CHART_THEME;
+  const { resolved, palette } = useTheme();
+  return useMemo(() => {
+    const base = resolved === 'dark' ? DARK_CHART_THEME : LIGHT_CHART_THEME;
+    if (!palette.preset && !palette.custom) return base;
+    const { surface, ink, body, primary, second, third } = palette;
+    return {
+      ...base,
+      ...(palette.preset && {
+        grid: palette.line, axis: palette.subtle, axisStrong: palette.muted, cursor: palette.control
+      }),
+      dotStroke: surface,
+      tooltip: {
+        contentStyle: {
+          ...base.tooltip.contentStyle, backgroundColor: surface, color: ink, border: `1px solid ${palette.line}`
+        },
+        labelStyle: { color: ink },
+        itemStyle: { color: body }
+      },
+      // 状态、成本与缓存读写保留原语义配色。
+      series: {
+        ...base.series,
+        ...(palette.accentChanged && { activity: primary, total: primary, input: primary }),
+        ...(palette.preset && { tokens: second, avg: second, connections: third, trendOther: palette.line })
+      }
+    };
+  }, [resolved, palette]);
 };
 
 export default useChartTheme;

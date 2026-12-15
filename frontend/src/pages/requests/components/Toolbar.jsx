@@ -128,7 +128,7 @@ const Toolbar = ({
           onClick={onFilterBarToggle}
         />
         {activeFilterCount > 0 && !filterBarVisible && (
-          <span className="pointer-events-none absolute -right-0.5 -top-0.5 grid h-[14px] min-w-[14px] place-items-center rounded-full bg-accent-ring px-0.5 text-[9.5px] font-semibold text-white">
+          <span className="pointer-events-none absolute -right-0.5 -top-0.5 grid h-[14px] min-w-[14px] place-items-center rounded-full bg-accent-solid px-0.5 text-[9.5px] font-semibold text-white">
             {activeFilterCount}
           </span>
         )}
