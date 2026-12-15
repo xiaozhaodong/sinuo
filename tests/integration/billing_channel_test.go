@@ -182,16 +182,17 @@ func TestBillingChannel_OfficialAvailabilityIndependentOfChannelCost(t *testing.
 	one := 1.
 	channel := store.BillingChannel{Type: "endpoint", ID: 5, Name: "billing-test"}
 	cases := []struct {
-		model, response, missing string
-		sheet                    store.RateSheet
-		rule                     store.ChannelModelRule
-		written                  bool
-		usage                    tracking.TokenUsage
+		model, requested, response, missing string
+		sheet                               store.RateSheet
+		rule                                store.ChannelModelRule
+		written                             bool
+		usage                               tracking.TokenUsage
 	}{
-		{"speed", "", "缺少实际服务档位", store.RateSheet{Rows: []store.RateRow{standardRow, fastRow}}, store.ChannelModelRule{FastMultiplier: &one}, true, tracking.TokenUsage{InputTokens: 100000}},
-		{"row", "standard", "缺少当时的官方费率行", store.RateSheet{ContextLimits: []int64{longLimit}, Rows: []store.RateRow{standardRow}}, store.ChannelModelRule{Tiers: []store.ChannelTier{{Multiplier: &one}}}, true, tracking.TokenUsage{InputTokens: 100000}},
-		{"period", "standard", "缺少上游写出时间", store.RateSheet{Timezone: "UTC", Periods: []store.RatePeriod{{Name: "peak", StartMinute: 0}, {Name: "valley", StartMinute: 720}}, Rows: []store.RateRow{peak, valley}}, store.ChannelModelRule{Period: "peak"}, false, tracking.TokenUsage{InputTokens: 100000}},
-		{"cache", "fast", "缺少缓存读取单价", store.RateSheet{Rows: []store.RateRow{standardRow, fastRow}}, store.ChannelModelRule{FastMultiplier: &one}, true, tracking.TokenUsage{InputTokens: 100000, CacheReadTokens: 100}},
+		{"speed", "fast", "", "", store.RateSheet{Rows: []store.RateRow{standardRow, fastRow}}, store.ChannelModelRule{FastMultiplier: &one}, true, tracking.TokenUsage{InputTokens: 100000}},
+		{"unknown-speed", "unknown", "", "缺少实际服务档位", store.RateSheet{Rows: []store.RateRow{standardRow, fastRow}}, store.ChannelModelRule{FastMultiplier: &one}, true, tracking.TokenUsage{InputTokens: 100000}},
+		{"row", "", "standard", "缺少当时的官方费率行", store.RateSheet{ContextLimits: []int64{longLimit}, Rows: []store.RateRow{standardRow}}, store.ChannelModelRule{Tiers: []store.ChannelTier{{Multiplier: &one}}}, true, tracking.TokenUsage{InputTokens: 100000}},
+		{"period", "", "standard", "缺少上游写出时间", store.RateSheet{Timezone: "UTC", Periods: []store.RatePeriod{{Name: "peak", StartMinute: 0}, {Name: "valley", StartMinute: 720}}, Rows: []store.RateRow{peak, valley}}, store.ChannelModelRule{Period: "peak"}, false, tracking.TokenUsage{InputTokens: 100000}},
+		{"cache", "", "fast", "缺少缓存读取单价", store.RateSheet{Rows: []store.RateRow{standardRow, fastRow}}, store.ChannelModelRule{FastMultiplier: &one}, true, tracking.TokenUsage{InputTokens: 100000, CacheReadTokens: 100}},
 	}
 	for _, tc := range cases {
 		require.NoError(t, prices.PublishRateSheet(ctx, tc.model, store.RateSourceOfficial, tc.sheet))
@@ -205,6 +206,18 @@ func TestBillingChannel_OfficialAvailabilityIndependentOfChannelCost(t *testing.
 		require.Equal(t, source, detail.Source)
 		require.True(t, detail.Detail.CostKnown, requestID)
 		require.Empty(t, detail.Detail.BillingDecision.Missing)
+		if missing == "" {
+			// 渠道 Fast 倍率为 1，官方按请求的 Fast 档估算，两者金额不同。
+			require.True(t, detail.OfficialRecalculation.Available)
+			require.Empty(t, detail.OfficialRecalculation.Missing)
+			require.InDelta(t, .2, detail.Detail.TotalCostUSD, 1e-9)
+			ref, err := tr.RecalculateOfficialCost(ctx, requestID)
+			require.NoError(t, err)
+			require.Equal(t, "fast", ref.Decision.Speed)
+			require.True(t, ref.Decision.Estimated)
+			require.InDelta(t, .6, ref.TotalCost, 1e-9)
+			return
+		}
 		require.False(t, detail.OfficialRecalculation.Available)
 		require.Contains(t, detail.OfficialRecalculation.Missing, missing)
 		_, err = tr.RecalculateOfficialCost(ctx, requestID)
@@ -213,9 +226,8 @@ func TestBillingChannel_OfficialAvailabilityIndependentOfChannelCost(t *testing.
 	for _, tc := range cases {
 		req := proxy.NewRequestLifecycleManager(tracker, nil, tc.model, nil)
 		req.SetModel(tc.model)
-		if tc.model == "speed" {
-			// 请求了 Fast 但响应未确认时，渠道同价仍可结算，官方双档价无法确定。
-			req.SetRequestProfile(tc.model, "speed:fast")
+		if tc.requested != "" {
+			req.SetRequestProfile(tc.model, "speed:"+tc.requested)
 		}
 		req.StartRequest("127.0.0.1", "billing-test", "POST", "/v1/messages", false)
 		req.SetEndpointAttempt(channel.Name, channel.ID, 1)
@@ -321,18 +333,20 @@ func TestBillingChannel_PeriodThresholdAndEstimatedSpeed(t *testing.T) {
 				{"estimated", codex, "/v1/responses", "priority", "default", 150000, 3.6, .9, true, true},
 				{"boundary", codex, "/v1/responses", "", "default", 128000, .512, .256, true, true},
 				{"next", codex, "/v1/responses", "", "default", 128001, 1.024008, .256002, true, true},
-				{"public", api, "/v1/responses", "priority", "default", 150000, .3, .3, true, false},
+				{"api-priority-default", api, "/v1/responses", "priority", "default", 150000, .9, .9, true, true},
 				{"api-no-speed", api, "/v1/responses", "", "", 150000, .3, .3, true, true},
 				{"api-compact-auto", api, "/v1/responses/compact", "auto", "auto", 150000, .3, .3, true, true},
 				{"api-reported-priority", api, "/v1/responses", "", "priority", 150000, .9, .9, true, false},
-				{"api-unconfirmed-priority", api, "/v1/responses", "priority", "", 150000, 0, 0, false, false},
+				{"api-unconfirmed-priority", api, "/v1/responses", "priority", "", 150000, .9, .9, true, true},
+				{"api-unconfirmed-flex", api, "/v1/responses", "flex", "", 150000, 0, 0, false, false},
 				{"subscription-no-speed", codex, "/v1/responses", "", "", 150000, 1.2, .3, true, true},
 				{"subscription-unconfirmed-priority", codex, "/v1/responses", "priority", "", 150000, 3.6, .9, true, true},
 				{"claude", store.BillingChannel{Type: "subscription", Name: "claude-subscription"}, "/v1/messages", "fast", "fast", 150000, .9, .9, true, false},
 				{"claude-default", endpoint, "/v1/messages", "", "", 150000, .3, .3, true, true},
 				{"claude-standard", endpoint, "/v1/messages", "standard", "", 150000, .3, .3, true, true},
 				{"claude-reported-fast", endpoint, "/v1/messages", "", "fast", 150000, .9, .9, true, false},
-				{"claude-unconfirmed-fast", endpoint, "/v1/messages", "fast", "", 150000, 0, 0, false, false},
+				{"claude-unconfirmed-fast", endpoint, "/v1/messages", "fast", "", 150000, .9, .9, true, true},
+				{"claude-confirmed-standard", endpoint, "/v1/messages", "fast", "standard", 150000, .3, .3, true, false},
 			}
 			for _, tc := range cases {
 				request := proxy.NewRequestLifecycleManager(tracker, nil, tc.id, nil)

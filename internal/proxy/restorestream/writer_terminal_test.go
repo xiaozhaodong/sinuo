@@ -290,6 +290,72 @@ func TestHeartbeatsBetweenTextDeltas(t *testing.T) {
 	}
 }
 
+const responsesKeepAlive = `{"type":"response.output_text.delta","item_id":"SSE-Keep-Alive","output_index":0,"content_index":0,"delta":"","SSE-Keep-Alive":true}`
+
+func TestResponsesKeepAliveBeforeFirstItem(t *testing.T) {
+	beat := "event: response.output_text.delta\n" + sseData(responsesKeepAlive)
+	wire := beat + beat +
+		sseData(`{"type":"response.created","response":{"id":"r","output":[]}}`) +
+		sseData(`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`) +
+		sseData(`{"type":"response.completed","response":{"id":"r","output":[{"type":"reasoning","id":"rs_1"}]}}`)
+	dst := httptest.NewRecorder()
+	w := New(dst, "/v1/responses", nil)
+	defer w.Release()
+	for _, chunk := range []string{wire[:len(beat)-1], wire[len(beat)-1:]} {
+		if _, err := io.WriteString(w, chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Finish(); err != nil || !w.Terminal() || dst.Body.String() != wire || w.Delivered() != (DeliveryCounts{}) {
+		t.Fatalf("心跳应原样交付且不占用第一个输出项: %v %q %+v", err, dst.Body, w.Delivered())
+	}
+}
+
+func TestResponsesKeepAliveDuringRestoration(t *testing.T) {
+	token := privacy.RestorePrefix + strings.Repeat("a", 32) + "}}"
+	dst := httptest.NewRecorder()
+	w := New(dst, "/v1/responses", &recordingDictionary{token: token, original: "restored"})
+	defer w.Release()
+	delta := func(value string, seq int) string {
+		return sseData(fmt.Sprintf(`{"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":%q,"sequence_number":%d}`, value, seq))
+	}
+	beat := sseData(responsesKeepAlive)
+	wire := delta(token[:10], 1) + beat + delta(token[10:], 2) +
+		sseData(fmt.Sprintf(`{"type":"response.output_text.done","item_id":"m","output_index":0,"content_index":0,"text":%q,"sequence_number":3}`, token)) +
+		sseData(`{"type":"response.completed","response":{"output":[]},"sequence_number":4}`)
+	if _, err := io.WriteString(w, wire); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Finish(); err != nil || !strings.Contains(dst.Body.String(), beat) ||
+		deliveredArguments(dst.Body.String(), "delta") != "restored" || w.Delivered() != (DeliveryCounts{Text: 1}) {
+		t.Fatalf("心跳打断了跨帧回填: %v %q %+v", err, dst.Body, w.Delivered())
+	}
+}
+
+func TestResponsesKeepAlivePreservesValidation(t *testing.T) {
+	added := sseData(`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m"}}`)
+	for _, tc := range []struct{ name, wire string }{
+		{"真实ID冲突", sseData(responsesKeepAlive) + strings.Replace(added, `"m"`, `"other"`, 1)},
+		{"非空正文", sseData(strings.Replace(responsesKeepAlive, `"delta":""`, `"delta":"text"`, 1))},
+		{"其他ID", sseData(strings.Replace(responsesKeepAlive, "SSE-Keep-Alive", "other", 1))},
+		{"缺少标记", sseData(strings.Replace(responsesKeepAlive, `,"SSE-Keep-Alive":true`, "", 1))},
+		{"字符串标记", sseData(strings.Replace(responsesKeepAlive, "true", `"true"`, 1))},
+		{"其他内容位置", sseData(strings.Replace(responsesKeepAlive, `"content_index":0`, `"content_index":1`, 1))},
+		{"附带其他字段", sseData(strings.Replace(responsesKeepAlive, "}", `,"call_id":"c"}`, 1))},
+		{"重复字段", sseData(strings.Replace(responsesKeepAlive, "{", `{"delta":"text",`, 1))},
+		{"事件名冲突", "event: response.created\n" + sseData(responsesKeepAlive)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := httptest.NewRecorder()
+			w := New(dst, "/v1/responses", nil)
+			defer w.Release()
+			if _, err := io.WriteString(w, added+tc.wire); !errors.Is(err, ErrDelivery) {
+				t.Fatalf("冲突或歧义事件未经校验: %v %q", err, dst.Body)
+			}
+		})
+	}
+}
+
 func TestMalformedDeltaWithHeldField(t *testing.T) {
 	delta := func(value string) string {
 		return "data: " + fmt.Sprintf(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":%q,"sequence_number":1}`, value) + "\n\n"

@@ -1,11 +1,20 @@
 package restorestream
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
 )
+
+// 部分中转把 SSE 心跳包装成第 0 项的空文本增量。只识别这六个字段完全匹配的帧，
+// 避免占用真实输出的 ID，也不把带额外数据的事件当作心跳。
+func isResponsesKeepAlive(m object) bool {
+	return len(m) == 6 && m["type"] == "response.output_text.delta" &&
+		m["item_id"] == "SSE-Keep-Alive" && m["SSE-Keep-Alive"] == true &&
+		m["delta"] == "" && m["output_index"] == json.Number("0") && m["content_index"] == json.Number("0")
+}
 
 // 一条 SSE 只对应一个响应，每个输出位置至多对应一个工具调用。
 func (w *Writer) checkIdentity(raw []byte) error {

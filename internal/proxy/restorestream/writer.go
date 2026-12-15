@@ -407,6 +407,9 @@ func (w *Writer) writeEvent(wire []byte) error {
 	if typ == "" || (name != "" && name != "message" && name != typ) {
 		return ErrDelivery
 	}
+	if w.codex && isResponsesKeepAlive(m) {
+		return w.send(wire)
+	}
 	w.releaseFast()
 	if len(lines) == 1 && strings.HasSuffix(typ, "delta") {
 		if ok, e := w.startDeltaFrame(wire, raw, dataOffset, m, typ); ok {
