@@ -19,6 +19,8 @@ import AccountInventoryGrid from './AccountInventoryGrid.jsx';
 import AccountInventoryTable from './AccountInventoryTable.jsx';
 import useAccountPoolDashboardState, { DEFAULT_INVENTORY_PAGE_SIZES } from '../hooks/useAccountPoolDashboardState.js';
 
+// 暂停网格入口时统一显示表格，保留原视图偏好，方便恢复。
+const ENABLE_GRID_VIEW = false;
 const VIEW_MODE_STORAGE_KEY = 'accountPool.viewMode';
 const readStoredViewMode = () => {
   try {
@@ -73,7 +75,8 @@ const AccountInventorySection = ({
     ? (drawerRow ? String(drawerRow.id) : null)
     : activeRowId;
 
-  const [viewMode, setViewMode] = useState(readStoredViewMode);
+  const [savedViewMode, setViewMode] = useState(readStoredViewMode);
+  const viewMode = ENABLE_GRID_VIEW ? savedViewMode : 'table';
   const changeViewMode = (mode) => {
     setViewMode(mode);
     try {
@@ -133,7 +136,7 @@ const AccountInventorySection = ({
           batchFeedback={state.batch.feedback}
           onBatchAction={state.batch.runBatchAction}
           onOpenMenu={openMenuAt}
-          viewSwitcher={<ViewModeSwitcher value={viewMode} onChange={changeViewMode} compact />}
+          viewSwitcher={ENABLE_GRID_VIEW && <ViewModeSwitcher value={viewMode} onChange={changeViewMode} compact />}
         />
 
         <div

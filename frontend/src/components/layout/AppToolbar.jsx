@@ -25,7 +25,15 @@ export const ToolbarProvider = ({ children }) => {
   const [subtitleSlot, setSubtitleSlot] = useState(null);
   const [toolsSlot, setToolsSlot] = useState(null);
   const [sidebarCollapsed, setSidebarCollapsedState] = useState(() => readStorage(SIDEBAR_COLLAPSED_KEY) === 'true');
-  const [inspectorOpen, setInspectorOpenState] = useState(() => readStorage(INSPECTOR_OPEN_KEY) !== 'false');
+  const [dockedOpen, setInspectorOpenState] = useState(() => readStorage(INSPECTOR_OPEN_KEY) !== 'false');
+  // 小窗口临时抽屉仍使用工具栏和全局快捷键，退出时恢复固定侧栏偏好。
+  const [drawerOpen, setDrawerOpen] = useState(null);
+  const usingDrawer = drawerOpen !== null;
+  const inspectorOpen = drawerOpen ?? dockedOpen;
+  const registerInspectorDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    return () => setDrawerOpen(null);
+  }, []);
   const [inspectorCount, setInspectorCount] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -42,12 +50,16 @@ export const ToolbarProvider = ({ children }) => {
   }, [setSidebarCollapsed]);
 
   const setInspectorOpen = useCallback((next) => {
+    if (usingDrawer) {
+      setDrawerOpen(next);
+      return;
+    }
     setInspectorOpenState((current) => {
       const resolved = typeof next === 'function' ? next(current) : Boolean(next);
       writeStorage(INSPECTOR_OPEN_KEY, resolved);
       return resolved;
     });
-  }, []);
+  }, [usingDrawer]);
 
   const toggleInspector = useCallback(() => {
     setInspectorOpen((current) => !current);
@@ -77,6 +89,7 @@ export const ToolbarProvider = ({ children }) => {
       openInspector,
       hasInspector: inspectorCount > 0,
       registerInspector,
+      registerInspectorDrawer,
       shortcutsOpen,
       setShortcutsOpen
     }),
@@ -90,6 +103,7 @@ export const ToolbarProvider = ({ children }) => {
       openInspector,
       inspectorCount,
       registerInspector,
+      registerInspectorDrawer,
       shortcutsOpen
     ]
   );

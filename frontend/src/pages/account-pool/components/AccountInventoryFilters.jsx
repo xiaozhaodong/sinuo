@@ -175,8 +175,12 @@ const AccountInventoryFilters = ({
               showLabel={false}
             />
           ) : null}
-          <span className="hidden h-4 w-px bg-line sm:block" />
-          {viewSwitcher}
+          {viewSwitcher && (
+            <>
+              <span className="hidden h-4 w-px bg-line sm:block" />
+              {viewSwitcher}
+            </>
+          )}
           <button
             type="button"
             onClick={onResetFilters}

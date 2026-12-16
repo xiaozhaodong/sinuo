@@ -10,7 +10,10 @@ import {
   routingHealth,
   routingOutcomeLabel,
   routingOutcomeTone,
-  splitRoutingMembers
+  routingMemberState,
+  routingMemberMarker,
+  routingPoolSummary,
+  canSetRoutingTarget
 } from './routingView.js';
 
 const bindings = [
@@ -103,27 +106,71 @@ test('最近命中保留所有旧结果文案，未知结果不被掩盖', () =>
   assert.equal(routingOutcomeLabel(''), '—');
 });
 
-test('路由成员按上限拆分，溢出色调按 rose、amber、slate 降级', () => {
+test('固定只看指定目标，优选回退只统计能自动调度的其余成员', () => {
+  const normal = { id: 1, schedulable: true, fixedUsable: true, preferredUsable: true };
+  const manual = { id: 2, fixedUsable: true, preferredUsable: true };
+  const probe = { ...normal, id: 3, probeWarning: true };
+  const cooling = { id: 4, tone: 'tone-amber', label: '冷却中' };
+  const members = [normal, manual, probe, cooling];
+  assert.deepEqual(members.map(routingMemberState), ['ok', 'manual', 'probe', 'limited']);
+  const active = { enabled: true, route_mode: 'manual_fixed' };
+  assert.equal(routingHealth(active, members, 2).available, 1);
+  assert.equal(routingHealth(active, members, 4).available, 0);
+  const pref = { ...active, route_mode: 'manual_preferred' };
+  const degraded = routingHealth(pref, members, 4);
+  assert.equal(degraded.preferredFallback, true);
+  assert.equal(degraded.available, 2);
+  assert.deepEqual(degraded.counts, { ok: 1, manual: 1, limited: 1, probe: 1, blocked: 0 });
+  assert.equal(routingHealth(pref, members, 2).available, 3);
+  assert.equal(routingHealth(pref, [manual, cooling], 4).level, 'danger');
+  assert.equal(routingHealth(pref, [normal, manual], 1).level, 'ok');
+  assert.equal(routingHealth({ ...active, enabled: false }, members, 4).level, 'disabled');
+});
+
+test('策略菜单和详情面板共用目标选择限制，暂停账号可固定但不可优选', () => {
+  const paused = { selectable: true, paused: true };
+  assert.equal(canSetRoutingTarget(paused, 'manual_fixed'), true);
+  assert.equal(canSetRoutingTarget(paused, 'manual_preferred'), false);
+  assert.equal(canSetRoutingTarget({ selectable: true, schedulable: false }, 'manual_preferred'), true);
+  assert.equal(canSetRoutingTarget({ selectable: false }, 'manual_fixed'), false);
+});
+
+test('顺位点阵保留成员原状态和顺序，只有固定策略将其他成员置灰', () => {
   const members = [
-    { key: 'a', tone: 'tone-emerald' },
-    { key: 'b', tone: 'tone-amber' },
-    { key: 'c', tone: 'tone-rose' },
-    { key: 'd', tone: 'tone-emerald' }
+    { id: 3, schedulable: true }, { id: 1, fixedUsable: true },
+    { id: 2, tone: 'tone-amber' }, { id: 5, probeWarning: true }, { id: 4 }
   ];
-  assert.deepEqual(splitRoutingMembers(members), { visible: members.slice(0, 3), hidden: members.slice(3), overflowTone: 'tone-slate' });
-  assert.deepEqual(splitRoutingMembers(members, 2), { visible: members.slice(0, 2), hidden: members.slice(2), overflowTone: 'tone-rose' });
-  assert.deepEqual(splitRoutingMembers(members.slice(0, 2), 2), { visible: members.slice(0, 2), hidden: [], overflowTone: '' });
-  assert.deepEqual(splitRoutingMembers(members.slice(0, 1), 2), { visible: members.slice(0, 1), hidden: [], overflowTone: '' });
-  assert.equal(splitRoutingMembers([
-    { key: 'a', tone: 'tone-emerald' },
-    { key: 'b', tone: 'tone-amber' },
-    { key: 'c', tone: 'tone-emerald' }
-  ], 1).overflowTone, 'tone-amber');
-  assert.equal(splitRoutingMembers([
-    { key: 'a', tone: 'tone-emerald' },
-    { key: 'b', tone: 'tone-emerald' },
-    { key: 'c', tone: 'tone-slate' }
-  ], 1).overflowTone, 'tone-slate');
+  const markers = mode => members.map(member => routingMemberMarker(member, mode, 1));
+  assert.deepEqual(markers('auto').map(marker => marker.state), ['ok', 'manual', 'limited', 'probe', 'blocked']);
+  assert.equal(markers('auto').some(marker => marker.target), false);
+  assert.deepEqual(markers('manual_preferred').map(marker => marker.state), ['ok', 'manual', 'limited', 'probe', 'blocked']);
+  assert.deepEqual(markers('manual_fixed').map(marker => marker.state), ['inactive', 'manual', 'inactive', 'inactive', 'inactive']);
+  for (const mode of ['manual_fixed', 'manual_preferred']) {
+    assert.deepEqual(markers(mode).map(marker => marker.target), [false, true, false, false, false]);
+    assert.deepEqual(routingMemberMarker(members[4], mode, 4), { state: 'blocked', target: true });
+  }
+});
+
+test('点阵摘要区分可用数、固定阻断、优选回退、探测异常与未生效的映射', () => {
+  const ok = { id: 1, schedulable: true, fixedUsable: true, preferredUsable: true };
+  const probe = { ...ok, id: 2, probeWarning: true };
+  const blocked = { id: 3 };
+  const label = (mode, members, targetId, enabled = true, dormant = false) => {
+    const health = routingHealth({ enabled, route_mode: mode }, members, targetId);
+    return routingPoolSummary({ health, members, dormant }, mode).label;
+  };
+  assert.equal(label('auto', [ok]), '1/1 可用');
+  assert.equal(label('auto', [ok, blocked, probe]), '2/3 可用');
+  assert.equal(label('auto', [blocked]), '无可用成员');
+  assert.equal(label('manual_fixed', [ok, blocked], 1), '固定就绪');
+  assert.equal(label('manual_fixed', [ok, blocked], 3), '不回退');
+  assert.equal(label('manual_fixed', [ok], 99), '不回退');
+  assert.equal(label('manual_preferred', [ok, blocked, probe], 3), '可回退 2');
+  assert.equal(label('manual_preferred', [ok, blocked], 1), '1/2 可用');
+  assert.equal(label('manual_fixed', [probe], 2), '探测异常，仍会尝试');
+  assert.equal(label('auto', [probe]), '探测异常，仍会尝试');
+  assert.equal(label('manual_fixed', [blocked], 3, false), '已停用');
+  assert.equal(label('manual_fixed', [blocked], 3, true, true), '休眠中');
 });
 
 test('路由结果色调覆盖成功、进行中、取消、失败和空值', () => {

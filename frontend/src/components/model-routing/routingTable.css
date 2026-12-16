@@ -1,0 +1,292 @@
+/* 和右侧详情独立计算表格可用宽度，拖拽分隔条时也保持控制列可见。 */
+.routing-list {
+  container: routing-list / inline-size;
+  scroll-padding-block-start: 28px;
+}
+[data-routing-drawer="true"] > aside {
+  position: absolute;
+  z-index: 20;
+  inset: 0 0 0 auto;
+  box-shadow: -12px 0 32px rgb(0 0 0 / 15%);
+}
+
+.routing-table, .routing-table thead, .routing-table tbody,
+.routing-table tr, .routing-table td { display: block; }
+.routing-table {
+  --columns: minmax(0, 1.095fr) 164px minmax(0, .94fr) minmax(0, 1fr) 60px;
+  --gutter: 9px;
+  --column-gap: 10px;
+  width: 100%;
+  text-align: left;
+  color: var(--app-fg-body);
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: default;
+}
+.routing-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  color: var(--app-fg-muted);
+  background-color: var(--app-surface);
+  border-bottom: 1px solid var(--app-line);
+}
+.routing-table thead tr, .routing-table .routing-row {
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  gap: var(--column-gap);
+  padding-inline: var(--gutter) 6px;
+}
+.routing-table thead tr { height: 28px; }
+.routing-table th {
+  font-weight: 500;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.routing-table th:last-child { padding-left: 4px; }
+.routing-group {
+  background-color: var(--app-surface-sub);
+  border-block: 1px solid var(--app-line-soft);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--app-fg-muted);
+  padding: 4px var(--gutter);
+}
+.routing-table .routing-group td {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.routing-table .routing-row {
+  position: relative;
+  min-height: 32px;
+  border-bottom: 1px solid var(--app-line-soft);
+}
+.routing-row > td { min-width: 0; }
+.routing-row:hover { background: var(--app-row-hover); }
+.routing-row[aria-selected="true"] {
+  background: var(--app-row-selected);
+  box-shadow: inset 0 1px var(--app-accent-line), inset 0 -1px var(--app-accent-line);
+}
+.routing-row[data-health="danger"]::before, .routing-row[data-health="warn"]::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--app-warn-solid);
+}
+.routing-row[data-health="danger"]::before { background: var(--app-danger-solid); }
+.routing-row.is-dormant:not(:hover, :focus-within, [aria-selected="true"]) { opacity: .62; }
+.routing-row.is-disabled .routing-pool { opacity: .6; }
+.routing-table .routing-model, .routing-table .routing-controls, .routing-label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.routing-table .routing-model {
+  container: routing-model / inline-size;
+  gap: 4px;
+}
+.routing-toggle-slot { width: 15px; flex: none; }
+.routing-toggle-slot button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 24px;
+  margin-left: -4px;
+  border-radius: 4px;
+  color: var(--app-fg-muted);
+}
+.routing-toggle-slot button:hover { background: var(--app-surface-emph); }
+.routing-label { color: var(--app-fg); line-height: 16px; }
+/* 最近命中列收起时模型列会变宽，按单元格实际宽度保留图标和状态。 */
+@container routing-model (width < 150px) {
+  .routing-label.is-special { gap: 3px; }
+  .routing-label.is-special > svg { display: none; }
+}
+@container routing-model (width < 100px) {
+  .routing-label.is-special > :last-child { display: none; }
+}
+.routing-controls > button:last-child { opacity: 0; }
+.routing-row:is(:hover, :focus-within) .routing-controls > button:last-child { opacity: 1; }
+.routing-hit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 14px;
+  white-space: nowrap;
+  color: var(--app-fg-muted);
+}
+.routing-hit .tabular-nums { margin-left: auto; font-size: 11px; }
+.routing-last:empty::before { content: '—'; color: var(--app-fg-subtle); }
+
+.routing-strategy {
+  display: flex;
+  width: 100%;
+  min-height: 25px;
+  gap: 4px;
+  padding: 2px 5px;
+  align-items: center;
+  color: var(--app-fg);
+  border-radius: 6px;
+  border: 1px solid var(--app-line);
+  background: var(--app-surface-mut);
+  white-space: nowrap;
+}
+.routing-strategy svg { flex: none; }
+.routing-strategy > svg:last-child { margin-left: auto; }
+.routing-strategy.is-auto {
+  background: color-mix(in srgb, var(--app-surface-mut) 55%, transparent);
+  border-color: var(--app-line-soft);
+  color: var(--app-fg-muted);
+  word-spacing: 1.3px;
+}
+.routing-strategy.is-manual_preferred {
+  background: var(--app-accent-soft);
+  color: var(--app-accent-fg);
+  border-color: var(--app-accent-line);
+}
+.routing-strategy.is-degraded {
+  background: var(--app-warn-soft);
+  color: var(--app-warn);
+  border-color: var(--app-warn-line);
+}
+.routing-strategy.is-blocked {
+  background: var(--app-danger-soft);
+  color: var(--app-danger);
+  border-color: var(--app-danger-line);
+}
+.routing-strategy:disabled { opacity: .65; }
+.routing-strategy:is(:hover, [aria-expanded="true"]):enabled { border-color: currentColor; }
+
+.routing-symbol {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--app-success-solid);
+}
+.routing-symbol.is-manual { border: 1px solid var(--app-fg-muted); background: none; }
+.routing-symbol.is-limited { background: linear-gradient(90deg, transparent 50%, var(--app-warn-solid) 50%); border: 1px solid var(--app-warn-solid); }
+.routing-symbol.is-probe {
+  width: 8px;
+  height: 7px;
+  border-radius: 0;
+  background: var(--app-warn);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.routing-symbol.is-blocked { background: var(--app-danger-solid); border-radius: 1px; }
+.routing-symbol.is-inactive { background: var(--app-line-strong); }
+.routing-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 28px;
+  column-gap: 6px;
+  line-height: 13px;
+  white-space: nowrap;
+}
+/* 摘要换行时，两行点阵和文字合计 31px，另留 1px 分隔线。 */
+.routing-dots {
+  display: flex;
+  align-self: stretch;
+  flex: 1 1 calc(var(--dot-columns) * 9px);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.routing-marker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  min-height: 9px;
+}
+/* 先收紧点距争取单行显示，低于 8px 再换行，最多两行。 */
+.routing-dots .routing-marker {
+  width: min(11px, max(8px, 100% / var(--dot-count)), 100% / var(--dot-columns));
+  container-type: size;
+}
+/* 以每个点位的短边限制外圈和内点，换行时也不越界。悬停区域仍占满点位。 */
+.routing-dots .routing-symbol {
+  max-width: calc(100cqmin - 3px);
+  max-height: calc(100cqmin - 3px);
+}
+.routing-marker.is-target::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  width: min(11px, 100cqmin);
+  aspect-ratio: 1;
+  border: 1px solid var(--app-accent-fg);
+  border-radius: 50%;
+}
+.routing-marker.is-target.is-manual_fixed::after { border-color: var(--app-fg-muted); }
+.routing-marker.is-target:has(.is-blocked)::after { border-color: var(--app-danger-solid); }
+.routing-roster {
+  border-bottom: 1px solid var(--app-line);
+  background: var(--app-surface-sub);
+  padding: 9px 16px 9px 34px;
+}
+.routing-roster ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px 14px;
+}
+.routing-member-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 22px;
+  min-width: 0;
+  max-width: 50%;
+}
+.routing-member-actions > :last-child {
+  position: absolute;
+  right: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.group:is(:hover, :focus-within) .routing-member-actions { min-width: 100px; justify-content: end; }
+.group:is(:hover, :focus-within) .routing-member-actions > :first-child { opacity: 0; }
+.group:is(:hover, :focus-within) .routing-member-actions > :last-child { opacity: 1; pointer-events: auto; }
+
+@container routing-list (width < 720px) {
+  .routing-table {
+    --column-gap: 7px;
+    --gutter: 8px;
+  }
+  .routing-roster { padding-left: 10px; }
+  .routing-roster ul { grid-template-columns: minmax(0, 1fr); }
+  .routing-pool { font-size: 11px; }
+  .routing-strategy { padding-inline: 4px; gap: 3px; font-size: 11.5px; }
+}
+/* 再窄时从详情查看最近命中，保留模型名单行显示。 */
+@container routing-list (width < 620px) {
+  .routing-table { --columns: minmax(0, 1.4fr) 26cqw minmax(0, 1fr) 60px; }
+  .routing-table .routing-last { display: none; }
+}
+@container routing-list (max-width: 535px) {
+  .routing-table {
+    --columns: minmax(0, 1.4fr) minmax(66px, 1fr) minmax(112px, 1fr) 56px;
+    --column-gap: 4px;
+    --gutter: 5px;
+  }
+  .routing-table .routing-model, .routing-label { gap: 3px; }
+  .routing-table .routing-controls { gap: 0; }
+  .routing-strategy > svg:first-child { display: none; }
+  .routing-dots { padding-inline: 2px; }
+}
+@container routing-list (max-width: 415px) {
+  /* 极窄时保留策略和开关，仍可点上游列展开。 */
+  .routing-toggle-slot, .routing-strategy > svg:last-child { display: none; }
+  .routing-label.is-special > :last-child { padding-inline: 1px; }
+  .routing-strategy { padding-inline: 2px; gap: 2px; }
+}

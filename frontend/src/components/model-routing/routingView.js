@@ -25,18 +25,23 @@ const OUTCOME_LABELS = {
 
 export const routingOutcomeLabel = (outcome) => OUTCOME_LABELS[outcome] || outcome || '—';
 
-export const splitRoutingMembers = (members, limit = 3) => {
-  const items = Array.isArray(members) ? members : [];
-  const visible = items.slice(0, limit);
-  const hidden = items.slice(limit);
-  const overflowTone = hidden.length === 0
-    ? ''
-    : hidden.some((member) => member.tone === 'tone-rose')
-      ? 'tone-rose'
-      : hidden.some((member) => member.tone === 'tone-amber')
-        ? 'tone-amber'
-        : 'tone-slate';
-  return { visible, hidden, overflowTone };
+// 可配置与现在能否调度是两个概念。暂停自动的 Codex 账号仍可手动固定。
+export const canSetRoutingTarget = (member, mode) => Boolean(
+  member.selectable && (mode === 'manual_fixed' || (mode === 'manual_preferred' && !member.paused))
+);
+
+export const routingMemberState = (member) => {
+  if (member.probeWarning) return 'probe';
+  if (member.schedulable) return 'ok';
+  if (member.fixedUsable) return 'manual';
+  return member.tone === 'tone-amber' ? 'limited' : 'blocked';
+};
+
+// 灰点只表示本条固定路由不会尝试它，展开后仍显示成员自身的状态。
+export const routingMemberMarker = (member, mode, targetId) => {
+  const target = mode !== 'auto' && member.id === targetId;
+  const state = mode === 'manual_fixed' && !target ? 'inactive' : routingMemberState(member);
+  return { target, state };
 };
 
 export const routingOutcomeTone = (outcome) => {
@@ -65,33 +70,51 @@ export const filterRoutingBindings = (bindings, { query = '', filter = 'all', di
 export const routingHealth = (binding, members, targetId, targetName) => {
   if (!binding.enabled) return { level: 'disabled', reason: '映射已停用' };
   const target = members.find((member) => member.id === targetId);
-  const fixed = binding.route_mode === 'manual_fixed';
-  if (fixed) {
+  if (binding.route_mode === 'manual_fixed') {
     if (!target?.fixedUsable) {
-      return { level: 'danger', fixedBlocked: true, reason: `固定目标「${targetName || '未指定'}」不可用${target ? `（${target.label}）` : ''}` };
+      return { level: 'danger', available: 0, fixedBlocked: true, reason: `固定目标「${targetName || '未指定'}」不可用${target ? `（${target.label}）` : ''}，固定策略不回退` };
     }
     if (target.probeWarning) {
-      return { level: 'warn', reason: '固定目标最近一次主动检测不可达，实际请求仍会尝试转发' };
+      return { level: 'warn', available: 1, reason: '固定目标最近一次主动检测不可达，实际请求仍会尝试转发' };
     }
-    return { level: 'ok', reason: '成员状态正常' };
+    return { level: 'ok', available: 1, reason: '固定目标可用' };
   }
-  const canRoute = (member) => member.schedulable || (
-    member === target && binding.route_mode === 'manual_preferred' && member.preferredUsable
-  );
-  if (!members.some(canRoute)) return { level: 'danger', reason: '当前所有成员均不可调度' };
-  if (binding.route_mode === 'manual_preferred' && !target?.preferredUsable) {
-    return { level: 'warn', reason: '优选目标当前不可用，将尝试其余成员' };
+
+  // 统计使用与告警相同的候选资格。主动探测失败仍可尝试，手动成员只在被优选时计入。
+  const preferred = binding.route_mode === 'manual_preferred';
+  const counts = { ok: 0, manual: 0, limited: 0, probe: 0, blocked: 0 };
+  let available = 0;
+  for (const member of members) {
+    counts[routingMemberState(member)]++;
+    if (member.schedulable || (preferred && member === target && member.preferredUsable)) available++;
   }
-  if (members.some((member) => !canRoute(member))) return { level: 'warn', reason: '部分成员当前不可参与调度' };
-  if (members.some((member) => member.probeWarning)) {
-    return { level: 'warn', reason: '部分成员最近一次主动检测不可达，实际请求仍会尝试转发' };
+  if (!available) return { level: 'danger', available, counts, reason: '当前所有成员均不可调度' };
+  if (preferred && !target?.preferredUsable) {
+    return { level: 'warn', available, counts, preferredFallback: true, reason: '优选目标当前不可用，将尝试其余成员' };
   }
-  return { level: 'ok', reason: '成员状态正常' };
+  if (counts.blocked || counts.limited) return { level: 'warn', available, counts, reason: '部分成员当前不可参与调度' };
+  if (counts.probe) {
+    return { level: 'warn', available, counts, reason: '部分成员最近一次主动检测不可达，实际请求仍会尝试转发' };
+  }
+  return { level: 'ok', available, counts, reason: '成员状态正常' };
 };
 
 export const isRoutingDormant = (enabled, special, specialAlwaysActive = false) => (
   enabled === false && !(special && specialAlwaysActive)
 );
+
+export const routingPoolSummary = ({ health, members, dormant }, mode) => {
+  if (health.level === 'disabled') return { label: '已停用', tone: 'text-fg-muted' };
+  if (dormant) return { label: '休眠中', tone: 'text-fg-muted' };
+  if (health.level === 'danger') {
+    return { label: health.fixedBlocked ? '不回退' : '无可用成员', tone: 'text-danger' };
+  }
+  if (health.preferredFallback) return { label: `可回退 ${health.available}`, tone: 'text-warn' };
+  const fixed = mode === 'manual_fixed';
+  const probeWarning = fixed ? health.level === 'warn' : health.counts.probe && !health.counts.ok;
+  if (probeWarning) return { label: '探测异常，仍会尝试', tone: 'text-warn' };
+  return { label: fixed ? '固定就绪' : `${health.available}/${members.length} 可用`, tone: 'text-fg-body' };
+};
 
 const modelKey = (name) => name?.trim().toLowerCase();
 

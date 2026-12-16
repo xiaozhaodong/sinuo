@@ -1,6 +1,7 @@
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Plus, RefreshCw, Route } from 'lucide-react';
+import { AlertTriangle, Plus, RefreshCw, Route, X } from 'lucide-react';
+import { useShellLayout } from '@components/layout/shellLayoutContext.js';
 import { Button, LoadingSpinner } from '@components/ui';
 import { ToolbarButton } from '@components/layout/ToolbarButton.jsx';
 import ToolbarSearch from '@components/layout/ToolbarSearch.jsx';
@@ -15,6 +16,8 @@ import { fetchModelRoutingSettings } from '@utils/api.js';
 import { isWailsEnvironment, subscribeToEvent } from '@utils/wailsApi.js';
 import { routingCounts, routingFilters } from './routingView.js';
 import RoutingTestPanel from './RoutingTestPanel.jsx';
+import { RoutingLegend } from './RoutingTableCells.jsx';
+import './routingTable.css';
 import { useRoutingData } from './useRoutingData.js';
 import { useBindingActions } from './useBindingActions.js';
 import { useRoutingWorkspace } from './useRoutingWorkspace.js';
@@ -39,7 +42,7 @@ const RoutingSwitchBar = ({ enabled, filter, setFilter, disabled, onToggle, atte
           {enabled ? '已生效' : '未生效 · 休眠中'}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate text-[11.5px] text-fg-muted @max-[560px]:hidden" title={statusMessage}>
+      <span className="min-w-0 flex-1 truncate text-[11.5px] text-fg-muted @max-[780px]:hidden" title={statusMessage}>
         {statusMessage}
       </span>
       <div className="ml-auto shrink-0"><SegmentedControl options={routingFilters(attention)} value={filter} onChange={setFilter} ariaLabel="映射筛选" /></div>
@@ -73,7 +76,7 @@ const RoutingNotices = ({ data, enabled, modelBindings, disabled, onCreate, conf
   );
 };
 
-const RoutingList = ({ data, enabled, rows, rowDetails, selectedId, memberProps, onSelect, onPatch, onRowContextMenu, onEdit, onCreate, clearFilters, disabled, config }) => {
+const RoutingList = ({ active, data, enabled, rows, rowDetails, selectedId, memberProps, onSelect, onPatch, onSetRoute, onRestoreAuto, onRowContextMenu, onEdit, onCreate, clearFilters, disabled, config }) => {
   const listRef = useRef(null);
   const ids = useMemo(() => rows.map((binding) => binding.assignment_id), [rows]);
   const handleListKeyDown = useListKeyboard({ ids, selectedId, onSelect, containerRef: listRef });
@@ -83,16 +86,19 @@ const RoutingList = ({ data, enabled, rows, rowDetails, selectedId, memberProps,
     ? <Button size="sm" variant="secondary" onClick={clearFilters}>清除筛选</Button>
     : <Button size="sm" icon={Plus} onClick={() => onCreate()} disabled={disabled}>添加模型映射</Button>;
   return (
-    <div ref={listRef} tabIndex={0} onKeyDown={handleListKeyDown} aria-label={config.listLabel} className="@container min-h-0 flex-1 overflow-auto focus:outline-none">
+    <div ref={listRef} tabIndex={0} onKeyDown={handleListKeyDown} aria-label={config.listLabel} className="routing-list min-h-0 flex-1 overflow-auto focus:outline-none">
       {!data.ready ? <ListEmpty title="桌面环境中可编辑模型路由" />
         : data.loading && !data.settings ? <LoadingSpinner text="加载模型路由..." />
-          : rows.length > 0 ? <Table {...memberProps} bindings={rows} rowDetails={rowDetails} enabled={enabled} specialAlwaysActive={Boolean(config.specialAlwaysActive)} selectedId={selectedId} busy={disabled} onSelect={onSelect} onPatch={onPatch} onRowContextMenu={onRowContextMenu} onEdit={onEdit} />
+          : rows.length > 0 ? <Table {...memberProps} active={active} bindings={rows} rowDetails={rowDetails} enabled={enabled}
+            specialAlwaysActive={Boolean(config.specialAlwaysActive)} selectedId={selectedId} busy={disabled}
+            onSetRoute={onSetRoute} onRestoreAuto={onRestoreAuto} onSelect={onSelect} onPatch={onPatch}
+            onRowContextMenu={onRowContextMenu} onEdit={onEdit} />
             : <ListEmpty icon={Route} title={data.readFailed ? '模型路由加载失败' : hasBindings ? '没有匹配的映射' : '还没有模型映射'} description={data.readFailed ? '点击刷新重试。' : undefined} action={emptyAction} />}
     </div>
   );
 };
 
-const RoutingStatus = ({ data, rows, query, filter, busy, attention, setFilter, unbound, onCreate, disabled }) => {
+const RoutingStatus = ({ active, data, rows, query, filter, busy, attention, setFilter, unbound, onCreate, disabled }) => {
   const counts = routingCounts(data.bindings);
   return (
     <StatusBar>
@@ -103,6 +109,7 @@ const RoutingStatus = ({ data, rows, query, filter, busy, attention, setFilter, 
       {attention > 0 && <button type="button" aria-pressed={filter === 'attention'} className="shrink-0 font-medium text-danger hover:underline" onClick={() => setFilter(filter === 'attention' ? 'all' : 'attention')}>需处理 {attention}</button>}
       {(query.trim() || filter !== 'all') && <span className="@max-[400px]:hidden"><StatusItem label="筛选后" value={rows.length} /></span>}
       <StatusSpacer />
+      {active && <RoutingLegend />}
       {unbound.length > 0 && <button type="button" title={`为 ${unbound[0].id} 添加映射`} className="shrink-0 text-accent hover:underline disabled:opacity-50" disabled={disabled} onClick={() => onCreate(unbound[0].id)}>模型目录未绑定 {unbound.length} 个</button>}
       {busy && <StatusItem value="保存中…" />}
     </StatusBar>
@@ -111,7 +118,8 @@ const RoutingStatus = ({ data, rows, query, filter, busy, attention, setFilter, 
 
 const INSPECTOR_TABS = [{ value: 'detail', label: '详情' }, { value: 'test', label: '路由试算' }];
 
-const RoutingInspector = ({ view, data, memberProps, actions, config }) => {
+const RoutingInspector = ({ view, data, memberProps, actions, config, drawer }) => {
+  const shell = useShellLayout();
   const Details = config.Inspector;
   const TestBox = config.TestBox;
   const { inspectorTab, setInspectorTab, selected, rowDetails, disabled, test, modelBindings, onCreate, onEdit, onCopy, onDelete, onTestModel, onRestoreAuto, onSetRoute } = view;
@@ -132,10 +140,11 @@ const RoutingInspector = ({ view, data, memberProps, actions, config }) => {
       onEdit={onEdit} onCopy={onCopy} onDelete={onDelete} onTestModel={onTestModel} onRestoreAuto={onRestoreAuto} onSetRoute={onSetRoute} onPatch={actions.patch} />;
   }
   return (
-    <Inspector label={config.inspectorLabel}>
+    <Inspector label={config.inspectorLabel} resizable={!drawer}>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2">
         <SegmentedControl options={INSPECTOR_TABS} value={inspectorTab} onChange={setInspectorTab} ariaLabel="检查器视图" />
-        <span className="truncate text-[11px] text-fg-subtle">{inspectorTab === 'test' ? '本地干跑模拟' : '双击行快速编辑'}</span>
+        {drawer ? <ToolbarButton icon={X} title="关闭详情面板" onClick={shell.toggleInspector} />
+          : <span className="truncate text-[11px] text-fg-subtle">{inspectorTab === 'test' ? '本地干跑模拟' : '双击行快速编辑'}</span>}
       </div>
       {content}
     </Inspector>
@@ -154,7 +163,29 @@ const RoutingEditor = ({ data, actions, config, catalog }) => {
   );
 };
 
+// 依据工作区实际宽度切换，侧栏折叠后也能恢复并排布局。
+const useRoutingDrawer = (active, workspace) => {
+  const registerDrawer = useShellLayout()?.registerInspectorDrawer;
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    if (!active || !registerDrawer) return;
+    const root = workspace.current;
+    const measure = () => setCompact(root.clientWidth < 960);
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    measure();
+    return () => observer.disconnect();
+  }, [active, workspace, registerDrawer]);
+  const drawer = active && compact && Boolean(registerDrawer);
+  useLayoutEffect(() => {
+    if (drawer) return registerDrawer();
+  }, [drawer, registerDrawer]);
+  return drawer;
+};
+
 const ModelRoutingWorkspace = ({ active = true, headerTarget = null, config }) => {
+  const workspace = useRef(null);
+  const drawer = useRoutingDrawer(active, workspace);
   const data = useRoutingData({ active, ready: isWailsEnvironment(), fetchSettings: fetchModelRoutingSettings, fetchData: config.api.fetchData, fetchCatalog: config.api.fetchCatalog, subscribe: subscribeToEvent });
   const actions = useBindingActions({ data, createBinding: config.api.createBinding, updateBinding: config.api.updateBinding, buildPatch: config.buildPatch });
   const { confirm, confirmDialog } = useConfirm();
@@ -162,16 +193,16 @@ const ModelRoutingWorkspace = ({ active = true, headerTarget = null, config }) =
   const view = useRoutingWorkspace({ data, actions, confirm, config, memberProps });
   const toolbar = <RoutingToolbar {...view} data={data} actions={actions} />;
   return (
-    <div className="motion-page flex min-h-0 min-w-0 flex-1 bg-surface">
+    <div ref={workspace} className="motion-page relative flex min-h-0 min-w-0 flex-1 bg-surface" data-routing-drawer={drawer}>
       {headerTarget && active && createPortal(toolbar, headerTarget)}
       <div className="@container flex min-w-0 flex-1 flex-col">
         {!headerTarget && <div className="flex shrink-0 justify-end border-b border-line px-3 py-2">{toolbar}</div>}
         <RoutingSwitchBar {...view} data={data} config={config} />
         <RoutingNotices {...view} data={data} config={config} />
-        <RoutingList {...view} data={data} config={config} memberProps={memberProps} selectedId={view.selected?.assignment_id ?? null} onPatch={actions.patch} />
-        <RoutingStatus {...view} data={data} busy={actions.busy} />
+        <RoutingList {...view} active={active} data={data} config={config} memberProps={memberProps} selectedId={view.selected?.assignment_id ?? null} onPatch={actions.patch} />
+        <RoutingStatus {...view} active={active} data={data} busy={actions.busy} />
       </div>
-      <RoutingInspector view={view} data={data} config={config} memberProps={memberProps} actions={actions} />
+      <RoutingInspector view={view} drawer={drawer} data={data} config={config} memberProps={memberProps} actions={actions} />
       {active && view.contextMenu}
       {active && confirmDialog}
       {active && actions.editor && <RoutingEditor data={data} actions={actions} config={config} catalog={view.catalog} />}
