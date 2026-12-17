@@ -19,6 +19,11 @@
 - **frontend/src/pages/requests/**：请求页与 Codex 账号切换器；切换具体账号会固定当前请求目标，切回 Auto 才恢复按编排调度。
 - **tests/**：单元与集成测试分层，`tests/unit/{module}` 与 `tests/integration/request_suspend` 对应主要质量保障。
 
+## 版本发布
+- 用户明确要求发版时，核对待发布改动和远端标签，更新版本号与 `CHANGELOG.md`，提交并推送 `main` 和对应的 `vX.Y.Z` 标签。由标签触发 GitHub Actions 的 `.github/workflows/release.yml`，在云端完成编译、打包、签名和发布。
+- 发版时禁止在用户本机编译或打包，包括用 `go run . --version` 验证版本、构建前端或运行本地打包脚本。下文的开发和评审构建要求不适用于发版，版本号直接从源码和配置核对。
+- 跟踪工作流直到结束，核对 GitHub Release 的版本、安装包、签名和校验清单后提供发布链接。工作流失败时排查 Actions 日志，不改用本机打包。
+
 ## 构建、测试与开发命令
 - `go build -o Sinuo`：构建本地二进制，默认启用当前平台。
 - `go run . -config config/config.yaml`：快速本地验证，支持 `--no-tui`。
