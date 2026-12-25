@@ -290,43 +290,36 @@ export const describeClientAccessHero = ({ accessStatus, status, config } = {}) 
   const currentProvider = accessStatus?.currentProvider || '';
   const managed = Boolean(accessStatus?.managed);
   const isOpenAI = currentProvider === 'openai';
-  const isMain = isManagedProvider(currentProvider);
+  const entry = isManagedProvider(currentProvider) ? 'main' : managed && isOpenAI ? 'dedicated' : null;
   const running = status?.state === 'running';
-  const entryMode = status?.mode || accessStatus?.listener?.mode || config?.mode || 'subscription';
-  const isPoolViaEntry = isOpenAI && entryMode === 'pool';
-  const entryModeLabel = isPoolViaEntry ? '账号池' : '订阅直通';
+  const entryMode = status?.mode || accessStatus?.listener?.mode || config?.mode;
+  const entryModeLabel = entryMode === 'pool' ? '账号池' : entryMode === 'subscription' ? '订阅直通' : '模式未知';
   const entryListenDisplay = status?.listenAddr || `${config?.listenHost || '127.0.0.1'}:${config?.listenPort || 28088}`;
 
   let title = currentProvider ? `本机 Codex（${currentProvider}）` : '配置本机 Codex 接入';
   let tone = 'slate';
   let targetEndpointText = currentProvider ? `自定义 provider (${currentProvider})` : '未配置 Sinuo 接入';
-  let targetEndpointActive = false;
+  let exit = null;
 
-  if (managed) {
-    if (isOpenAI) {
-      title = running
-        ? `已接入 · 独立入口（${entryModeLabel}）`
-        : `已配置独立入口 · ${entryModeLabel}（未运行）`;
-      tone = running ? (isPoolViaEntry ? 'indigo' : 'emerald') : 'slate';
-      targetEndpointText = `独立入口 ${entryListenDisplay} · ${entryModeLabel}`;
-      targetEndpointActive = running;
-    } else if (isMain) {
+  if (entry === 'main') {
+    exit = 'account';
+    targetEndpointText = '主端口账号池';
+    if (managed) {
       title = '已接入 · 主端口账号池';
       tone = 'indigo';
-      targetEndpointText = '主端口账号池';
-      targetEndpointActive = true;
-    } else {
-      title = `已接入 · ${currentProvider}`;
-      tone = 'slate';
     }
+  } else if (entry === 'dedicated') {
+    if (running && entryMode === 'pool') exit = 'account';
+    if (running && entryMode === 'subscription') exit = 'subscription';
+    title = running
+      ? `已接入 · 独立入口（${entryModeLabel}）`
+      : `已配置独立入口 · ${entryModeLabel}（未运行）`;
+    tone = exit === 'account' ? 'indigo' : exit === 'subscription' ? 'emerald' : 'slate';
+    targetEndpointText = `独立入口 ${entryListenDisplay} · ${entryModeLabel}`;
   } else if (isOpenAI) {
     targetEndpointText = running
       ? '本地入口运行中（未接管客户端）'
       : '官方默认（未接入 Sinuo）';
-    targetEndpointActive = false;
-  } else if (isMain) {
-    targetEndpointText = '主端口账号池';
-    targetEndpointActive = true;
   }
 
   return {
@@ -334,8 +327,23 @@ export const describeClientAccessHero = ({ accessStatus, status, config } = {}) 
     title,
     tone,
     targetEndpointText,
-    targetEndpointActive
+    entry,
+    exit,
+    targetEndpointActive: exit !== null
   };
+};
+
+export const describeClientAccessExit = ({ entry, exit }) => {
+  if (exit === 'account') {
+    return { title: 'Codex 账号池', value: '主 / 备 / 冷分组与模型路由', subtitle: '按编排调度并记录用量成本', tone: 'active' };
+  }
+  if (exit === 'subscription') {
+    return { title: 'Codex 订阅直通', value: 'chatgpt.com/backend-api', subtitle: '透传本机 ChatGPT 订阅登录', tone: 'ok' };
+  }
+  if (entry === 'dedicated') {
+    return { title: '出口未就绪', value: '客户端仍指向独立入口', subtitle: '请检查独立入口的运行状态和模式', tone: 'warn' };
+  }
+  return { title: '未接入 Sinuo', value: '使用客户端当前配置', subtitle: '可通过接入向导配置', tone: 'neutral' };
 };
 
 export const formatSnapshotSummaryLine = (snap) => {

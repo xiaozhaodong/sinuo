@@ -37,19 +37,26 @@ export const ThemeProvider = ({ children }) => {
   // 初值同步可得：index.html 的内联脚本已按同一口径定妥 <html class>，此处不会造成首屏跳变
   const [preference, setPreferenceState] = useState(readStoredPreference);
   const [appearance, setAppearanceState] = useState(() => decodeAppearance(readStorage(APPEARANCE_KEY)));
+  // 悬停皮肤磁贴时的临时预览态：只驻留内存、不写 localStorage，离开后自动还原
+  const [previewSkin, setPreviewSkin] = useState(null);
   // 显式浅色 / 深色时也订阅：主题菜单要实时展示「跟随系统」会得到哪一种
   const systemDark = useSyncExternalStore(subscribeSystemDark, matchSystemDark);
 
   const system = systemDark ? 'dark' : 'light';
   const resolved = preference === 'system' ? system : preference;
 
-  const palette = useMemo(() => getPalette(appearance, resolved), [appearance, resolved]);
+  const effectiveAppearance = useMemo(
+    () => (previewSkin ? { ...appearance, skin: previewSkin } : appearance),
+    [appearance, previewSkin]
+  );
+  const effectiveSkin = effectiveAppearance.skin;
+  const palette = useMemo(() => getPalette(effectiveAppearance, resolved), [effectiveAppearance, resolved]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.classList.add('theme-switching');
     root.classList.toggle('dark', resolved === 'dark');
-    const clearTokens = applyAppearance(root, appearance, palette);
+    const clearTokens = applyAppearance(root, effectiveAppearance, palette);
     const frame = window.requestAnimationFrame(() => {
       root.classList.remove('theme-switching');
     });
@@ -58,7 +65,7 @@ export const ThemeProvider = ({ children }) => {
       window.cancelAnimationFrame(frame);
       root.classList.remove('theme-switching');
     };
-  }, [resolved, appearance, palette]);
+  }, [resolved, effectiveAppearance, palette]);
 
   const setPreference = useCallback((next) => {
     const value = PREFERENCES.includes(next) ? next : 'system';
@@ -67,13 +74,25 @@ export const ThemeProvider = ({ children }) => {
   }, []);
 
   const setAppearance = useCallback((next) => {
+    setPreviewSkin(null);
     setAppearanceState(next);
     writeStorage(APPEARANCE_KEY, JSON.stringify(next));
   }, []);
 
   const value = useMemo(
-    () => ({ preference, resolved, system, setPreference, appearance, setAppearance, palette }),
-    [preference, resolved, system, setPreference, appearance, setAppearance, palette]
+    () => ({
+      preference,
+      resolved,
+      system,
+      setPreference,
+      appearance,
+      setAppearance,
+      palette,
+      previewSkin,
+      effectiveSkin,
+      setPreviewSkin
+    }),
+    [preference, resolved, system, setPreference, appearance, setAppearance, palette, previewSkin, effectiveSkin]
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

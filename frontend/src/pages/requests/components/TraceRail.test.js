@@ -637,7 +637,7 @@ async function loadRowShiftFlipHook() {
       name: 'flip-hook-env',
       setup(builder) {
         builder.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'flip-hook' }));
-        builder.onResolve({ filter: /^(lucide-react|@components\/ui|@contexts\/TimezoneContext\.jsx|@utils\/api\.js|\.\/TraceRail\.jsx|\.\/RequestTimingCell\.jsx|\.\/ModelTag\.jsx|\.\/PrivacyWarningBadge\.jsx)$/ }, ({ path }) => ({
+        builder.onResolve({ filter: /^(lucide-react|@components\/ui|@components\/desktop\/ListEmpty\.jsx|@contexts\/TimezoneContext\.jsx|@utils\/api\.js|\.\/TraceRail\.jsx|\.\/RequestTimingCell\.jsx|\.\/ModelTag\.jsx|\.\/PrivacyWarningBadge\.jsx)$/ }, ({ path }) => ({
           path, namespace: 'flip-stub'
         }));
         builder.onLoad({ filter: /.*/, namespace: 'flip-hook' }, () => ({
@@ -645,9 +645,9 @@ async function loadRowShiftFlipHook() {
         }));
         builder.onLoad({ filter: /.*/, namespace: 'flip-stub' }, ({ path }) => ({
           contents: path === 'lucide-react'
-            ? 'export const Waves = () => null; export const RefreshCw = () => null;'
+            ? 'export const Activity = () => null; export const Waves = () => null; export const RefreshCw = () => null;'
             : path === '@components/ui'
-              ? 'export const LoadingSpinner = () => null;'
+              ? 'export const Button = () => null; export const LoadingSpinner = () => null;'
               : path === '@contexts/TimezoneContext.jsx'
                 ? 'export const useTimezone = () => ({ formatListTimestamp: (v) => v });'
                 : path === '@utils/api.js'

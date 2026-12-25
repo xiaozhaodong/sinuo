@@ -9,8 +9,6 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  AlertCircle,
-  CheckCircle2,
   Server,
   HeartPulse,
   Clock,
@@ -20,15 +18,21 @@ import {
   TerminalSquare,
   Monitor,
   KeyRound,
-  Download
+  Download,
+  Palette,
+  Search
 } from 'lucide-react';
-import { LoadingSpinner, ErrorMessage } from '@components/ui';
+import { Button, LoadingSpinner, ErrorMessage } from '@components/ui';
 import { PageToolbar } from '@components/layout/AppToolbar.jsx';
 import { ToolbarButton, ToolbarSpacer } from '@components/layout/ToolbarButton.jsx';
+import ToolbarSearch from '@components/layout/ToolbarSearch.jsx';
+import ListEmpty from '@components/desktop/ListEmpty.jsx';
 import { AccessShortcutCard, SettingItem, SettingsSection, PortInfo } from './components';
+import AppearanceSettingsSection from './components/AppearanceSettingsSection.jsx';
 import AppUpdatePanel from '@components/app-update/AppUpdatePanel.jsx';
 import useConfirm from '@hooks/useConfirm.js';
 import { useNavigationGuard } from '@contexts/NavigationGuardContext.jsx';
+import { useShowToast } from '@contexts/ToastContext.jsx';
 import { formatShortcut, isMacPlatform } from '@utils/platform.js';
 import { SUBSCRIPTION_PROXY_CONFIG_CATEGORY } from '@components/codex-access/subscriptionProxyViewModel.js';
 import { IMAGE_GENERATION_CATEGORY } from '@pages/codex/images/imageSettingsView.js';
@@ -49,18 +53,17 @@ import {
   resetSettings as apiResetSettings,
   fetchPortInfo
 } from '@utils/api.js';
+import { SKINS } from '../../theme/appearance.js';
 
 // 左侧目录：分组锚点 id 与滚动联动参数
 const ACCESS_SECTION_ID = 'settings-access';
+const APPEARANCE_SECTION_ID = 'settings-appearance';
 const sectionIdOf = (categoryName) => `settings-${categoryName}`;
 const SECTION_ACTIVATE_OFFSET = 32;
 const SECTION_SCROLL_MARGIN = 8;
 
-const MESSAGE_TONES = {
-  success: 'border-success-line bg-success-soft text-success',
-  error: 'border-danger-line bg-danger-soft text-danger',
-  info: 'border-line bg-surface text-fg-body'
-};
+const ACCESS_KEYWORDS = '客户端接入 codex claude code 订阅代理 端口 密钥 入口';
+const APPEARANCE_KEYWORDS = `外观 主题 皮肤 明暗 深色 浅色 调色 模型标签 棱镜 ${SKINS.map(skin => `${skin.name} ${skin.id}`).join(' ')}`;
 
 // 分类名称到 Lucide 图标的映射
 const CATEGORY_ICONS = {
@@ -88,7 +91,18 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [changes, setChanges] = useState({}); // 跟踪变更: { "category.key": newValue }
-  const [saveMessage, setSaveMessage] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [previousFocus, setPreviousFocus] = useState(focusSection);
+  // 直达分组时先让筛选掉的目标重新挂载，保留设置草稿。
+  if (focusSection !== previousFocus) {
+    setPreviousFocus(focusSection);
+    if (focusSection) setSearchQuery('');
+  }
+  const showToast = useShowToast();
+
+  const notify = useCallback((level, message) => {
+    showToast?.({ level, message });
+  }, [showToast]);
 
   const isWails = isWailsEnvironment();
   const scrollRef = useRef(null);
@@ -118,7 +132,6 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
     try {
       setLoading(true);
       setError(null);
-      setSaveMessage(null);
 
       let categoriesData, settingsData, portData;
 
@@ -156,13 +169,14 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
   }, [loadSettings]);
 
   useEffect(() => {
-    if (loading || !focusSection || !categories.some((category) => category.name === focusSection)) return undefined;
+    if (!focusSection) return undefined;
+    if (focusSection !== 'appearance' && loading) return undefined;
     const frame = window.requestAnimationFrame(() => {
       scrollToSection(sectionIdOf(focusSection));
       onFocusSectionHandled?.();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading, categories, focusSection, scrollToSection, onFocusSectionHandled]);
+  }, [loading, focusSection, scrollToSection, onFocusSectionHandled]);
 
   useEffect(() => {
     if (!isWails) return undefined;
@@ -174,10 +188,10 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
         setSettings((current) => current.map((item) => item.category === 'desktop'
           ? (updated.find((next) => next.category === item.category && next.key === item.key) || item)
           : item));
-      }).catch((error) => { if (!cancelled) setSaveMessage({ type: 'error', text: resolveErrorMessage(error) }); });
+      }).catch((error) => { if (!cancelled) notify('error', resolveErrorMessage(error)); });
     });
     return () => { cancelled = true; unsubscribe(); };
-  }, [isWails]);
+  }, [isWails, notify]);
 
   // 按分类组织设置
   const settingsByCategory = useMemo(() => {
@@ -228,8 +242,8 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
     if (count === 0) return;
     if (!(await confirm({ title: '放弃未保存的设置？', message: `将撤销 ${count} 项尚未保存的更改。`, confirmText: '放弃更改', danger: true }))) return;
     setChanges({});
-    setSaveMessage(null);
-  }, [changes, confirm]);
+    notify('info', '已放弃未保存的设置更改');
+  }, [changes, confirm, notify]);
 
   // 获取当前值（优先使用变更值）
   const getCurrentValue = useCallback((setting) => {
@@ -243,13 +257,12 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
   // 保存所有变更
   const handleSave = useCallback(async () => {
     if (Object.keys(changes).length === 0) {
-      setSaveMessage({ type: 'info', text: '没有需要保存的变更' });
+      notify('info', '没有需要保存的变更');
       return;
     }
 
     try {
       setSaving(true);
-      setSaveMessage(null);
 
       // 构建更新数据
       const updateData = Object.entries(changes).map(([key, value]) => {
@@ -269,20 +282,19 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
         return setting?.requires_restart;
       });
 
-      // 先重新加载再写提示：loadSettings 开头会清空提示，顺序反过来提示永远显示不出来
       await loadSettings();
-      setSaveMessage({
-        type: 'success',
-        text: requiresRestart
+      notify(
+        'success',
+        requiresRestart
           ? '设置已保存。部分设置需要重启应用后生效。'
           : '设置已保存并生效'
-      });
+      );
     } catch (err) {
-      setSaveMessage({ type: 'error', text: resolveErrorMessage(err, '保存失败') });
+      notify('error', resolveErrorMessage(err, '保存失败'));
     } finally {
       setSaving(false);
     }
-  }, [changes, isWails, settings, loadSettings]);
+  }, [changes, isWails, settings, loadSettings, notify]);
 
   // 重置分类设置
   const handleResetCategory = useCallback(async (category, label = category) => {
@@ -292,7 +304,6 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
 
     try {
       setSaving(true);
-      setSaveMessage(null);
 
       if (isWails) {
         await resetCategorySettings(category);
@@ -301,13 +312,13 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
       }
 
       await loadSettings();
-      setSaveMessage({ type: 'success', text: `「${label}」已恢复默认值` });
+      notify('success', `「${label}」已恢复默认值`);
     } catch (err) {
-      setSaveMessage({ type: 'error', text: resolveErrorMessage(err, '重置失败') });
+      notify('error', resolveErrorMessage(err, '重置失败'));
     } finally {
       setSaving(false);
     }
-  }, [confirm, isWails, loadSettings]);
+  }, [confirm, isWails, loadSettings, notify]);
 
   // 判断是否有未保存的变更
   const hasChanges = Object.keys(changes).length > 0;
@@ -341,38 +352,71 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleSave, hasChanges, loading, saving]);
 
-  // 左侧目录与右侧分组同序：客户端接入 → 服务端口 → 其余分类
+  // 左侧目录与右侧分组同序：客户端接入 → 外观与主题 → 服务端口 → 其余分类
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchesText = useCallback(
+    (text) => !normalizedQuery || String(text || '').toLowerCase().includes(normalizedQuery),
+    [normalizedQuery]
+  );
+
   const serverCategory = categories.find((category) => category.name === 'server');
   const otherCategories = categories.filter((category) => category.name !== 'server');
+
+  const categoryMatches = useCallback((category) => {
+    if (!normalizedQuery) return true;
+    if (matchesText(`${category.label} ${category.description || ''} ${category.name}`)) return true;
+    const list = settingsByCategory[category.name] || [];
+    return list.some((item) => matchesText(`${item.label || ''} ${item.key || ''} ${item.description || ''}`));
+  }, [matchesText, normalizedQuery, settingsByCategory]);
+
+  const showAccessSection = matchesText(ACCESS_KEYWORDS);
+  const showAppearanceSection = matchesText(APPEARANCE_KEYWORDS);
+  const showServerSection = Boolean(serverCategory) && categoryMatches(serverCategory);
+  const visibleOtherCategories = otherCategories.filter(categoryMatches);
+  const hasAnyVisibleSection = showAccessSection || showAppearanceSection || showServerSection || visibleOtherCategories.length > 0;
+
   const sections = [
-    { id: ACCESS_SECTION_ID, name: null, label: '客户端接入', icon: KeyRound },
+    { id: ACCESS_SECTION_ID, name: null, label: '客户端接入', icon: KeyRound, visible: showAccessSection },
+    { id: APPEARANCE_SECTION_ID, name: null, label: '外观与主题', icon: Palette, visible: showAppearanceSection },
     ...(serverCategory ? [serverCategory] : []).concat(otherCategories).map((category) => ({
       id: sectionIdOf(category.name),
       name: category.name,
       label: category.label,
-      icon: CATEGORY_ICONS[category.name] || Settings
+      icon: CATEGORY_ICONS[category.name] || Settings,
+      visible: categoryMatches(category)
     }))
   ];
+  const highlightedSection = sections.some((section) => section.id === activeSection && section.visible)
+    ? activeSection
+    : (sections.find((section) => section.visible)?.id ?? activeSection);
 
-  const renderItems = (categoryName) => settingsByCategory[categoryName]?.map((setting) => {
-    const changeKey = `${setting.category}.${setting.key}`;
-    return (
-      <SettingItem
-        key={changeKey}
-        setting={setting}
-        value={getCurrentValue(setting)}
-        onChange={handleSettingChange}
-        modified={changeKey in changes}
-        onRevert={handleRevertSetting}
-        disabled={saving}
-      />
-    );
-  });
+  const renderItems = (category) => {
+    const items = settingsByCategory[category.name] || [];
+    const categoryTitleMatched = !normalizedQuery || matchesText(`${category.label} ${category.description || ''} ${category.name}`);
+    const visibleItems = categoryTitleMatched
+      ? items
+      : items.filter((item) => matchesText(`${item.label || ''} ${item.key || ''} ${item.description || ''}`));
+    return visibleItems.map((setting) => {
+      const changeKey = `${setting.category}.${setting.key}`;
+      return (
+        <SettingItem
+          key={changeKey}
+          setting={setting}
+          value={getCurrentValue(setting)}
+          onChange={handleSettingChange}
+          modified={changeKey in changes}
+          onRevert={handleRevertSetting}
+          disabled={saving}
+        />
+      );
+    });
+  };
 
   return (
     <div className="motion-page flex min-h-0 flex-1 bg-pane">
       <PageToolbar subtitle={hasChanges ? `${changeCount} 项更改未保存` : '大部分设置保存后即时生效'}>
         <ToolbarSpacer />
+        <ToolbarSearch value={searchQuery} onChange={setSearchQuery} placeholder="搜索设置项" width={196} />
         {hasChanges && (
           <ToolbarButton
             variant="bordered"
@@ -396,16 +440,17 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
 
       {/* 分组目录：点击滚到对应分组，滚动时高亮当前分组 */}
       <nav aria-label="设置分组" className="w-[152px] shrink-0 overflow-y-auto border-r border-line px-2 py-3 xl:w-[172px]">
-        {sections.map(({ id, name, label, icon: Icon }) => {
+        {sections.map(({ id, name, label, icon: Icon, visible }) => {
           const isDirtyCategory = Boolean(name && dirtyCategories.has(name));
           return (
             <button
               key={id}
               type="button"
+              disabled={!visible}
               onClick={() => scrollToSection(id)}
-              aria-current={activeSection === id ? 'true' : undefined}
-              className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12.5px] transition-colors ${
-                activeSection === id
+              aria-current={highlightedSection === id ? 'true' : undefined}
+              className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12.5px] transition-colors disabled:opacity-35 ${
+                highlightedSection === id
                   ? 'bg-sidebar-sel font-medium text-fg'
                   : 'text-fg-body hover:bg-sidebar-sel/55 hover:text-fg'
               }`}
@@ -420,66 +465,73 @@ const SettingsPage = ({ onNavigateToCodexAccess, onNavigateToClaudeAccess, focus
 
       <div ref={scrollRef} onScroll={handleScroll} className="relative min-w-0 flex-1 overflow-y-auto px-7 pb-12">
         <div className="mx-auto max-w-[640px]">
-          {saveMessage && (
-            <div
-              role={saveMessage.type === 'error' ? 'alert' : 'status'}
-              className={`selectable mt-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${MESSAGE_TONES[saveMessage.type]}`}
-            >
-              {saveMessage.type === 'success' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-              {saveMessage.text}
+          {!hasAnyVisibleSection && !loading && !error ? (
+            <div className="pt-12">
+              <ListEmpty
+                icon={Search}
+                title="没有匹配的设置项"
+                description="试试其他关键词或清空搜索"
+                action={<Button size="sm" variant="secondary" onClick={() => setSearchQuery('')}>清空搜索</Button>}
+              />
             </div>
-          )}
-
-          <SettingsSection id={ACCESS_SECTION_ID} title="客户端接入" description="入口的启停、端口与接入模式在各自的管理页">
-            <AccessShortcutCard
-              title="Codex 客户端接入"
-              description="订阅代理的启停、模式、监听地址与一次性接入密钥"
-              onNavigate={onNavigateToCodexAccess}
-            />
-            <AccessShortcutCard
-              title="Claude Code 客户端接入"
-              description="入口的启停、端口与接入模式（订阅直通 / 端点）"
-              onNavigate={onNavigateToClaudeAccess}
-            />
-          </SettingsSection>
-
-          {error
-            ? <div className="mt-5"><ErrorMessage title="设置加载失败" message={error} onRetry={loadSettings} /></div>
-            : loading
-              ? <LoadingSpinner text="加载设置..." />
-              : (
-                <>
-                  {serverCategory && (
-                    <SettingsSection
-                      id={sectionIdOf('server')}
-                      title={serverCategory.label}
-                      description={serverCategory.description}
-                      onReset={() => handleResetCategory('server', serverCategory.label)}
-                      resetDisabled={saving}
-                    >
-                      <PortInfo portInfo={portInfo} loading={loading} />
-                      {renderItems('server')}
-                    </SettingsSection>
-                  )}
-
-                  {otherCategories.map((category) => (
-                    <SettingsSection
-                      key={category.name}
-                      id={sectionIdOf(category.name)}
-                      title={category.label}
-                      description={category.description}
-                      onReset={() => handleResetCategory(category.name, category.label)}
-                      resetDisabled={saving}
-                    >
-                      {category.name === 'app_update' && appUpdate && <AppUpdatePanel update={appUpdate} />}
-                      {renderItems(category.name)}
-                      {(!settingsByCategory[category.name] || settingsByCategory[category.name].length === 0) && (
-                        <div className="px-3.5 py-3 text-center text-xs text-fg-subtle">暂无设置项</div>
-                      )}
-                    </SettingsSection>
-                  ))}
-                </>
+          ) : (
+            <>
+              {showAccessSection && (
+                <SettingsSection id={ACCESS_SECTION_ID} title="客户端接入" description="入口的启停、端口与接入模式在各自的管理页">
+                  <AccessShortcutCard
+                    title="Codex 客户端接入"
+                    description="订阅代理的启停、模式、监听地址与一次性接入密钥"
+                    onNavigate={onNavigateToCodexAccess}
+                  />
+                  <AccessShortcutCard
+                    title="Claude Code 客户端接入"
+                    description="入口的启停、端口与接入模式（订阅直通 / 端点）"
+                    onNavigate={onNavigateToClaudeAccess}
+                  />
+                </SettingsSection>
               )}
+
+              {showAppearanceSection && <AppearanceSettingsSection id={APPEARANCE_SECTION_ID} />}
+
+              {error
+                ? <div className="mt-5"><ErrorMessage title="设置加载失败" message={error} onRetry={loadSettings} /></div>
+                : loading
+                  ? <LoadingSpinner text="加载设置..." />
+                  : (
+                    <>
+                      {showServerSection && serverCategory && (
+                        <SettingsSection
+                          id={sectionIdOf('server')}
+                          title={serverCategory.label}
+                          description={serverCategory.description}
+                          onReset={() => handleResetCategory('server', serverCategory.label)}
+                          resetDisabled={saving}
+                        >
+                          <PortInfo portInfo={portInfo} loading={loading} />
+                          {renderItems(serverCategory)}
+                        </SettingsSection>
+                      )}
+
+                      {visibleOtherCategories.map((category) => (
+                        <SettingsSection
+                          key={category.name}
+                          id={sectionIdOf(category.name)}
+                          title={category.label}
+                          description={category.description}
+                          onReset={() => handleResetCategory(category.name, category.label)}
+                          resetDisabled={saving}
+                        >
+                          {category.name === 'app_update' && appUpdate && <AppUpdatePanel update={appUpdate} />}
+                          {renderItems(category)}
+                          {(!settingsByCategory[category.name] || settingsByCategory[category.name].length === 0) && (
+                            <div className="px-3.5 py-3 text-center text-xs text-fg-subtle">暂无设置项</div>
+                          )}
+                        </SettingsSection>
+                      ))}
+                    </>
+                  )}
+            </>
+          )}
         </div>
       </div>
       {confirmDialog}

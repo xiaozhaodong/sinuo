@@ -158,6 +158,7 @@ const countDeltaFormatter = ({ diff }) => {
 
 const KPI_CARD_META = [
   { key: 'requests', title: '今日请求', tone: 'tone-indigo' },
+  { key: 'cost', title: '今日花费', tone: 'tone-amber' },
   { key: 'success-rate', title: '成功率', tone: 'tone-emerald' },
   { key: 'latency', title: '平均延迟', tone: 'tone-cyan' },
   { key: 'failed', title: '失败请求', tone: 'tone-slate' }
@@ -182,6 +183,8 @@ export const buildKpiCards = (today = {}, yesterday = {}, { comparisonUnavailabl
 
   const todayRequests = Number(today.total_requests) || 0;
   const yesterdayRequests = Number(yesterday.total_requests) || 0;
+  const todayCost = Number(today.total_cost_usd) || 0;
+  const yesterdayCost = Number(yesterday.total_cost_usd) || 0;
   const comparable = yesterdayRequests > 0;
 
   const comparison = (delta) => {
@@ -203,6 +206,13 @@ export const buildKpiCards = (today = {}, yesterday = {}, { comparisonUnavailabl
       value: formatCount(todayRequests),
       comparison: comparison(buildDelta(todayRequests, yesterdayRequests, percentDeltaFormatter, { neutral: true })),
       tone: 'tone-indigo'
+    },
+    {
+      key: 'cost',
+      title: '今日花费',
+      value: todayRequests > 0 || todayCost > 0 ? formatCostUSD(todayCost) : EMPTY_VALUE,
+      comparison: comparison(buildDelta(todayCost, yesterdayCost, percentDeltaFormatter, { neutral: true })),
+      tone: 'tone-amber'
     },
     {
       key: 'success-rate',
@@ -341,10 +351,16 @@ export const buildTokenBreakdown = (modelUsage) => {
     valueText: formatTokenCount(item.value)
   }));
 
+  const totalInput = input + cacheCreation + cacheRead;
+  const cacheHitRate = totalInput > 0 ? (cacheRead / totalInput) * 100 : null;
+
   return {
     total,
     totalText: formatTokenCount(total),
     hasData: total > 0,
+    cacheReadText: formatTokenCount(cacheRead),
+    cacheHitRate,
+    cacheHitRateText: cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : EMPTY_VALUE,
     items
   };
 };

@@ -20,6 +20,7 @@ export const setPendingRequestsFilters = (filters) => {
   if (filters.model) next.model = filters.model;
   if (filters.requestFamily && filters.requestFamily !== 'all') next.requestFamily = filters.requestFamily;
   if (filters.sourceView === 'endpoint' || filters.sourceView === 'account' || filters.sourceView === 'subscription') next.sourceView = filters.sourceView;
+  if (filters.upstreamName && filters.upstreamName !== 'all') next.upstreamName = filters.upstreamName;
   // 「含独立压缩 / 仅生成」必须随交接保留：概览数字是生成口径，默认对齐为仅生成。
   if (filters.includeCompaction === false) next.includeCompaction = false;
   if (filters.status && filters.status !== 'all') next.status = filters.status;

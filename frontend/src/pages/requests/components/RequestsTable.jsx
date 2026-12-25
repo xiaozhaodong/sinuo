@@ -6,8 +6,9 @@
 // ============================================
 
 import React from 'react';
-import { Waves, RefreshCw } from 'lucide-react';
-import { LoadingSpinner } from '@components/ui';
+import { Activity, Waves, RefreshCw } from 'lucide-react';
+import { Button, LoadingSpinner } from '@components/ui';
+import ListEmpty from '@components/desktop/ListEmpty.jsx';
 import { useTimezone } from '@contexts/TimezoneContext.jsx';
 import { RequestTraceCell } from './TraceRail.jsx';
 import RequestTimingCell from './RequestTimingCell.jsx';
@@ -352,6 +353,8 @@ const RequestsTable = ({
   visibleColumns = [],
   columnConfigs = [],
   selectedId = null,
+  hasActiveFilters = false,
+  onClearFilters,
   onSelect,
   onOpen,
   onRowContextMenu,
@@ -395,8 +398,15 @@ const RequestsTable = ({
       <tbody ref={tbodyRef}>
         {requests.length === 0 ? (
           <tr>
-            <td colSpan={visibleColumnConfigs.length} className="h-24 text-center text-fg-subtle">
-              暂无请求数据
+            <td colSpan={visibleColumnConfigs.length} className="p-0">
+              <ListEmpty
+                icon={Activity}
+                title={hasActiveFilters ? '没有符合筛选条件的请求' : '暂无请求数据'}
+                description={hasActiveFilters ? '试试调整搜索词、筛选条件或时间范围' : undefined}
+                action={hasActiveFilters && onClearFilters ? (
+                  <Button size="sm" variant="secondary" onClick={onClearFilters}>清除筛选</Button>
+                ) : null}
+              />
             </td>
           </tr>
         ) : (

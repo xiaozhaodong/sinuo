@@ -10,6 +10,7 @@ import Sidebar from '@components/layout/Sidebar.jsx';
 import useAppUpdate from '@components/app-update/useAppUpdate.js';
 import { resolveUpdateTrigger } from '@components/app-update/appUpdateView.js';
 import { AppToolbar, ToolbarProvider, useShellLayout } from '@components/layout/AppToolbar.jsx';
+import CommandPalette from '@components/layout/CommandPalette.jsx';
 import ShortcutsDialog from '@components/layout/ShortcutsDialog.jsx';
 import { pageTitleOf } from '@components/layout/navigation.js';
 import StartupScreen from '@components/layout/StartupScreen.jsx';
@@ -91,6 +92,8 @@ const preloadPages = () => {
 const AppShell = ({
   activeTab,
   onTabChange,
+  onNavigateRoute,
+  onOpenFailedRequests,
   connectionStatus,
   proxyStatus,
   appUpdate,
@@ -109,12 +112,16 @@ const AppShell = ({
   const toggleShortcuts = useCallback(() => {
     shell?.setShortcutsOpen((open) => !open);
   }, [shell]);
+  const toggleCommandPalette = useCallback(() => {
+    shell?.setCommandPaletteOpen((open) => !open);
+  }, [shell]);
 
   useShellShortcuts({
     onToggleSidebar: shell?.toggleSidebar,
-    onToggleInspector: shell?.toggleInspector,
-    canToggleInspector: Boolean(shell?.hasInspector),
-    onToggleShortcuts: toggleShortcuts
+    onToggleInspector: shell?.triggerInspectorToggle,
+    canToggleInspector: Boolean(shell?.canToggleInspector),
+    onToggleShortcuts: toggleShortcuts,
+    onToggleCommandPalette: toggleCommandPalette
   });
 
   return (
@@ -135,6 +142,16 @@ const AppShell = ({
       />
       {appUpdate.dialogs}
       <ShortcutsDialog open={Boolean(shell?.shortcutsOpen)} onClose={() => shell?.setShortcutsOpen(false)} />
+      <CommandPalette
+        open={Boolean(shell?.commandPaletteOpen)}
+        onClose={() => shell?.setCommandPaletteOpen(false)}
+        onNavigate={onNavigateRoute}
+        onOpenFailedRequests={onOpenFailedRequests}
+        onToggleSidebar={shell?.toggleSidebar}
+        onToggleInspector={shell?.triggerInspectorToggle}
+        canToggleInspector={Boolean(shell?.canToggleInspector)}
+        onOpenShortcuts={() => shell?.setShortcutsOpen(true)}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <AppToolbar title={pageTitleOf(activeTab)} sidebarNotice={updateTrigger?.badge ? `有新版本 ${appUpdate.status.latest_version}` : ''} />
@@ -230,6 +247,25 @@ const AppRoutes = () => {
 
   useNavigationShortcuts(switchTab);
   const windowFocused = useWindowFocus();
+
+  const navigateToRoute = useCallback((route) => {
+    if (!route?.tab) return;
+    void runGuardedNavigation(route.tab, () => {
+      setActiveTab(route.tab);
+      if (route.claudeTab) setActiveClaudeTab(route.claudeTab);
+      if (route.codexTab) setActiveCodexTab(route.codexTab);
+      if (route.privacyTab) setActivePrivacyTab(route.privacyTab);
+      if (route.settingsSection) setSettingsFocusSection(route.settingsSection);
+      if (route.requestsFilters) {
+        setPendingRequestsFilters(route.requestsFilters);
+        setRequestsPageKey((key) => key + 1);
+      }
+    });
+  }, [runGuardedNavigation]);
+
+  const navigateToFailedRequests = useCallback(() => {
+    navigateToRoute({ tab: 'requests', requestsFilters: { status: 'failed' } });
+  }, [navigateToRoute]);
 
   const navigateToCodexAccess = useCallback(() => {
     void runGuardedNavigation('account-pool', () => {
@@ -375,6 +411,8 @@ const AppRoutes = () => {
             <AppShell
               activeTab={activeTab}
               onTabChange={switchTab}
+              onNavigateRoute={navigateToRoute}
+              onOpenFailedRequests={navigateToFailedRequests}
               connectionStatus={connectionStatus}
               proxyStatus={proxyStatus}
               appUpdate={appUpdate}

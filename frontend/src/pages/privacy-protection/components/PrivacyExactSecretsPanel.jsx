@@ -1,10 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
-import { KeyRound, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, KeyRound, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { Button, CustomSelect } from '@components/ui';
 import Switch from '@components/desktop/Switch.jsx';
 import ListEmpty from '@components/desktop/ListEmpty.jsx';
 import RowMoreButton from '@components/desktop/RowMoreButton.jsx';
 import useContextMenu from '@components/desktop/useContextMenu.jsx';
+import useSearchShortcut from '@hooks/useSearchShortcut.js';
+import { formatShortcut } from '@utils/platform.js';
 import { ExactSecretSheet, ImportCandidatesSheet, ManualImportSheet } from './PrivacyExactSecretSheets.jsx';
 import PrivacyConfigImportSheet from './PrivacyConfigImportSheet.jsx';
 import {
@@ -258,7 +260,9 @@ const PrivacyExactSecretsPanel = ({
   const [clearBusy, setClearBusy] = useState(false);
   const filteredSecrets = useMemo(() => filterPrivacyExactSecrets(secrets, filters), [secrets, filters]);
   const actionBusy = busy || deleteBusy || clearBusy;
-  const { contextMenu, openContextMenu } = useContextMenu();
+  const searchInputRef = useRef(null);
+  useSearchShortcut(searchInputRef);
+  const { contextMenu, openContextMenu, openMenuAt } = useContextMenu();
 
   const updateFilters = (patch) => {
     setFilters((prev) => ({ ...prev, ...patch }));
@@ -335,53 +339,82 @@ const PrivacyExactSecretsPanel = ({
     { label: '删除…', danger: true, disabled: actionBusy, onSelect: () => handleDelete(secret) }
   ]);
 
+  const openImportMenu = (event) => openMenuAt(event.currentTarget, [
+    { label: '从账号 / 端点导入…', disabled: actionBusy, onSelect: openImport },
+    { label: '从配置文件导入…', disabled: actionBusy, onSelect: () => setConfigImportOpen(true) },
+    { label: '粘贴导入…', disabled: actionBusy, onSelect: () => setManualImportOpen(true) }
+  ]);
+
+  const keyword = filters.keyword || '';
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* 操作与筛选：一条范围条 */}
+      {/* 操作与筛选：收拢三类导入为下拉菜单，保证常用宽度下与计数同一行展示 */}
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-inspector px-3 py-1.5">
         <Button size="sm" icon={Plus} onClick={() => openDialog(createEmptyExactSecretForm())} disabled={actionBusy}>
           新增敏感值
         </Button>
-        <Button size="sm" variant="secondary" icon={Upload} onClick={openImport} disabled={actionBusy}>
-          从账号/端点导入
-        </Button>
-        <Button size="sm" variant="secondary" icon={Upload} onClick={() => setConfigImportOpen(true)} disabled={actionBusy}>
-          从配置文件导入
-        </Button>
-        <Button size="sm" variant="secondary" icon={Upload} onClick={() => setManualImportOpen(true)} disabled={actionBusy}>
-          粘贴导入
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={Upload}
+          aria-haspopup="menu"
+          onClick={openImportMenu}
+          disabled={actionBusy}
+        >
+          导入
+          <ChevronDown size={13} className="ml-1 -mr-0.5 text-fg-muted" />
         </Button>
         <Button size="sm" variant="secondary" icon={Trash2} onClick={() => setClearOpen(true)} disabled={actionBusy || secrets.length === 0}>
           清空
         </Button>
         {secrets.length > 0 && (
           <>
-            <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
-            <div className="relative w-52">
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
+            <div className="relative min-w-[148px] max-w-[220px] flex-1">
               <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-fg-subtle" />
               <input
+                ref={searchInputRef}
+                type="search"
                 aria-label="搜索本地敏感值"
-                value={filters.keyword || ''}
+                value={keyword}
                 onChange={(e) => updateFilters({ keyword: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && keyword) {
+                    e.stopPropagation();
+                    updateFilters({ keyword: '' });
+                  }
+                }}
                 placeholder="搜索名称 / 描述 / 掩码 / 来源"
-                className="desk-field w-full pl-7 text-xs placeholder:text-fg-subtle"
+                title={`搜索本地敏感值  ${formatShortcut('F')}`}
+                className="desk-field w-full pl-7 pr-6 text-xs placeholder:text-fg-subtle [&::-webkit-search-cancel-button]:hidden"
               />
+              {keyword && (
+                <button
+                  type="button"
+                  onClick={() => updateFilters({ keyword: '' })}
+                  aria-label="清空搜索"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-fg-subtle hover:text-fg"
+                >
+                  <X size={11} />
+                </button>
+              )}
             </div>
             <CustomSelect
               size="xs"
               options={EXACT_SECRET_CATEGORY_FILTER_OPTIONS}
               value={filters.category || ''}
               onChange={(category) => updateFilters({ category })}
-              className="w-24"
+              className="w-24 shrink-0"
             />
             <CustomSelect
               size="xs"
               options={EXACT_SECRET_STATUS_OPTIONS}
               value={filters.enabled || ''}
               onChange={(enabled) => updateFilters({ enabled })}
-              className="w-24"
+              className="w-24 shrink-0"
             />
-            <span className="ml-auto text-xs tabular-nums text-fg-subtle">
+            <span className="ml-auto shrink-0 whitespace-nowrap text-xs tabular-nums text-fg-subtle">
               {filteredSecrets.length} / {secrets.length} 条
             </span>
           </>

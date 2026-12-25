@@ -7,7 +7,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { ErrorMessage } from '@components/ui';
-import { PageToolbar } from '@components/layout/AppToolbar.jsx';
+import { PageToolbar, useShellLayout } from '@components/layout/AppToolbar.jsx';
 import { StatusBar, StatusSpacer } from '@components/desktop/StatusBar.jsx';
 import PaneSplitter from '@components/desktop/PaneSplitter.jsx';
 import StatusPager from '@components/desktop/StatusPager.jsx';
@@ -52,7 +52,7 @@ import { StatsOverview, RequestsTable, Toolbar, RequestDetailPane } from './comp
 import FilterBar from './components/FilterBar.jsx';
 import RequestRefreshStatus from './components/AutoRefreshControl.jsx';
 import { copyTextToClipboard } from './components/clipboard.js';
-import { PAGINATION_CONFIG } from './utils/constants.js';
+import { IN_FLIGHT_STATUSES, PAGINATION_CONFIG, TIME_RANGE_OPTIONS } from './utils/constants.js';
 import { buildColumnMenuItems } from './utils/columnMenu.js';
 import { isRuntimeActiveSelection, isSamePinnedAccount } from './utils/accountSwitcherState.js';
 import { bindingDisplayName, isWebToolsBinding, patchBindingPayload } from '../endpoints/utils/modelRouting.js';
@@ -82,6 +82,15 @@ const FILTER_BAR_STORAGE_KEY = 'requests.filterBar.visible';
 
 // 详情面板：默认 280px；拖动时面板至少 160px、上方列表至少留 120px
 const DETAIL_PANE = { storageKey: 'requests.detailPane', defaultHeight: 280, minHeight: 160, minRemaining: 120 };
+
+const matchesPageFilters = (request, term, inflightOnly) => {
+  if (inflightOnly && !IN_FLIGHT_STATUSES.has(request.status)) return false;
+  if (!term) return true;
+  return [
+    request.requestId, request.sessionId, request.model, request.upstreamName,
+    request.failureReason, request.cancelReason, request.path
+  ].join(' ').toLowerCase().includes(term);
+};
 
 // ⌘C（Windows / Linux 为 Ctrl+C）
 const isCopyShortcut = (event) => {
@@ -135,11 +144,20 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
   // 计时事件到达时行还不在列表里，补丁先存这里（requestId -> 补丁），等查询结果补上
   const pendingTimingPatchesRef = useRef(new Map());
 
-  // 面板状态：筛选条默认显示
+  // 面板状态：筛选条默认显示；支持当前页关键字快速过滤、在途筛选与详情面板一键最大化
   const [filterBarVisible, setFilterBarVisibleState] = useState(() => readStorage(FILTER_BAR_STORAGE_KEY) !== 'false');
+  const [keyword, setKeyword] = useState('');
+  const [inflightOnly, setInflightOnly] = useState(false);
+  const [detailMaximized, setDetailMaximized] = useState(false);
+  const shell = useShellLayout();
+  const registerInspectorShortcut = shell?.registerInspectorShortcut;
 
   // 选中行与底部详情面板。selection 存行对象：行被实时刷新挤出当前页后，面板仍按它显示（详情接口按 ID 拉权威数据）
   const [selection, setSelection] = useState(null);
+  const clearSelection = useCallback(() => {
+    setSelection(null);
+    setDetailMaximized(false);
+  }, []);
   const listRef = useRef(null);
   const detailPane = useResizablePane(DETAIL_PANE);
   const { contextMenu, openContextMenu, openMenuAt } = useContextMenu();
@@ -178,7 +196,7 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
     updateFilters(nextState.filters);
     setAppliedQueryParams(nextState.appliedQueryParams);
     setPagination(prev => ({ ...prev, page: 1 }));
-    setSelection(null);
+    clearSelection();
   }, handoffRef.current.timeRangeKey);
 
   // 分页状态
@@ -425,11 +443,29 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
     updateFilters(patch);
     setAppliedQueryParams(buildQueryParamsFromFilters({ ...filters, ...patch }));
     setPagination(prev => ({ ...prev, page: 1 }));
-    setSelection(null);
-  }, [filters, updateFilters]);
+    clearSelection();
+  }, [filters, updateFilters, clearSelection]);
 
   const handleChipChange = (key, value) => applyQuickFilter(buildChipPatch(key, value));
-  const handleClearChips = () => applyQuickFilter(buildClearChipsPatch());
+  // 后台刷新挤出当前页时保留详情，用户主动过滤掉选中行时清掉详情和复制目标。
+  const changePageFilters = (nextKeyword, nextInflightOnly) => {
+    setKeyword(nextKeyword);
+    setInflightOnly(nextInflightOnly);
+    if (selectedRequest && !matchesPageFilters(selectedRequest, nextKeyword.trim().toLowerCase(), nextInflightOnly)) {
+      clearSelection();
+    }
+  };
+  const handleViewModeChange = (next) => {
+    if (next === viewMode) return;
+    // 会话定位直接切回请求列表，进入会话前就要清掉仅作用于当前页的条件。
+    changePageFilters('', false);
+    setDetailMaximized(false);
+    sessions.changeMode(next);
+  };
+  const handleClearChips = () => {
+    changePageFilters('', false);
+    applyQuickFilter(buildClearChipsPatch());
+  };
 
   // 自定义时间段：工具栏三个预设随之都不高亮
   const handleCustomRange = ({ startDate, endDate }) => {
@@ -448,7 +484,7 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
   // 页码变更
   const handlePageChange = (newPage) => {
     setPagination(prev => ({ ...prev, page: newPage }));
-    setSelection(null);
+    clearSelection();
   };
 
   // 每页条数变更
@@ -459,14 +495,24 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
       pageSize: newPageSize,
       page: 1 // 重置到第一页
     }));
-    setSelection(null);
+    clearSelection();
   };
 
   // 行回调必须 useCallback：作为 prop 传给 memo 化的 RequestRow，
   // 每次渲染换新引用会让整页行的 memo 全部失效。
   const handleRowSelect = useCallback((request) => setSelection(request), []);
-  const { show: showDetailPane, toggle: toggleDetailPane } = detailPane;
+  const { show: showDetailPane, toggle } = detailPane;
+  const toggleDetailPane = useCallback(() => {
+    setDetailMaximized(false);
+    toggle();
+  }, [toggle]);
   const handleRowOpen = useCallback(() => showDetailPane(), [showDetailPane]);
+
+  // 让请求页底部详情面板也响应全局 ⌥⌘I 快捷键
+  useEffect(() => {
+    if (!registerInspectorShortcut) return undefined;
+    return registerInspectorShortcut(toggleDetailPane);
+  }, [registerInspectorShortcut, toggleDetailPane]);
 
   const handleRowContextMenu = useCallback((event, request) => {
     setSelection(request);
@@ -705,16 +751,27 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
 
   // ==================== 选中与键盘 ====================
 
+  const inFlightCount = useMemo(
+    () => requests.filter((request) => IN_FLIGHT_STATUSES.has(request.status)).length,
+    [requests]
+  );
+
+  const term = keyword.trim().toLowerCase();
+  const displayedRequests = useMemo(() => (
+    term || inflightOnly ? requests.filter(request => matchesPageFilters(request, term, inflightOnly)) : requests
+  ), [inflightOnly, term, requests]);
+  const activeFilterTotal = countActiveChips(filters) + (term ? 1 : 0) + (inflightOnly ? 1 : 0);
+
   // 选中行优先取当前列表里的同 ID 行（随实时刷新更新），不在当前页时退回选中那一刻的快照
   const selectedRequest = useMemo(() => {
     if (!selection) return null;
     return requests.find((request) => request.requestId === selection.requestId) || selection;
   }, [requests, selection]);
-  const requestIds = useMemo(() => requests.map((request) => request.requestId), [requests]);
+  const requestIds = useMemo(() => displayedRequests.map((request) => request.requestId), [displayedRequests]);
   const selectById = useCallback((requestId) => {
-    const row = requests.find((request) => request.requestId === requestId);
+    const row = displayedRequests.find((request) => request.requestId === requestId);
     if (row) setSelection(row);
-  }, [requests]);
+  }, [displayedRequests]);
   const handleListNavigation = useListKeyboard({ ids: requestIds, selectedId: selectedRequest?.requestId ?? null, onSelect: selectById, containerRef: listRef });
 
   // ⌘C：列表里有选中文字时按系统默认复制文字，否则复制选中行的请求 ID
@@ -758,14 +815,24 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
         <div className="flex min-w-0 flex-1 justify-end">
           <Toolbar
             viewMode={viewMode}
-            onViewModeChange={sessions.changeMode}
+            onViewModeChange={handleViewModeChange}
             sessionsSupported={sessions.supported}
             activeTimeRange={activeRange}
             onTimeRangeChange={selectRange}
             filterBarVisible={filterBarVisible}
             onFilterBarToggle={() => setFilterBarVisible(!filterBarVisible)}
-            activeFilterCount={countActiveChips(filters)}
+            activeFilterCount={activeFilterTotal}
             onOpenColumnsMenu={(event) => openMenuAt(event.currentTarget, columnMenuItems)}
+            onOpenOverflowMenu={({ currentTarget: anchor }) => openMenuAt(anchor, [
+              ...TIME_RANGE_OPTIONS.map((opt) => ({
+                label: `时间：${opt.label}`,
+                checked: activeRange === opt.value,
+                onSelect: () => selectRange(opt.value)
+              })),
+              '-',
+              { label: '显示列…', onSelect: () => openMenuAt(anchor, columnMenuItems) },
+              { label: '立即刷新', onSelect: handleManualRefresh }
+            ])}
             onRefresh={handleManualRefresh}
             refreshing={refreshing}
             endpoints={endpoints}
@@ -806,6 +873,11 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
           viewMode={viewMode}
           models={models}
           upstreams={upstreamOptions}
+          keyword={keyword}
+          onKeywordChange={(value) => changePageFilters(value, inflightOnly)}
+          inFlightCount={inFlightCount}
+          inflightOnly={inflightOnly}
+          onToggleInflightOnly={() => changePageFilters(keyword, !inflightOnly)}
           onChange={handleChipChange}
           onClear={handleClearChips}
           onApplyCustomRange={handleCustomRange}
@@ -825,7 +897,7 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
           <button disabled={!sessions.data?.ungrouped || sessions.locating} onClick={() => sessions.navigate(true)} className="text-accent disabled:text-fg-subtle">{sessions.data?.ungrouped ?? '—'} 条未归组 · 查看无 ID 请求</button>
         </div>}
         {viewMode === 'requests' && sessions.returnAvailable && <div className="flex h-8 shrink-0 items-center gap-3 border-b border-line bg-inspector px-3 text-xs text-fg-muted">
-          <button onClick={() => sessions.changeMode('sessions')} className="text-accent">← 返回会话排行</button>
+          <button onClick={() => handleViewModeChange('sessions')} className="text-accent">← 返回会话排行</button>
           {sessions.returnDescription && <span>{sessions.returnDescription}</span>}
         </div>}
         <div className="relative min-h-0 flex-1">
@@ -843,12 +915,14 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
             className="absolute inset-0 overflow-auto focus:outline-none"
           >
             {viewMode === 'sessions' ? <SessionTable sessions={{ ...sessions, openDetail: detailPane.show }} /> : <RequestsTable
-              requests={requests}
+              requests={displayedRequests}
               loading={loading}
               enterAnimations={rowEnterAnimations}
               visibleColumns={visibleColumns}
               columnConfigs={columnConfigs}
               selectedId={selectedRequest?.requestId ?? null}
+              hasActiveFilters={activeFilterTotal > 0}
+              onClearFilters={handleClearChips}
               onSelect={handleRowSelect}
               onOpen={handleRowOpen}
               onRowContextMenu={handleRowContextMenu}
@@ -859,14 +933,22 @@ const RequestsPage = ({ onOpenClaudeModelRouting, onOpenCodexModelRouting, onNav
 
         {detailPane.visible && (
           <>
-            <PaneSplitter label="调整详情面板高度" {...detailPane.splitterProps} />
+            {!detailMaximized && <PaneSplitter label="调整详情面板高度" {...detailPane.splitterProps} />}
             {/* max-h 兜住窗口变矮：按视口算（52 工具栏 + 26 状态栏 + 列表至少 120），
                 主内容区只有 min-height，百分比在这里解析不出来 */}
             <div
-              className="flex max-h-[calc(100vh-198px)] shrink-0 flex-col bg-inspector"
-              style={{ height: detailPane.height }}
+              className="flex max-h-[calc(100vh-198px)] shrink-0 flex-col bg-inspector transition-[height] duration-150"
+              style={{ height: detailMaximized ? 'calc(100vh - 210px)' : detailPane.height }}
             >
-              {viewMode === 'sessions' ? <SessionDetailPane sessions={sessions} onClose={detailPane.hide} /> : <RequestDetailPane request={selectedRequest} onClose={detailPane.hide} onFilterSession={handleSessionFilter} />}
+              {viewMode === 'sessions'
+                ? <SessionDetailPane sessions={sessions} onClose={detailPane.hide} />
+                : <RequestDetailPane
+                  request={selectedRequest}
+                  maximized={detailMaximized}
+                  onToggleMaximize={() => setDetailMaximized((value) => !value)}
+                  onClose={() => { setDetailMaximized(false); detailPane.hide(); }}
+                  onFilterSession={handleSessionFilter}
+                />}
             </div>
           </>
         )}

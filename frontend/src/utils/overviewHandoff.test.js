@@ -71,3 +71,11 @@ test('托盘带过来的状态筛选只交接具体状态，「全部状态」�
   setPendingRequestsFilters({ status: 'all' });
   assert.equal(consumePendingRequestsFilters(), null);
 });
+
+test('上游成本排行下钻交接上游名并忽略 all 占位值', () => {
+  setPendingRequestsFilters({ upstreamName: 'anthropic-prod', sourceView: 'endpoint' });
+  assert.deepEqual(consumePendingRequestsFilters(), { upstreamName: 'anthropic-prod', sourceView: 'endpoint' });
+
+  setPendingRequestsFilters({ upstreamName: 'all' });
+  assert.equal(consumePendingRequestsFilters(), null);
+});

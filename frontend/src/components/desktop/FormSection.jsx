@@ -9,10 +9,10 @@ import { Children } from 'react';
 
 export const FormSection = ({ id, title, description, actions = null, children }) => (
   <section id={id} className="scroll-mt-4">
-    <div className="mx-1 mb-1.5 mt-5 flex items-baseline gap-2">
+    <div className="mx-1 mb-1.5 mt-5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <h2 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h2>
-      {description && <span className="min-w-0 truncate text-xs text-fg-muted" title={description}>{description}</span>}
       {actions && <span className="ml-auto flex shrink-0 self-center items-center gap-1.5">{actions}</span>}
+      {description && <p className="w-full text-xs leading-relaxed text-fg-muted">{description}</p>}
     </div>
     {Children.toArray(children).length > 0 && (
       <div className="divide-y divide-line-soft rounded-[10px] border border-line bg-surface">{children}</div>

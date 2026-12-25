@@ -29,7 +29,7 @@ const PerformanceDetailsPanel = ({ refreshKey = 0 }) => {
       </button>
 
       {/* 保持挂载：折叠时 active=false 不发起请求，展开后数据不因再次折叠而丢失 */}
-      <div className={`grid grid-cols-2 gap-3 border-t border-line-soft p-3 ${isOpen ? '' : 'hidden'}`}>
+      <div className={`grid grid-cols-1 gap-3 border-t border-line-soft p-3 @[880px]:grid-cols-2 ${isOpen ? '' : 'hidden'}`}>
         <ResponseTimeChart active={isOpen} refreshKey={refreshKey} />
         <ConnectionActivityChart active={isOpen} refreshKey={refreshKey} />
       </div>

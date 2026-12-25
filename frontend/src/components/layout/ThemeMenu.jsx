@@ -4,7 +4,7 @@
 // 2026-10-07：移到侧边栏底部，菜单向上展开
 // ============================================
 
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronLeft, Monitor, Moon, Palette, RotateCcw, Sun, X } from 'lucide-react';
 import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
@@ -83,13 +83,16 @@ const ColorEditor = () => {
 };
 
 const AppearancePanel = ({ onClose }) => {
-  const { preference, system, resolved, setPreference, appearance, setAppearance, palette } = useTheme();
+  const { preference, system, resolved, setPreference, appearance, setAppearance, palette, setPreviewSkin } = useTheme();
   const [editing, setEditing] = useState(false);
   const update = changes => setAppearance({ ...appearance, ...changes });
   const skin = findSkin(appearance.skin);
   const options = THEME_OPTIONS.map(({ value, label, icon: Icon }) => ({
     value, label: <><Icon size={14} />{label}</>
   }));
+
+  useEffect(() => () => setPreviewSkin?.(null), [setPreviewSkin]);
+
   return (
     <>
       <div className="mb-3 flex items-center gap-2">
@@ -106,18 +109,30 @@ const AppearancePanel = ({ onClose }) => {
           {palette.custom && <span className="ml-2 text-xs text-fg-muted">已调色</span>}
         </span>
         <button
-          type="button" onClick={() => setEditing(!editing)}
+          type="button" onClick={() => { setPreviewSkin?.(null); setEditing(!editing); }}
           className="flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-accent-fg hover:bg-accent-soft"
         >
           {editing ? <><ChevronLeft size={14} />返回皮肤</> : <><Palette size={14} />调色</>}
         </button>
       </div>
       {editing ? <ColorEditor key={resolved} /> : (
-        <div role="group" aria-label="皮肤" className="appearance-skins">
+        <div
+          role="group"
+          aria-label="皮肤"
+          className="appearance-skins"
+          onMouseLeave={() => setPreviewSkin?.(null)}
+        >
           {SKINS.map(({ id, name }) => (
             <button
-              key={id} type="button" aria-pressed={id === skin.id}
-              className="appearance-tile" data-preview={id} onClick={() => update({ skin: id })}
+              key={id}
+              type="button"
+              aria-pressed={id === skin.id}
+              className="appearance-tile"
+              data-preview={id}
+              onMouseEnter={() => setPreviewSkin?.(id)}
+              onFocus={() => setPreviewSkin?.(id)}
+              onBlur={() => setPreviewSkin?.(null)}
+              onClick={() => update({ skin: id })}
             >
               <ThemePreview id={id} mode={resolved} />
               {id === skin.id && <Check aria-hidden size={15} strokeWidth={3} />}

@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ContextMiniBar, ContextViewTabs, ContextWorkbench } from './InputCompositionPanel.jsx';
 import { inputComposition } from '../utils/inputComposition.js';
 import RequestBilling from './RequestBilling.jsx';
-import { AlertCircle, Copy, MousePointerClick, RefreshCw, Waves, X } from 'lucide-react';
+import { AlertCircle, Copy, Maximize2, Minimize2, MousePointerClick, RefreshCw, Waves, X } from 'lucide-react';
 import { InspectorEmpty, Property, PropertyList } from '@components/desktop/Inspector.jsx';
 import { useTimezone } from '@contexts/TimezoneContext.jsx';
 import RequestStatusBadge from './RequestStatusBadge.jsx';
@@ -368,7 +368,7 @@ const SummarySection = ({ request, presentation, onFilterSession }) => {
   );
 };
 
-const PaneHeader = ({ request, costText, costTitle, presentation, timestampText, onClose, children }) => {
+const PaneHeader = ({ request, costText, costTitle, presentation, timestampText, maximized = false, onToggleMaximize, onClose, children }) => {
   const StreamIcon = request.isStreaming ? Waves : RefreshCw;
   const settled = !UNSETTLED_STATUSES.has(request.status);
   return (
@@ -399,6 +399,17 @@ const PaneHeader = ({ request, costText, costTitle, presentation, timestampText,
         </span>
       </span>
       <span className="shrink-0 text-xs tabular-nums text-fg-muted">{timestampText}</span>
+      {onToggleMaximize && (
+        <button
+          type="button"
+          title={maximized ? '还原详情面板高度' : '最大化详情面板'}
+          aria-label={maximized ? '还原详情面板高度' : '最大化详情面板'}
+          onClick={onToggleMaximize}
+          className={ICON_BUTTON}
+        >
+          {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+        </button>
+      )}
       <button type="button" title="隐藏详情面板" aria-label="隐藏详情面板" onClick={onClose} className={ICON_BUTTON}>
         <X size={14} />
       </button>
@@ -410,7 +421,7 @@ const SectionHeading = ({ children, className = '' }) => (
   <h3 className={`mb-2 text-[11.5px] font-semibold tracking-[0.02em] text-fg-body ${className}`}>{children}</h3>
 );
 
-const RequestDetailPane = ({ request: initialRequest, onClose, onFilterSession }) => {
+const RequestDetailPane = ({ request: initialRequest, maximized = false, onToggleMaximize, onClose, onFilterSession }) => {
   const { formatTimestamp } = useTimezone();
   const scrollRootRef = useRef(null);
   const [view, setView] = useState('detail');
@@ -454,7 +465,7 @@ const RequestDetailPane = ({ request: initialRequest, onClose, onFilterSession }
 
   return (
     <>
-      <PaneHeader request={request} costText={costText} costTitle={costTitle} presentation={presentation} timestampText={formatTimestamp(request.timestamp)} onClose={onClose}>
+      <PaneHeader request={request} costText={costText} costTitle={costTitle} presentation={presentation} timestampText={formatTimestamp(request.timestamp)} maximized={maximized} onToggleMaximize={onToggleMaximize} onClose={onClose}>
         <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
         <ContextViewTabs data={composition} value={view} onChange={setView} />
       </PaneHeader>

@@ -59,6 +59,23 @@ const TokenDistributionChart = ({ modelUsage, periodCaption = '', loading, error
               </div>
             ))}
           </div>
+
+          {breakdown.cacheHitRate !== null && (
+            <div className="mt-auto pt-3">
+              <div
+                className="flex items-center justify-between gap-2 border-t border-line-soft pt-2.5 text-xs"
+                title="按时段内全部输入 Token 计算：缓存读取 ÷（非缓存输入 + 缓存创建 + 缓存读取）"
+              >
+                <span className="truncate text-fg-muted">
+                  Prompt 缓存命中率
+                  <span className="ml-1.5 text-[11px] text-fg-subtle">输入侧</span>
+                </span>
+                <span className={`shrink-0 font-mono font-semibold tabular-nums ${breakdown.cacheHitRate > 0 ? 'text-success' : 'text-fg-muted'}`}>
+                  {breakdown.cacheHitRateText}
+                </span>
+              </div>
+            </div>
+          )}
         </>
       )}
     </Panel>

@@ -245,23 +245,25 @@
     border-color: var(--tone-line);
   }
 
-  .tone-slate   { --tone-bg: #f8fafc; --tone-fg: #475569; --tone-line: #e2e8f0; }
-  .tone-indigo  { --tone-bg: #eef2ff; --tone-fg: #4338ca; --tone-line: #c7d2fe; }
-  .tone-emerald { --tone-bg: #ecfdf5; --tone-fg: #047857; --tone-line: #a7f3d0; }
-  .tone-amber   { --tone-bg: #fffbeb; --tone-fg: #b45309; --tone-line: #fde68a; }
-  .tone-rose    { --tone-bg: #fff1f2; --tone-fg: #be123c; --tone-line: #fecdd3; }
-  .tone-sky     { --tone-bg: #f0f9ff; --tone-fg: #0369a1; --tone-line: #bae6fd; }
-  .tone-blue    { --tone-bg: #eff6ff; --tone-fg: #1d4ed8; --tone-line: #bfdbfe; }
-  .tone-cyan    { --tone-bg: #ecfeff; --tone-fg: #0e7490; --tone-line: #a5f3fc; }
-  .tone-violet  { --tone-bg: #f5f3ff; --tone-fg: #6d28d9; --tone-line: #ddd6fe; }
-  .tone-purple  { --tone-bg: #faf5ff; --tone-fg: #7e22ce; --tone-line: #e9d5ff; }
-  .tone-teal    { --tone-bg: #f0fdfa; --tone-fg: #0f766e; --tone-line: #99f6e4; }
-  .tone-fuchsia { --tone-bg: #fdf4ff; --tone-fg: #a21caf; --tone-line: #f5d0fe; }
-  .tone-orange  { --tone-bg: #fff7ed; --tone-fg: #c2410c; --tone-line: #fed7aa; }
-  .tone-pink    { --tone-bg: #fdf2f8; --tone-fg: #be185d; --tone-line: #fbcfe8; }
-  .tone-green   { --tone-bg: #f0fdf4; --tone-fg: #15803d; --tone-line: #bbf7d0; }
-  .tone-yellow  { --tone-bg: #fefce8; --tone-fg: #a16207; --tone-line: #fef08a; }
-  .tone-lime    { --tone-bg: #f7fee7; --tone-fg: #4d7c0f; --tone-line: #d9f99d; }
+  /* 浅色徽章改用 color-mix 与 --app-surface 水洗混合，
+     在赤陶、松林、麦田、樱雪等彩色皮肤下也能自然融入底色，不再贴冷灰方块。 */
+  .tone-slate   { --tone-bg: color-mix(in srgb, var(--app-fg-muted) 8%, var(--app-surface)); --tone-fg: var(--app-fg-body); --tone-line: color-mix(in srgb, var(--app-fg-muted) 22%, var(--app-surface)); }
+  .tone-indigo  { --tone-bg: color-mix(in srgb, #6366f1 10%, var(--app-surface)); --tone-fg: #4338ca; --tone-line: color-mix(in srgb, #6366f1 28%, var(--app-surface)); }
+  .tone-emerald { --tone-bg: color-mix(in srgb, #10b981 10%, var(--app-surface)); --tone-fg: #047857; --tone-line: color-mix(in srgb, #10b981 30%, var(--app-surface)); }
+  .tone-amber   { --tone-bg: color-mix(in srgb, #f59e0b 12%, var(--app-surface)); --tone-fg: #b45309; --tone-line: color-mix(in srgb, #f59e0b 32%, var(--app-surface)); }
+  .tone-rose    { --tone-bg: color-mix(in srgb, #f43f5e 10%, var(--app-surface)); --tone-fg: #be123c; --tone-line: color-mix(in srgb, #f43f5e 28%, var(--app-surface)); }
+  .tone-sky     { --tone-bg: color-mix(in srgb, #0ea5e9 10%, var(--app-surface)); --tone-fg: #0369a1; --tone-line: color-mix(in srgb, #0ea5e9 28%, var(--app-surface)); }
+  .tone-blue    { --tone-bg: color-mix(in srgb, #3b82f6 10%, var(--app-surface)); --tone-fg: #1d4ed8; --tone-line: color-mix(in srgb, #3b82f6 28%, var(--app-surface)); }
+  .tone-cyan    { --tone-bg: color-mix(in srgb, #06b6d4 10%, var(--app-surface)); --tone-fg: #0e7490; --tone-line: color-mix(in srgb, #06b6d4 28%, var(--app-surface)); }
+  .tone-violet  { --tone-bg: color-mix(in srgb, #8b5cf6 10%, var(--app-surface)); --tone-fg: #6d28d9; --tone-line: color-mix(in srgb, #8b5cf6 28%, var(--app-surface)); }
+  .tone-purple  { --tone-bg: color-mix(in srgb, #a855f7 10%, var(--app-surface)); --tone-fg: #7e22ce; --tone-line: color-mix(in srgb, #a855f7 28%, var(--app-surface)); }
+  .tone-teal    { --tone-bg: color-mix(in srgb, #14b8a6 10%, var(--app-surface)); --tone-fg: #0f766e; --tone-line: color-mix(in srgb, #14b8a6 28%, var(--app-surface)); }
+  .tone-fuchsia { --tone-bg: color-mix(in srgb, #d946ef 10%, var(--app-surface)); --tone-fg: #a21caf; --tone-line: color-mix(in srgb, #d946ef 28%, var(--app-surface)); }
+  .tone-orange  { --tone-bg: color-mix(in srgb, #f97316 11%, var(--app-surface)); --tone-fg: #c2410c; --tone-line: color-mix(in srgb, #f97316 30%, var(--app-surface)); }
+  .tone-pink    { --tone-bg: color-mix(in srgb, #ec4899 10%, var(--app-surface)); --tone-fg: #be185d; --tone-line: color-mix(in srgb, #ec4899 28%, var(--app-surface)); }
+  .tone-green   { --tone-bg: color-mix(in srgb, #22c55e 10%, var(--app-surface)); --tone-fg: #15803d; --tone-line: color-mix(in srgb, #22c55e 28%, var(--app-surface)); }
+  .tone-yellow  { --tone-bg: color-mix(in srgb, #eab308 12%, var(--app-surface)); --tone-fg: #a16207; --tone-line: color-mix(in srgb, #eab308 32%, var(--app-surface)); }
+  .tone-lime    { --tone-bg: color-mix(in srgb, #84cc16 11%, var(--app-surface)); --tone-fg: #4d7c0f; --tone-line: color-mix(in srgb, #84cc16 30%, var(--app-surface)); }
 
   /* 暗色底改用同色相半透明水洗，而非不透明深色块：
      不透明深色与页面底（#0f172a）色相距离过大，徽章会读成「贴上去的贴纸」。
@@ -861,12 +863,44 @@ body {
   --wails-draggable: no-drag;
 }
 
+/* 侧边栏图标默认退为柔和中性色，仅当前激活项点亮强调色并附 2.5px 左缘指示条，聚焦主视线。 */
 .sidebar-icon {
+  color: var(--app-fg-muted);
+  transition: color 140ms ease-out;
+}
+
+button:hover > .sidebar-icon {
+  color: var(--app-fg-body);
+}
+
+button[aria-current="page"] > .sidebar-icon,
+button[aria-current="true"] > .sidebar-icon {
   color: var(--app-accent);
 }
 
-.window-inactive .sidebar-icon {
+nav.bg-sidebar [aria-current="page"] {
+  position: relative;
+}
+
+nav.bg-sidebar [aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background-color: var(--app-accent);
+}
+
+.window-inactive .sidebar-icon,
+.window-inactive button[aria-current="page"] > .sidebar-icon,
+.window-inactive button[aria-current="true"] > .sidebar-icon {
   color: var(--app-fg-muted);
+}
+
+.window-inactive nav.bg-sidebar [aria-current="page"]::before {
+  background-color: var(--app-fg-subtle);
 }
 
 .window-inactive .toolbar-title {
@@ -958,6 +992,44 @@ input[type="number"]::-webkit-outer-spin-button {
   /* 静态管理表的轻悬停底色：避开分组行、已选中行与高频更新的 requests-table */
   .desk-table:not(.requests-table) tbody tr:not(.desk-group):not([aria-selected="true"]):hover > td {
     background-color: var(--app-row-hover);
+  }
+
+  /* 统一 3px 左缘健康状态色条（与模型路由表对齐，用于端点 / 账号池异常行快速定位） */
+  .desk-table tbody tr[data-health="warn"] > td:first-child,
+  .desk-table tbody tr[data-health="danger"] > td:first-child {
+    position: relative;
+  }
+
+  .desk-table tbody tr[data-health="warn"] > td:first-child::before,
+  .desk-table tbody tr[data-health="danger"] > td:first-child::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 4px;
+    bottom: 4px;
+    width: 3px;
+    border-radius: 0 2px 2px 0;
+    background-color: var(--app-warn-solid);
+  }
+
+  .desk-table tbody tr[data-health="danger"] > td:first-child::before {
+    background-color: var(--app-danger-solid);
+  }
+
+  /* 全站通用窄屏检查器自动切换为悬浮抽屉（<960px 工作区宽度时激活） */
+  :has(> [data-inspector-drawer="true"]) {
+    position: relative;
+  }
+
+  [data-inspector-drawer="true"] {
+    position: absolute;
+    z-index: 20;
+    inset: 0 0 0 auto;
+    box-shadow: -12px 0 32px rgb(0 0 0 / 15%);
+  }
+
+  .dark [data-inspector-drawer="true"] {
+    box-shadow: -12px 0 32px rgb(0 0 0 / 45%);
   }
 
   .desk-table tbody tr[aria-selected="true"] > td,

@@ -9,6 +9,7 @@
 import { Activity, AlertTriangle, Copy, Pencil, Trash2, Users } from 'lucide-react';
 import { Button } from '@components/ui';
 import { ToolbarButton } from '@components/layout/ToolbarButton.jsx';
+import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
 import {
   Inspector,
   InspectorBody,
@@ -156,10 +157,10 @@ const AccountDetailsDrawer = ({
     : '未启用';
   const actionBusy = Boolean(busyKey);
   const moveBusy = actionBusy;
-  const groupActions = [
-    { key: 'primary', label: '主组' },
-    { key: 'backup', label: '备组' },
-    { key: 'cold', label: '冷备' }
+  const groupOptions = [
+    { value: 'primary', label: '主组' },
+    { value: 'backup', label: '备组' },
+    { value: 'cold', label: '冷备' }
   ];
 
   return (
@@ -208,7 +209,19 @@ const AccountDetailsDrawer = ({
 
         <InspectorSection title="路由配置">
           <PropertyList labelWidth={64}>
-            <DetailRow label="路由组别" value={row.groupLabel} />
+            <Property label="路由组别" truncate={false}>
+              <SegmentedControl
+                ariaLabel="切换路由组别"
+                options={groupOptions}
+                value={currentGroupKey}
+                disabled={moveBusy}
+                onChange={(nextGroup) => {
+                  if (nextGroup && nextGroup !== currentGroupKey) {
+                    onMoveAccountToTier?.(account, nextGroup);
+                  }
+                }}
+              />
+            </Property>
             <DetailRow label="组内顺序" value={detail.priorityLabel || detail.priority || '-'} />
             <DetailRow label="组内角色" value={detail.groupOrderLabel || detail.groupOrder || '-'} />
             <DetailRow label="Base URL" value={detail.baseUrl || detail.baseURL || '-'} />
@@ -235,31 +248,6 @@ const AccountDetailsDrawer = ({
             <Button variant="secondary" size="sm" disabled={actionBusy} onClick={() => onRefreshAccountProfile?.(account)}>
               刷新画像
             </Button>
-          </div>
-          <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-            {groupActions.map((action) => {
-              const isCurrentGroup = currentGroupKey === action.key;
-              const disabled = moveBusy || isCurrentGroup;
-              const buttonText = isCurrentGroup ? `已在${action.label}` : `移到${action.label}`;
-              const title = moveBusy
-                ? '正在更新组别，请稍候'
-                : isCurrentGroup
-                  ? `当前账号已在${action.label}，无需移动`
-                  : `将当前账号移动到${action.label}`;
-
-              return (
-                <Button
-                  key={action.key}
-                  variant="secondary"
-                  size="sm"
-                  disabled={disabled}
-                  title={title}
-                  onClick={() => onMoveAccountToTier?.(account, action.key)}
-                >
-                  {buttonText}
-                </Button>
-              );
-            })}
           </div>
         </InspectorSection>
       </InspectorBody>

@@ -5,6 +5,7 @@ import {
   MANAGED_PROVIDER,
   aggregateStoreMetrics,
   buildConfigDiffLines,
+  describeClientAccessExit,
   describeClientAccessHero,
   extractStoreClientBadges,
   formatBytesMiB,
@@ -250,6 +251,8 @@ test('describeClientAccessHero 按客户端 provider 与独立入口实际模式
   assert.equal(sub.tone, 'emerald');
   assert.equal(sub.targetEndpointText, '独立入口 127.0.0.1:28088 · 订阅直通');
   assert.equal(sub.targetEndpointActive, true);
+  assert.equal(sub.entry, 'dedicated');
+  assert.equal(sub.exit, 'subscription');
 
   const poolEntry = describeClientAccessHero({
     accessStatus: { managed: true, currentProvider: 'openai' },
@@ -259,6 +262,8 @@ test('describeClientAccessHero 按客户端 provider 与独立入口实际模式
   assert.equal(poolEntry.tone, 'indigo');
   assert.equal(poolEntry.targetEndpointText, '独立入口 127.0.0.1:28088 · 账号池');
   assert.equal(poolEntry.targetEndpointActive, true);
+  assert.equal(poolEntry.entry, 'dedicated');
+  assert.equal(poolEntry.exit, 'account');
 
   const stoppedPool = describeClientAccessHero({
     accessStatus: { managed: true, currentProvider: 'openai' },
@@ -268,6 +273,9 @@ test('describeClientAccessHero 按客户端 provider 与独立入口实际模式
   assert.equal(stoppedPool.title, '已配置独立入口 · 账号池（未运行）');
   assert.equal(stoppedPool.tone, 'slate');
   assert.equal(stoppedPool.targetEndpointActive, false);
+  assert.equal(stoppedPool.entry, 'dedicated');
+  assert.equal(stoppedPool.exit, null);
+  assert.equal(describeClientAccessExit(stoppedPool).title, '出口未就绪');
 
   const main = describeClientAccessHero({
     accessStatus: { managed: true, currentProvider: 'sinuoo' },
@@ -286,6 +294,8 @@ test('describeClientAccessHero 按客户端 provider 与独立入口实际模式
   assert.equal(unmanagedRunning.tone, 'slate');
   assert.equal(unmanagedRunning.targetEndpointText, '本地入口运行中（未接管客户端）');
   assert.equal(unmanagedRunning.targetEndpointActive, false);
+  assert.equal(unmanagedRunning.entry, null);
+  assert.equal(unmanagedRunning.exit, null);
 
   const unmanagedStopped = describeClientAccessHero({
     accessStatus: { managed: false, currentProvider: 'openai' },
@@ -293,6 +303,21 @@ test('describeClientAccessHero 按客户端 provider 与独立入口实际模式
   });
   assert.equal(unmanagedStopped.targetEndpointText, '官方默认（未接入 Sinuo）');
   assert.equal(unmanagedStopped.targetEndpointActive, false);
+});
+
+test('独立入口在订阅模式运行或启动失败，都不改变主端口的账号池出口', () => {
+  for (const currentProvider of ['sinuoo', 'sinuo', 'sinuo1']) {
+    for (const state of ['running', 'failed']) {
+      const hero = describeClientAccessHero({
+        accessStatus: { managed: true, linked: false, currentProvider },
+        status: { state, mode: 'subscription' }
+      });
+      assert.equal(hero.entry, 'main');
+      assert.equal(hero.exit, 'account');
+      assert.equal(describeClientAccessExit(hero).title, 'Codex 账号池');
+      assert.equal(hero.targetEndpointActive, true);
+    }
+  }
 });
 
 test('备份与还原说明不向用户过度承诺 APFS 零空间克隆', async () => {

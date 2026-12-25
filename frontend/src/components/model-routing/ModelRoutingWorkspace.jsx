@@ -140,7 +140,7 @@ const RoutingInspector = ({ view, data, memberProps, actions, config, drawer }) 
       onEdit={onEdit} onCopy={onCopy} onDelete={onDelete} onTestModel={onTestModel} onRestoreAuto={onRestoreAuto} onSetRoute={onSetRoute} onPatch={actions.patch} />;
   }
   return (
-    <Inspector label={config.inspectorLabel} resizable={!drawer}>
+    <Inspector label={config.inspectorLabel} resizable={!drawer} autoDrawer={false}>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2">
         <SegmentedControl options={INSPECTOR_TABS} value={inspectorTab} onChange={setInspectorTab} ariaLabel="检查器视图" />
         {drawer ? <ToolbarButton icon={X} title="关闭详情面板" onClick={shell.toggleInspector} />

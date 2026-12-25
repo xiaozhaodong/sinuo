@@ -38,7 +38,7 @@ export const ErrorMessage = ({ title = '加载失败', message, onRetry }) => (
       <button
         type="button"
         onClick={onRetry}
-        className="px-4 py-2 bg-rose-600 text-white rounded-lg text-sm font-medium hover:bg-rose-700 dark:hover:bg-rose-500 transition-colors"
+        className="px-4 py-2 bg-danger-solid text-white rounded-lg text-sm font-medium hover:brightness-95 dark:hover:brightness-110 transition-colors"
       >
         重试
       </button>
@@ -64,8 +64,8 @@ export const Button = ({
     primary: 'bg-accent-solid text-white hover:bg-accent-solid-hover shadow-xs',
     // 2026-10-07 桌面化：次要按钮改为带边框的白底按钮（macOS push button），不再是灰色色块
     secondary: 'border border-line bg-surface text-fg-body shadow-xs hover:bg-surface-sub',
-    success: 'bg-emerald-600 text-white hover:bg-emerald-700 dark:hover:bg-emerald-500',
-    danger: 'bg-rose-600 text-white hover:bg-rose-700 dark:hover:bg-rose-500',
+    success: 'bg-success-solid text-white hover:brightness-95 dark:hover:brightness-110',
+    danger: 'bg-danger-solid text-white hover:brightness-95 dark:hover:brightness-110',
     ghost: 'bg-transparent text-fg-body hover:bg-surface-mut'
   };
 

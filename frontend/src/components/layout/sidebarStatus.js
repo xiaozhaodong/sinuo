@@ -1,5 +1,6 @@
-// 侧边栏底部的代理状态行：主端口固定一行，Claude Code / Codex 独立入口只在运行中时各加一行，
-// 未启用、启动失败、启停过渡都不占行（失败原因到各自的客户端接入页看）。
+// 侧边栏底部的代理状态行：主端口固定一行，Claude Code / Codex 独立入口在运行中时各加一行；
+// 若已启用但启动失败（如端口冲突），保留一条红点异常行以便第一时间直达排障；
+// 未启用与启停过渡仍保持隐藏，不干扰侧边栏整洁。
 // 侧边栏带端口时文字只剩约 118px，「Claude Code · 订阅直通」放不下，
 // 所以行内写模式简称，完整模式名与监听地址放悬停提示。
 
@@ -23,9 +24,21 @@ export const resolveMainPortStatus = (connectionStatus, { running = false, port 
   return { ...row, dot: DOT.danger, name: '主端口未运行' };
 };
 
-// 非 Wails 环境读不到状态时 info 为 null，同样不占行
+// 非 Wails 环境读不到状态时 info 为 null，同样不占行；已启用但启动失败时显式告警
 export const resolveClaudeCodeEntryStatus = (info) => {
-  if (!info?.enabled || !info.running) return null;
+  if (!info?.enabled) return null;
+  if (!info.running) {
+    if (!info.error) return null;
+    return {
+      key: 'claude-code',
+      dot: DOT.danger,
+      alert: true,
+      name: 'Claude Code',
+      detail: '异常',
+      port: 0,
+      title: `Claude Code 入口启动失败：${info.error}`
+    };
+  }
   const modeLabel = describeClaudeCodeEntryMode(info.mode).label;
   return {
     key: 'claude-code',
@@ -40,6 +53,17 @@ export const resolveClaudeCodeEntryStatus = (info) => {
 const portFromListenAddr = (addr) => Number(String(addr || '').split(':').pop()) || 0;
 
 export const resolveCodexEntryStatus = ({ config, status } = {}) => {
+  if (status?.state === 'failed' && config?.enabled) {
+    return {
+      key: 'codex',
+      dot: DOT.danger,
+      alert: true,
+      name: 'Codex',
+      detail: '异常',
+      port: 0,
+      title: `Codex 独立入口启动失败${status.lastError ? `：${status.lastError}` : ''}`
+    };
+  }
   if (status?.state !== 'running') return null;
   const mode = status.mode || config?.mode;
   const modeLabel = SUBSCRIPTION_PROXY_MODE_OPTIONS.find((option) => option.value === mode)?.label || mode;

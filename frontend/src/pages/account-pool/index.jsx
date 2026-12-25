@@ -6,6 +6,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useShellLayout } from '@components/layout/shellLayoutContext.js';
 import { isWailsEnvironment, openExternalURL as openWailsExternalURL } from '@utils/wailsApi.js';
 import { ErrorMessage, LoadingSpinner } from '@components/ui';
 import {
@@ -109,6 +110,7 @@ const AccountPoolPage = ({ embedded = false, active = true, headerTarget = null,
     showNotice
   });
 
+  const shell = useShellLayout();
   const [sharedDrawerRowId, setSharedDrawerRowId] = useState(null);
 
   const dashboardModel = useMemo(
@@ -120,13 +122,17 @@ const AccountPoolPage = ({ embedded = false, active = true, headerTarget = null,
     () => new Map((dashboardModel.inventory.rows || []).map((row) => [String(row.id), row])),
     [dashboardModel.inventory.rows]
   );
-  const sharedDrawerRow = sharedDrawerRowId ? rowById.get(String(sharedDrawerRowId)) || null : null;
+  // 首屏默认选中第一行（与端点 / 定价 / 模型目录对齐），避免右侧检查器初始大片空白
+  const sharedDrawerRow = (sharedDrawerRowId ? rowById.get(String(sharedDrawerRowId)) : null)
+    || dashboardModel.inventory.rows?.[0]
+    || null;
 
   const openSharedDrawer = useCallback((target) => {
     if (!target) return;
 
     if (typeof target === 'object' && target.detail) {
       setSharedDrawerRowId(String(target.id));
+      shell?.openInspector?.();
       return;
     }
 
@@ -137,8 +143,9 @@ const AccountPoolPage = ({ embedded = false, active = true, headerTarget = null,
 
     if (rowById.has(String(accountId))) {
       setSharedDrawerRowId(String(accountId));
+      shell?.openInspector?.();
     }
-  }, [rowById]);
+  }, [rowById, shell]);
 
   const closeSharedDrawer = useCallback(() => {
     setSharedDrawerRowId(null);

@@ -157,9 +157,22 @@ html[data-skin="prism"] nav.bg-sidebar {
   background-image: radial-gradient(ellipse 145% 34% at 0% 0%, #669df61c, transparent);
 }
 
+html[data-skin="prism"] nav.bg-sidebar .sidebar-icon {
+  color: var(--app-accent);
+}
+
+html[data-skin="prism"] .window-inactive nav.bg-sidebar .sidebar-icon {
+  color: var(--app-fg-muted);
+}
+
 html[data-skin="prism"] nav.bg-sidebar [aria-current="page"] {
   background: linear-gradient(117deg, #659cf72c, #a47dd11c 61%, #f0af4f12), var(--app-surface);
   box-shadow: inset 0 1px 0 #ffffff32, inset 0 0 0 1px #7da1db40, 0 1px 3px #0000000b;
+}
+
+/* 稜镜侧边栏选中态自带完整分光玻璃胶囊描边，不叠普通皮肤的左缘纯色竖条 */
+html[data-skin="prism"] nav.bg-sidebar [aria-current="page"]::before {
+  display: none;
 }
 
 html[data-skin="prism"] .requests-table tr[aria-selected="true"] {
@@ -190,4 +203,23 @@ html.dark[data-skin="prism"][data-model-style="themed"] [data-model-tag].grad-to
 html[data-skin="prism"][data-model-style="themed"] tr[aria-selected="true"] [data-model-tag].grad-tone {
   --gt-line: linear-gradient(100deg, #519bfa, #a182ea 44%, #e47386 73%, #edb147);
   box-shadow: 0 0 10px #5995ff20, inset 0 1px 0 #ffffff24;
+}
+
+/* 代表皮肤的克制微氛围特征：极光侧栏微光、玄武/暮雪深色暖光、赤陶/麦田暖纸渐变 */
+html.dark[data-skin="aurora"] nav.bg-sidebar {
+  background-image: radial-gradient(ellipse 145% 36% at 15% 0%, rgb(84 240 206 / 0.10), rgb(182 157 255 / 0.05) 55%, transparent);
+}
+
+html.dark[data-skin="basalt"] nav.bg-sidebar {
+  background-image: radial-gradient(ellipse 140% 34% at 10% 0%, rgb(240 145 90 / 0.09), transparent 62%);
+}
+
+html.dark[data-skin="dusk"] nav.bg-sidebar {
+  background-image: radial-gradient(ellipse 140% 36% at 15% 0%, rgb(232 177 92 / 0.09), rgb(108 178 235 / 0.04) 55%, transparent);
+}
+
+html:not(.dark)[data-skin="clay"] nav.bg-sidebar,
+html:not(.dark)[data-skin="wheat"] nav.bg-sidebar,
+html:not(.dark)[data-skin="coral"] nav.bg-sidebar {
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--app-accent) 4%, transparent), transparent 42%);
 }

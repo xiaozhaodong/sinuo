@@ -41,8 +41,9 @@ test('inventory area and scheduler tab expose redesigned workspace landmarks', a
   assert.match(drawerSource, /label: '主组'/);
   assert.match(drawerSource, /label: '备组'/);
   assert.match(drawerSource, /label: '冷备'/);
-  assert.match(drawerSource, /已在\$\{action\.label\}/);
-  assert.match(drawerSource, /移到\$\{action\.label\}/);
+  assert.match(drawerSource, /SegmentedControl/);
+  assert.match(drawerSource, /切换路由组别/);
+  assert.match(drawerSource, /onMoveAccountToTier\?\.\(account, nextGroup\)/);
   assert.match(drawerSource, /busyKey/);
   assert.match(drawerSource, /disabled=\{/);
   assert.match(actionsHookSource, /account-switch-/, 'expected move busy tokens to be generated from the actions hook');

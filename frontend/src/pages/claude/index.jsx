@@ -35,6 +35,7 @@ const ClaudePage = ({ activeTab = 'endpoints', onTabChange }) => {
   // 托盘和请求页也能直接切页签，首次访问不只发生在点击页签时。
   if (activeTab === 'schedule' && !scheduleVisited) setScheduleVisited(true);
   if (activeTab === 'routing' && !routingVisited) setRoutingVisited(true);
+  if (activeTab === 'models' && !modelsVisited) setModelsVisited(true);
 
   const handleTabChange = (nextTab) => {
     if (nextTab === 'schedule') setScheduleVisited(true);

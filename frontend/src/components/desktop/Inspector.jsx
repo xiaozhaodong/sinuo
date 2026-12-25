@@ -6,7 +6,8 @@
 // 选中列表行后在这里就地查看与编辑，替代详情弹窗与抽屉。
 // 结构：<Inspector> 内放 <InspectorHeader>、可滚动的 <InspectorBody>（若干 <InspectorSection>）、固定在底部的 <InspectorFooter>。
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { useShellLayout } from '../layout/shellLayoutContext.js';
 import PaneSplitter from './PaneSplitter.jsx';
 import useResizablePane from './useResizablePane.js';
@@ -15,6 +16,7 @@ const DEFAULT_INSPECTOR_WIDTH = 320;
 const MIN_INSPECTOR_WIDTH = 260;
 const MAX_INSPECTOR_WIDTH = 520;
 const MIN_TABLE_REMAINING = 360;
+const DRAWER_BREAKPOINT = 960;
 
 export const Inspector = ({
   label,
@@ -22,15 +24,20 @@ export const Inspector = ({
   storageKey,
   resizable = true,
   collapsible = true,
+  autoDrawer = true,
   forceOpen = false,
   children
 }) => {
   const shell = useShellLayout();
   // 只取用到的字段做依赖：shell 对象随任何外壳状态变化而换新，整体依赖会反复注销再注册
   const registerInspector = shell?.registerInspector;
+  const registerInspectorDrawer = shell?.registerInspectorDrawer;
   const openInspector = shell?.openInspector;
+  const toggleInspector = shell?.toggleInspector;
   const inspectorOpen = shell ? shell.inspectorOpen : true;
   const markerRef = useRef(null);
+  const [visibleInTab, setVisibleInTab] = useState(true);
+  const [compactWorkspace, setCompactWorkspace] = useState(null);
   const resolvedDefault = width || DEFAULT_INSPECTOR_WIDTH;
   const pane = useResizablePane({
     orientation: 'vertical',
@@ -50,6 +57,7 @@ export const Inspector = ({
     let unregister = null;
     const syncRegistration = () => {
       const isHidden = Boolean(marker.closest('[hidden]'));
+      setVisibleInTab(!isHidden);
       if (!isHidden && !unregister) {
         unregister = registerInspector();
       } else if (isHidden && unregister) {
@@ -75,18 +83,47 @@ export const Inspector = ({
     };
   }, [collapsible, registerInspector]);
 
-  // 新建表单在检查器内承载时，触发新建自动展开已折叠的检查器
+  // 通用窄屏自适应抽屉：工作区宽度 < 960px 时自动改为右侧悬浮抽屉，避免挤压主表格
+  const measureWorkspace = autoDrawer && collapsible && visibleInTab && Boolean(registerInspectorDrawer) && typeof ResizeObserver !== 'undefined';
+  useLayoutEffect(() => {
+    if (!measureWorkspace) return undefined;
+    const parent = markerRef.current?.parentElement;
+    if (!parent) return undefined;
+    const measure = () => {
+      const w = parent.clientWidth;
+      if (w > 0) setCompactWorkspace(w < DRAWER_BREAKPOINT);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    measure();
+    return () => observer.disconnect();
+  }, [measureWorkspace]);
+
+  const isAutoDrawer = measureWorkspace && compactWorkspace === true;
+
+  useLayoutEffect(() => {
+    if (!isAutoDrawer) return undefined;
+    return registerInspectorDrawer();
+  }, [isAutoDrawer, registerInspectorDrawer]);
+
+  // 进入新建状态时展开一次。用户随后可收起表单，隐藏的页签也不能抢开当前抽屉。
+  const layoutReady = !measureWorkspace || compactWorkspace !== null;
   useEffect(() => {
-    if (forceOpen && !inspectorOpen) openInspector?.();
-  }, [forceOpen, inspectorOpen, openInspector]);
+    if (!forceOpen || !visibleInTab || !layoutReady) return undefined;
+    // 注册抽屉后外壳会切换 openInspector 的目标。等布局更新完成，避免改写宽屏偏好。
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) openInspector?.(); });
+    return () => { cancelled = true; };
+  }, [forceOpen, visibleInTab, layoutReady, openInspector]);
 
   const isCollapsed = collapsible && !inspectorOpen;
+  const effectiveResizable = resizable && !isAutoDrawer;
 
   // 折叠时只隐藏、不卸载：检查器里的表单草稿留在组件内部，卸载会静默丢掉未保存的修改
   return (
     <>
       <span ref={markerRef} aria-hidden="true" className="hidden" />
-      {resizable && !isCollapsed && (
+      {effectiveResizable && !isCollapsed && (
         <PaneSplitter
           {...pane.splitterProps}
           label={`调整${label || '详情面板'}宽度`}
@@ -94,10 +131,22 @@ export const Inspector = ({
       )}
       <aside
         aria-label={label}
+        data-inspector-drawer={isAutoDrawer ? 'true' : undefined}
         hidden={isCollapsed}
-        className={`flex max-w-[55%] shrink-0 flex-col bg-inspector ${resizable ? '' : 'border-l border-line'}`}
-        style={{ width: resizable ? pane.width : resolvedDefault }}
+        className={`flex shrink-0 flex-col bg-inspector ${isAutoDrawer ? '' : 'relative'} ${effectiveResizable ? 'max-w-[55%]' : 'max-w-[85%] border-l border-line'}`}
+        style={{ width: effectiveResizable ? pane.width : resolvedDefault }}
       >
+        {isAutoDrawer && toggleInspector && (
+          <button
+            type="button"
+            onClick={toggleInspector}
+            aria-label={`关闭${label || '详情面板'}`}
+            title="关闭详情面板"
+            className="absolute right-2.5 top-2.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-mut hover:text-fg"
+          >
+            <X size={14} />
+          </button>
+        )}
         {children}
       </aside>
     </>

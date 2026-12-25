@@ -8,7 +8,7 @@
 // 随页面挂载 / 卸载，切页时不需要手动清理。
 // 整条工具栏是窗口拖拽区（index.css 的 .app-drag），按钮、输入框等控件自动排除。
 
-import { useCallback, useContext, useMemo, useState } from 'react';
+import { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PanelLeftOpen, PanelRight } from 'lucide-react';
 import { readStorage, writeStorage } from '@components/desktop/storage.js';
@@ -35,7 +35,10 @@ export const ToolbarProvider = ({ children }) => {
     return () => setDrawerOpen(null);
   }, []);
   const [inspectorCount, setInspectorCount] = useState(0);
+  const [customInspectorCount, setCustomInspectorCount] = useState(0);
+  const customInspectorToggleRef = useRef(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const setSidebarCollapsed = useCallback((next) => {
     setSidebarCollapsedState((current) => {
@@ -76,6 +79,26 @@ export const ToolbarProvider = ({ children }) => {
     };
   }, []);
 
+  // 请求追踪页等使用底部详情面板的页面注册自定义 ⌥⌘I 切换，不在顶栏重复渲染右侧检查器按钮
+  const registerInspectorShortcut = useCallback((toggleFn) => {
+    customInspectorToggleRef.current = toggleFn;
+    setCustomInspectorCount((count) => count + 1);
+    return () => {
+      if (customInspectorToggleRef.current === toggleFn) {
+        customInspectorToggleRef.current = null;
+      }
+      setCustomInspectorCount((count) => Math.max(0, count - 1));
+    };
+  }, []);
+
+  const triggerInspectorToggle = useCallback(() => {
+    if (customInspectorToggleRef.current) {
+      customInspectorToggleRef.current();
+      return;
+    }
+    toggleInspector();
+  }, [toggleInspector]);
+
   const value = useMemo(
     () => ({
       subtitleSlot,
@@ -88,10 +111,15 @@ export const ToolbarProvider = ({ children }) => {
       toggleInspector,
       openInspector,
       hasInspector: inspectorCount > 0,
+      canToggleInspector: inspectorCount > 0 || customInspectorCount > 0,
+      triggerInspectorToggle,
       registerInspector,
+      registerInspectorShortcut,
       registerInspectorDrawer,
       shortcutsOpen,
-      setShortcutsOpen
+      setShortcutsOpen,
+      commandPaletteOpen,
+      setCommandPaletteOpen
     }),
     [
       subtitleSlot,
@@ -102,9 +130,13 @@ export const ToolbarProvider = ({ children }) => {
       toggleInspector,
       openInspector,
       inspectorCount,
+      customInspectorCount,
+      triggerInspectorToggle,
       registerInspector,
+      registerInspectorShortcut,
       registerInspectorDrawer,
-      shortcutsOpen
+      shortcutsOpen,
+      commandPaletteOpen
     ]
   );
 
@@ -116,7 +148,8 @@ export { useShellLayout };
 
 // sidebarNotice：侧边栏收起后，原本在侧边栏底部的提示（如有新版本）改挂在「显示侧边栏」按钮上
 export const AppToolbar = ({ title, sidebarNotice = '' }) => {
-  const { appearance, resolved } = useTheme();
+  const { appearance, effectiveSkin, resolved } = useTheme();
+  const activeSkin = effectiveSkin ?? appearance.skin;
   const {
     setSubtitleSlot,
     setToolsSlot,
@@ -150,7 +183,7 @@ export const AppToolbar = ({ title, sidebarNotice = '' }) => {
       <div
         ref={setToolsSlot}
         data-toolbar-tools
-        style={appearance.skin === 'prism' ? { '--prism-art': `url("${PRISM_IMAGE[resolved]}")` } : undefined}
+        style={activeSkin === 'prism' ? { '--prism-art': `url("${PRISM_IMAGE[resolved]}")` } : undefined}
         className="@container flex min-w-0 flex-1 items-center gap-2"
       />
       {hasInspector && (

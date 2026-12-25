@@ -5,9 +5,10 @@
 //            「显示」改为列图标按钮
 // ============================================
 
-import { Columns3, Funnel, PanelBottom, RefreshCw } from 'lucide-react';
+import { Columns3, Funnel, MoreHorizontal, PanelBottom, RefreshCw } from 'lucide-react';
 import { ToolbarButton, ToolbarSeparator } from '@components/layout/ToolbarButton.jsx';
 import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
+import { formatAltShortcut } from '@utils/platform.js';
 import { TIME_RANGE_OPTIONS } from '../utils/constants.js';
 import ClaudeAccessSwitcher from './ClaudeAccessSwitcher.jsx';
 import CodexAccessSwitcher from './CodexAccessSwitcher.jsx';
@@ -71,7 +72,8 @@ const Toolbar = ({
   onEnableAutoSelection,
   accountSwitching = false,
   detailPaneVisible = true,
-  onDetailPaneToggle
+  onDetailPaneToggle,
+  onOpenOverflowMenu
 }) => {
   return (
     <div className="flex flex-nowrap items-center justify-start gap-1.5 min-w-0 overflow-x-auto @max-[760px]:gap-1">
@@ -110,15 +112,17 @@ const Toolbar = ({
 
       <ToolbarSeparator />
 
-      {/* 快捷时间范围：自定义区间（筛选条的「时间」）时三个都不高亮 */}
-      <SegmentedControl
-        ariaLabel="时间范围"
-        options={TIME_RANGE_OPTIONS}
-        value={activeTimeRange}
-        onChange={(value) => onTimeRangeChange?.(value)}
-      />
+      {/* 快捷时间范围：自定义区间（筛选条的「时间」）时三个都不高亮；窄容器时移入更多菜单 */}
+      <div className="shrink-0 @max-[700px]:hidden">
+        <SegmentedControl
+          ariaLabel="时间范围"
+          options={TIME_RANGE_OPTIONS}
+          value={activeTimeRange}
+          onChange={(value) => onTimeRangeChange?.(value)}
+        />
+      </div>
 
-      <ToolbarSeparator />
+      <span className="shrink-0 @max-[700px]:hidden"><ToolbarSeparator /></span>
 
       <span className="relative inline-flex shrink-0">
         <ToolbarButton
@@ -134,13 +138,25 @@ const Toolbar = ({
         )}
       </span>
 
-      {/* 列配置 */}
-      <ToolbarButton icon={Columns3} title="显示列" onClick={onOpenColumnsMenu} />
+      {/* 列配置与刷新：窄容器收进溢出菜单，避免顶栏横向滚动 */}
+      <span className="inline-flex shrink-0 items-center gap-1 @max-[700px]:hidden">
+        <ToolbarButton icon={Columns3} title="显示列" onClick={onOpenColumnsMenu} />
+        <ToolbarButton icon={RefreshCw} title="立即刷新" loading={refreshing} onClick={onRefresh} />
+      </span>
 
-      <ToolbarButton icon={RefreshCw} title="立即刷新" loading={refreshing} onClick={onRefresh} />
+      {onOpenOverflowMenu && (
+        <span className="hidden shrink-0 @max-[700px]:inline-flex">
+          <ToolbarButton icon={MoreHorizontal} title="更多列表操作" onClick={onOpenOverflowMenu} />
+        </span>
+      )}
 
       {onDetailPaneToggle && (
-        <ToolbarButton icon={PanelBottom} title="显示 / 隐藏详情面板" pressed={detailPaneVisible} onClick={onDetailPaneToggle} />
+        <ToolbarButton
+          icon={PanelBottom}
+          title={`显示 / 隐藏详情面板  ${formatAltShortcut('I')}`}
+          pressed={detailPaneVisible}
+          onClick={onDetailPaneToggle}
+        />
       )}
     </div>
   );

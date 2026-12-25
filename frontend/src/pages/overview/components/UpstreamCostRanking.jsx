@@ -11,7 +11,15 @@ import Panel from '@components/desktop/Panel.jsx';
 import SectionError from './SectionError.jsx';
 import { buildCostRanking } from '../utils/overviewViewModel.js';
 
-const UpstreamCostRanking = ({ data = [], periodCaption = '', loading, error, onRetry }) => {
+const SYNTHETIC_NAMES = new Set(['未知上游', '无可用上游', '订阅直通', 'all']);
+const VALID_SOURCE_VIEWS = new Set(['endpoint', 'account', 'subscription']);
+
+const buildUpstreamDrillFilter = (row) => {
+  if (!VALID_SOURCE_VIEWS.has(row.upstreamType) || !row.name || SYNTHETIC_NAMES.has(row.name)) return null;
+  return { sourceView: row.upstreamType, upstreamName: row.name };
+};
+
+const UpstreamCostRanking = ({ data = [], periodCaption = '', loading, error, onRetry, onOpenRequests }) => {
   const rows = buildCostRanking(data);
 
   return (
@@ -30,24 +38,43 @@ const UpstreamCostRanking = ({ data = [], periodCaption = '', loading, error, on
             {periodCaption || '当前时段'}暂无上游成本数据
           </div>
         ) : (
-          <div className="space-y-2.5">
-            {rows.map((row) => (
-              <div key={row.key} className="grid grid-cols-[160px_1fr_64px] items-center gap-3">
-                <span className="flex min-w-0 truncate text-[12.5px] text-fg-body" title={row.typeLabel ? `${row.name} · ${row.typeLabel}` : row.name}>
-                  <span className="truncate">{row.name}</span>
-                  {row.typeLabel ? <span className="ml-1.5 shrink-0 text-[11px] text-fg-subtle">{row.typeLabel}</span> : null}
-                </span>
-                <span className="h-1.5 overflow-hidden rounded-full bg-surface-mut">
-                  <span
-                    className="block h-full rounded-full bg-accent-ring/80"
-                    style={{ width: `${row.percent}%` }}
-                  />
-                </span>
-                <span className="text-right font-mono text-[11px] text-fg-body" title={`Token ${row.tokensText}`}>
-                  {row.costText}
-                </span>
-              </div>
-            ))}
+          <div className="space-y-1">
+            {rows.map((row) => {
+              const drillFilter = onOpenRequests ? buildUpstreamDrillFilter(row) : null;
+              const content = (
+                <>
+                  <span className="flex min-w-0 truncate text-[12.5px] text-fg-body" title={row.typeLabel ? `${row.name} · ${row.typeLabel}` : row.name}>
+                    <span className="truncate">{row.name}</span>
+                    {row.typeLabel ? <span className="ml-1.5 shrink-0 text-[11px] text-fg-subtle">{row.typeLabel}</span> : null}
+                  </span>
+                  <span className="h-1.5 overflow-hidden rounded-full bg-surface-mut">
+                    <span
+                      className="block h-full rounded-full bg-accent-ring/80"
+                      style={{ width: `${row.percent}%` }}
+                    />
+                  </span>
+                  <span className="text-right font-mono text-[11px] tabular-nums text-fg-body" title={`Token ${row.tokensText}`}>
+                    {row.costText}
+                  </span>
+                </>
+              );
+
+              return drillFilter ? (
+                <button
+                  key={row.key}
+                  type="button"
+                  onClick={() => onOpenRequests(drillFilter)}
+                  title={`查看「${row.name}」的请求明细`}
+                  className="grid w-full grid-cols-[160px_1fr_64px] items-center gap-3 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-sub"
+                >
+                  {content}
+                </button>
+              ) : (
+                <div key={row.key} className="grid grid-cols-[160px_1fr_64px] items-center gap-3 px-1.5 py-1">
+                  {content}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

@@ -71,10 +71,13 @@ const AccountInventoryTable = ({
           const quotaTitle = `最近刷新 ${row.refreshedAtText || '-'}`;
           const lastSuccessAt = row.raw?.last_success_at ?? row.raw?.lastSuccessAt;
 
+          const healthLevel = row.stateTone === 'rose' ? 'danger' : row.stateTone === 'amber' ? 'warn' : undefined;
+
           return (
             <tr
               key={rowId}
               data-row-id={rowId}
+              data-health={healthLevel}
               aria-selected={activeRowId === rowId}
               onClick={() => onRowClick?.(row)}
               onContextMenu={(event) => onRowContextMenu?.(event, row)}

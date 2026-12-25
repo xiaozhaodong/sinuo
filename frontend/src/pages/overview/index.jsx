@@ -46,6 +46,7 @@ const OverviewPage = ({ onNavigate }) => {
     retryKpis,
     retryPeriodStats,
     snapshotPeriod,
+    snapshotRange,
     periodPending
   } = useOverviewData({ period });
   const { data: heatmapData, loading: heatmapLoading, error: heatmapError, reload: reloadHeatmap } = useUsageHeatmap();
@@ -64,18 +65,23 @@ const OverviewPage = ({ onNavigate }) => {
     onNavigate?.('requests');
   }, [onNavigate]);
 
+  // 排行接口不回传时间，使用与排行结果一起提交的查询窗口，独立于模型统计的成败。
+  const openUpstreamRequests = useCallback((filter) => {
+    if (!snapshotRange || snapshotPeriod !== period || errors.endpointCosts) return;
+    openRequestsRange({ ...filter, ...snapshotRange });
+  }, [openRequestsRange, snapshotRange, snapshotPeriod, period, errors.endpointCosts]);
+
   // 带筛选条件跳到请求追踪页（模型行 / 来源标签）。
   // 时间范围必须跟着走，否则请求页停在默认「今天」，和模型表的窗口对不上账。
   const openRequests = useCallback((filter) => {
     if (!snapshot.modelUsage || snapshotPeriod !== period || errors.modelUsage) return;
     // 口径随入口 filter 走：次数入口显式带 includeCompaction=false（仅生成），
     // 用量、成本与模型明细不带，保留独立压缩记录。
-    setPendingRequestsFilters({
+    openRequestsRange({
       ...filter,
       ...buildRequestsRangeFromSnapshot(snapshot.modelUsage)
     });
-    if (onNavigate) onNavigate('requests');
-  }, [onNavigate, period, snapshot.modelUsage, snapshotPeriod, errors.modelUsage]);
+  }, [openRequestsRange, period, snapshot.modelUsage, snapshotPeriod, errors.modelUsage]);
 
   if (!isInitialized) {
     return <LoadingSpinner text="加载概览数据..." />;
@@ -108,7 +114,7 @@ const OverviewPage = ({ onNavigate }) => {
         </div>
       )}
 
-      {/* 一级信息：今日请求 / 成功率 / 平均延迟 / 失败请求 */}
+      {/* 一级信息：今日请求 / 今日花费 / 成功率 / 平均延迟 / 失败请求 */}
       <KPICardsGrid
         today={snapshot.today}
         yesterday={snapshot.yesterday}
@@ -117,6 +123,7 @@ const OverviewPage = ({ onNavigate }) => {
         trend={snapshot.todayTrend}
         trendUnavailable={Boolean(errors.todayTrend)}
         onRetry={retryKpis}
+        onOpenRequests={openRequestsRange}
       />
 
       {/* 二级信息：近一年用量活动（固定近一年，不随时段统计的时间范围切换） */}
@@ -157,6 +164,7 @@ const OverviewPage = ({ onNavigate }) => {
               loading={periodPanelLoading(errors.endpointCosts)}
               error={errors.endpointCosts}
               onRetry={retryPeriodStats}
+              onOpenRequests={openUpstreamRequests}
             />
             <TokenDistributionChart
               modelUsage={snapshot.modelUsage}

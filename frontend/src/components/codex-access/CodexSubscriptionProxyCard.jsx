@@ -11,12 +11,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowRight, Cable, CheckCircle2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Cable, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Button, ErrorMessage, LoadingSpinner } from '@components/ui';
 import { FormBlock, FormRow, FormSection } from '@components/desktop/FormSection.jsx';
 import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
 import Switch from '@components/desktop/Switch.jsx';
 import { ToolbarButton } from '@components/layout/ToolbarButton.jsx';
+import ClientAccessTopology from '../desktop/ClientAccessTopology.jsx';
 import { resolveErrorMessage } from '@utils/errors.js';
 import useConfirm from '@hooks/useConfirm.js';
 import {
@@ -44,7 +45,7 @@ import {
   validateSubscriptionProxyForm
 } from './subscriptionProxyViewModel.js';
 import { subscriptionProxyConfigInput } from './subscriptionProxyOperations.js';
-import { describeClientAccessHero, shortenHomePath } from './codexAccessFormat.js';
+import { describeClientAccessExit, describeClientAccessHero, shortenHomePath } from './codexAccessFormat.js';
 import CodexAccessInfoSection from './CodexAccessInfoSection.jsx';
 import CodexPrivacySection from './CodexPrivacySection.jsx';
 import CodexStandardAccessView from './CodexStandardAccessView.jsx';
@@ -739,6 +740,31 @@ const CodexSubscriptionProxyCard = ({
     );
   }
 
+  const entryFailed = hero.entry === 'dedicated' && status?.lastError && !statusRunning;
+  const codexTopologyStages = [
+    {
+      key: 'client',
+      title: '本机 Codex 配置',
+      value: configDisplayPath,
+      subtitle: accessStatus?.managed
+        ? accessStatus.linked === false ? '配置已托管，启停联动已关闭' : '配置已托管，启停联动已开启'
+        : '尚未由 Sinuo 接管',
+      tone: accessStatus?.pending ? 'warn' : accessStatus?.managed ? 'ok' : 'neutral'
+    },
+    {
+      key: 'entry',
+      title: hero.entry === 'main' ? 'Sinuo 主端口' : hero.entry === 'dedicated' ? 'Sinuo 独立入口' : 'Sinuo 转发入口',
+      value: hero.targetEndpointText,
+      subtitle: entryFailed
+        ? '独立入口启动异常'
+        : hero.targetEndpointActive
+          ? `隐私：${privacyInfo.label}`
+          : hero.entry ? '请检查独立入口' : '等待接入指向',
+      tone: entryFailed ? 'danger' : hero.targetEndpointActive ? 'active' : 'neutral'
+    },
+    { key: 'exit', ...describeClientAccessExit(hero) }
+  ];
+
   return (
     <div>
       {toolbarPortal}
@@ -796,38 +822,32 @@ const CodexSubscriptionProxyCard = ({
           </Button>
         ) : null}
       >
-        <div className="flex items-center gap-3.5 px-3.5 py-3.5">
-          <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border ${heroIconStyle}`}>
-            <Cable size={18} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[14px] font-semibold text-fg">{hero.title}</span>
-              {hero.currentProvider && (
-                <span className={`tone-${hero.tone} rounded border px-1.5 font-mono text-[11px] leading-[18px]`}>
-                  {hero.currentProvider}
-                </span>
-              )}
-              {accessStatus?.pending && (
-                <span className="tone-amber rounded border px-1.5 text-[11px] leading-[18px]">有待办切换</span>
-              )}
+        <div className="px-3.5 py-3.5">
+          <div className="flex flex-wrap items-center gap-3.5">
+            <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border ${heroIconStyle}`}>
+              <Cable size={18} />
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-body">
-              <span className="inline-flex items-center rounded border border-line bg-pane px-1.5 py-0.5 font-mono text-[11.5px] text-fg">
-                {configDisplayPath}
-              </span>
-              <ArrowRight size={12} className="shrink-0 text-fg-subtle" />
-              <span className="inline-flex items-center gap-1.5 rounded border border-line bg-pane px-1.5 py-0.5 text-[11.5px] text-fg">
-                <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${hero.targetEndpointActive ? 'bg-success-solid' : 'bg-fg-subtle'}`} />
-                <span className="font-mono">{hero.targetEndpointText}</span>
-              </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[14px] font-semibold text-fg">{hero.title}</span>
+                {hero.currentProvider && (
+                  <span className={`tone-${hero.tone} rounded border px-1.5 font-mono text-[11px] leading-[18px]`}>
+                    {hero.currentProvider}
+                  </span>
+                )}
+                {accessStatus?.pending && (
+                  <span className="tone-amber rounded border px-1.5 text-[11px] leading-[18px]">有待办切换</span>
+                )}
+              </div>
+            </div>
+            <div className="shrink-0">
+              <Button variant="primary" size="sm" disabled={busy || !openAccess} onClick={() => openAccess()}>
+                {accessStatus?.pending ? '处理待办…' : accessStatus?.managed ? '切换接入…' : '首次接入…'}
+              </Button>
             </div>
           </div>
-          <div className="shrink-0">
-            <Button variant="primary" size="sm" disabled={busy || !openAccess} onClick={() => openAccess()}>
-              {accessStatus?.pending ? '处理待办…' : accessStatus?.managed ? '切换接入…' : '首次接入…'}
-            </Button>
-          </div>
+
+          <ClientAccessTopology stages={codexTopologyStages} />
         </div>
 
         <FormRow

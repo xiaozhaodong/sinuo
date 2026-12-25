@@ -19,10 +19,11 @@ const ShortcutsDialog = ({ open, onClose }) => {
     {
       title: '全局导航与窗口',
       items: [
+        { label: '打开 / 关闭快速跳转与命令面板', keys: formatShortcut('K') },
         { label: '切换主页面（概览 → 基础定价）', keys: `${formatShortcut('1')} – ${formatShortcut('7')}` },
         { label: '打开系统设置', keys: formatShortcut(',') },
         { label: '显示 / 隐藏左侧边栏', keys: formatAltShortcut('S') },
-        { label: '显示 / 隐藏右侧详情面板', keys: formatAltShortcut('I') },
+        { label: '显示 / 隐藏详情面板（检查器 / 请求详情）', keys: formatAltShortcut('I') },
         { label: '打开 / 关闭快捷键速查', keys: formatShortcut('/') }
       ]
     },

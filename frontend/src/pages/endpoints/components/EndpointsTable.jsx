@@ -36,6 +36,13 @@ export const RoutingTags = ({ endpoint, routingState }) => {
   );
 };
 
+const endpointHealthLevel = (endpoint) => {
+  if (!endpoint.availabilityEnabled) return undefined;
+  if (endpoint.inCooldown || endpoint.cooldownPersistPending) return 'warn';
+  if (!endpoint.neverChecked && endpoint.lastCheck && !endpoint.healthy) return 'danger';
+  return undefined;
+};
+
 const EndpointsTable = ({ endpoints, routingState, selectedName, busy, onSelect, onRowContextMenu, onAvailabilityChange, onAutoScheduleChange }) => (
   <table className="desk-table">
     <thead>
@@ -57,6 +64,7 @@ const EndpointsTable = ({ endpoints, routingState, selectedName, busy, onSelect,
           <tr
             key={endpoint.id || endpoint.name}
             data-row-id={endpoint.name}
+            data-health={endpointHealthLevel(endpoint)}
             aria-selected={selectedName === endpoint.name}
             onClick={() => onSelect(endpoint.name)}
             onContextMenu={(event) => onRowContextMenu(event, endpoint)}

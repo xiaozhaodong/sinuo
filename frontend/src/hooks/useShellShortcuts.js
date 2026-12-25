@@ -1,5 +1,5 @@
 // ============================================
-// 桌面外壳快捷键：⌥⌘S 折叠侧边栏、⌥⌘I 折叠右侧检查器、⌘/ 快捷键速查
+// 桌面外壳快捷键：⌘K 命令面板、⌥⌘S 折叠侧边栏、⌥⌘I 折叠详情面板、⌘/ 快捷键速查
 // ============================================
 
 import { useEffect } from 'react';
@@ -7,7 +7,13 @@ import { isMacPlatform } from '@utils/platform.js';
 
 const MODAL_OPEN_SELECTOR = '[aria-modal="true"], #app-scroll-container[data-scroll-lock-count]';
 
-const useShellShortcuts = ({ onToggleSidebar, onToggleInspector, canToggleInspector = false, onToggleShortcuts }) => {
+const useShellShortcuts = ({
+  onToggleSidebar,
+  onToggleInspector,
+  canToggleInspector = false,
+  onToggleShortcuts,
+  onToggleCommandPalette
+}) => {
   useEffect(() => {
     const mac = isMacPlatform();
     const handleKeyDown = (event) => {
@@ -16,6 +22,14 @@ const useShellShortcuts = ({ onToggleSidebar, onToggleInspector, canToggleInspec
       if (!primary) return;
 
       const key = event.key.toLowerCase();
+
+      // ⌘K 或 Ctrl+K：打开/关闭全局命令面板
+      if (!event.altKey && (key === 'k' || event.code === 'KeyK')) {
+        if (document.querySelector(MODAL_OPEN_SELECTOR) && !document.querySelector('[data-command-palette="true"]')) return;
+        event.preventDefault();
+        onToggleCommandPalette?.();
+        return;
+      }
 
       // ⌘/ 或 Ctrl+/：打开/关闭快捷键速查
       if (!event.altKey && (event.key === '/' || event.code === 'Slash')) {
@@ -35,7 +49,7 @@ const useShellShortcuts = ({ onToggleSidebar, onToggleInspector, canToggleInspec
         return;
       }
 
-      // ⌥⌘I / Ctrl+Alt+I：显隐右侧检查器
+      // ⌥⌘I / Ctrl+Alt+I：显隐右侧检查器或底部请求详情面板
       if ((key === 'i' || event.code === 'KeyI') && canToggleInspector) {
         event.preventDefault();
         onToggleInspector?.();
@@ -44,7 +58,7 @@ const useShellShortcuts = ({ onToggleSidebar, onToggleInspector, canToggleInspec
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [canToggleInspector, onToggleInspector, onToggleShortcuts, onToggleSidebar]);
+  }, [canToggleInspector, onToggleCommandPalette, onToggleInspector, onToggleShortcuts, onToggleSidebar]);
 };
 
 export default useShellShortcuts;

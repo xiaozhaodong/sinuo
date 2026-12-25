@@ -10,7 +10,6 @@ import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowRight,
   Cable,
   Check,
   CheckCircle2,
@@ -26,6 +25,7 @@ import SegmentedControl from '@components/desktop/SegmentedControl.jsx';
 import Switch from '@components/desktop/Switch.jsx';
 import { ToolbarButton } from '@components/layout/ToolbarButton.jsx';
 import { copyTextToClipboard } from '@pages/requests/components/clipboard.js';
+import ClientAccessTopology from '../desktop/ClientAccessTopology.jsx';
 import ClaudeCodeAccessSheet from './ClaudeCodeAccessSheet.jsx';
 import useClaudeCodeEntry from './useClaudeCodeEntry.js';
 import {
@@ -296,6 +296,60 @@ const ClaudeCodeEntryCard = ({ active = true, headerTarget = null }) => {
       ? '停用时，指向专用入口的 Claude Code 会经预览切回 Sinuo 当前主端口。'
       : '启用后监听专用端口，并引导把 Claude Code 指向该入口以支持订阅直通。';
 
+  const claudeExitStage = info
+    ? info.clientRoute === 'main'
+      ? {
+        key: 'exit',
+        title: '第三方端点池',
+        value: '按全局 / 模型路由调度',
+        subtitle: '主端口转发 · 计入用量追踪',
+        tone: 'active'
+      }
+      : info.clientRoute === 'dedicated'
+        ? info.mode === 'endpoint'
+          ? {
+            key: 'exit',
+            title: '第三方 Claude 端点池',
+            value: '按全局 / 模型路由调度',
+            subtitle: '可随时热切回订阅直通',
+            tone: 'active'
+          }
+          : {
+            key: 'exit',
+            title: 'Claude 订阅直通',
+            value: 'api.anthropic.com',
+            subtitle: '透传 claude.ai 订阅凭据',
+            tone: 'ok'
+          }
+        : {
+          key: 'exit',
+          title: info.clientError ? '出口未知' : info.clientManaged ? '入口不可用' : '未接入 Sinuo',
+          value: info.clientError ? '配置读取异常' : '未指向运行中的 Sinuo 入口',
+          subtitle: '请检查客户端地址与监听状态',
+          tone: info.clientError ? 'danger' : info.clientManaged ? 'warn' : 'neutral'
+        }
+    : null;
+
+  const entryFailed = info?.error && info.clientRoute !== 'main';
+  const claudeTopologyStages = info ? [
+    {
+      key: 'client',
+      title: '本机客户端配置',
+      value: displayPath,
+      valueTitle: info.clientPath || displayPath,
+      subtitle: info.clientError ? '配置读取失败' : info.clientManaged ? 'ANTHROPIC_BASE_URL 已托管' : '未由 Sinuo 托管',
+      tone: info.clientError ? 'danger' : info.clientManaged ? 'ok' : hero.targetActive ? 'active' : 'neutral'
+    },
+    {
+      key: 'entry',
+      title: info.clientRoute === 'main' ? 'Sinuo 主端口' : 'Sinuo 专用入口',
+      value: hero.targetText,
+      subtitle: entryFailed ? '入口启动失败' : hero.targetActive ? '客户端已指向此入口' : '等待接入指向',
+      tone: entryFailed ? 'danger' : hero.targetActive ? 'active' : 'neutral'
+    },
+    claudeExitStage
+  ] : [];
+
   return (
     <div>
       {toolbarPortal}
@@ -369,59 +423,50 @@ const ClaudeCodeEntryCard = ({ active = true, headerTarget = null }) => {
             </Button>
           ) : null}
         >
-          <div className="flex flex-wrap items-center gap-3.5 px-3.5 py-3.5">
-            <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border ${heroIconStyle}`}>
-              <Cable size={18} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[14px] font-semibold text-fg">{hero.title}</span>
-                <span className={`tone-${hero.badge.tone} rounded border px-1.5 text-[11px] leading-[18px]`}>
-                  {hero.badge.label}
-                </span>
+          <div className="px-3.5 py-3.5">
+            <div className="flex flex-wrap items-center gap-3.5">
+              <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border ${heroIconStyle}`}>
+                <Cable size={18} />
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-body">
-                <span
-                  title={info.clientPath || displayPath}
-                  className="selectable inline-flex max-w-full items-center truncate rounded border border-line bg-pane px-1.5 py-0.5 font-mono text-[11.5px] text-fg"
-                >
-                  {displayPath}
-                </span>
-                <ArrowRight size={12} className="shrink-0 text-fg-subtle" />
-                <span className="inline-flex max-w-full items-center gap-1.5 rounded border border-line bg-pane px-1.5 py-0.5 text-[11.5px] text-fg">
-                  <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${hero.targetActive ? 'bg-success-solid' : 'bg-fg-subtle'}`} />
-                  <span className="truncate font-mono" title={hero.targetText}>{hero.targetText}</span>
-                </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[14px] font-semibold text-fg">{hero.title}</span>
+                  <span className={`tone-${hero.badge.tone} rounded border px-1.5 text-[11px] leading-[18px]`}>
+                    {hero.badge.label}
+                  </span>
+                </div>
+                {hero.hint && (
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-fg-muted">{hero.hint}</p>
+                )}
               </div>
-              {hero.hint && (
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-fg-muted">{hero.hint}</p>
+
+              {!info.clientPending && (
+                <div className="flex shrink-0 items-center gap-2">
+                  {primaryAccessAction && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => openPreview({ accessAction: primaryAccessAction.action })}
+                    >
+                      {primaryAccessAction.label}
+                    </Button>
+                  )}
+                  {info.clientManaged && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy || Boolean(info.clientError)}
+                      onClick={() => openPreview({ accessAction: 'detach' })}
+                    >
+                      解除接入…
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
 
-            {!info.clientPending && (
-              <div className="flex shrink-0 items-center gap-2">
-                {primaryAccessAction && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => openPreview({ accessAction: primaryAccessAction.action })}
-                  >
-                    {primaryAccessAction.label}
-                  </Button>
-                )}
-                {info.clientManaged && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy || Boolean(info.clientError)}
-                    onClick={() => openPreview({ accessAction: 'detach' })}
-                  >
-                    解除接入…
-                  </Button>
-                )}
-              </div>
-            )}
+            <ClientAccessTopology stages={claudeTopologyStages} />
           </div>
 
           <FormRow

@@ -47,6 +47,8 @@ const CodexPage = ({ activeTab = 'accounts', onTabChange }) => {
   if (activeTab === 'routing' && !routingVisited) setRoutingVisited(true);
   if (activeTab === 'schedule' && !scheduleVisited) setScheduleVisited(true);
   if (activeTab === 'client-access' && !clientAccessVisited) setClientAccessVisited(true);
+  if (activeTab === 'models' && !modelsVisited) setModelsVisited(true);
+  if (activeTab === 'images' && !imagesVisited) setImagesVisited(true);
 
   const handleTabChange = (nextTab) => {
     if (nextTab === 'schedule') setScheduleVisited(true);

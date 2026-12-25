@@ -24,6 +24,8 @@ const renderComponent = async (name, props) => {
         '@components/desktop/useListKeyboard.js':'export default ()=>()=>{};',
         '@components/desktop/useContextMenu.jsx':'export default ()=>({contextMenu:null,openMenuAt:()=>{}});',
         '@hooks/useAnchoredPanel.js':'export default ()=>null;',
+        '@hooks/useSearchShortcut.js':'export default ()=>{};',
+        '@utils/platform.js':'export const formatShortcut=(k)=>`⌘${k}`;export const formatAltShortcut=(k)=>`⌥⌘${k}`;',
         '@components/ui':'export const Button=()=>null;',
         '../hooks/useRequestLifecycleDetail.js':'export default ()=>({lifecycle:null,lifecycleLoading:false});'
       };

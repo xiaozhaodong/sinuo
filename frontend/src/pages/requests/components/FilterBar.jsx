@@ -6,11 +6,13 @@
 
 import { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, X } from 'lucide-react';
+import { ChevronDown, Search, X } from 'lucide-react';
 import { Button } from '@components/ui';
 import useContextMenu from '@components/desktop/useContextMenu.jsx';
 import useAnchoredPanel from '@hooks/useAnchoredPanel.js';
+import useSearchShortcut from '@hooks/useSearchShortcut.js';
 import { useTimezone } from '@contexts/TimezoneContext.jsx';
+import { formatShortcut } from '@utils/platform.js';
 import { SOURCE_VIEW_OPTIONS, STATUS_SELECT_OPTIONS } from '../utils/constants.js';
 import { buildCustomRangePatch, formatFilterDateTimeInput, getTodayTimeRange } from '../utils/filterTime.js';
 import { countActiveChips, describeTimeChip, isChipActive, isValidCustomRange } from '../utils/filterBar.js';
@@ -116,9 +118,25 @@ const TimeRangeChip = ({ label, active, startDate, endDate, onApply }) => {
  * @param {Function} props.onClear - 清除全部条件（不含时间）
  * @param {Function} props.onApplyCustomRange - ({ startDate, endDate }) => void
  */
-const FilterBar = ({ filters, activeRange, models = [], upstreams = [], viewMode = 'requests', onChange, onClear, onApplyCustomRange }) => {
+const FilterBar = ({
+  filters,
+  activeRange,
+  models = [],
+  upstreams = [],
+  viewMode = 'requests',
+  keyword = '',
+  onKeywordChange,
+  inFlightCount = 0,
+  inflightOnly = false,
+  onToggleInflightOnly,
+  onChange,
+  onClear,
+  onApplyCustomRange
+}) => {
   const { timezone } = useTimezone();
   const { contextMenu, openMenuAt } = useContextMenu();
+  const searchInputRef = useRef(null);
+  useSearchShortcut(searchInputRef);
 
   const modelOptions = useMemo(() => [
     { value: '', label: '全部模型' },
@@ -135,7 +153,8 @@ const FilterBar = ({ filters, activeRange, models = [], upstreams = [], viewMode
     { key: 'model', label: '模型', options: modelOptions },
     { key: 'upstreamName', label: '上游', options: [{ value: 'all', label: '全部上游' }, ...upstreams] }
   ];
-  const activeCount = countActiveChips(filters);
+  const hasKeyword = Boolean(String(keyword || '').trim());
+  const activeCount = countActiveChips(filters) + (hasKeyword ? 1 : 0) + (inflightOnly ? 1 : 0);
 
   const openChipMenu = (event, chip) => {
     const current = filters[chip.key] ?? '';
@@ -148,6 +167,57 @@ const FilterBar = ({ filters, activeRange, models = [], upstreams = [], viewMode
 
   return (
     <div className="flex h-8 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-inspector px-3">
+      {viewMode === 'requests' && onKeywordChange && (
+        <label
+          className="inline-flex h-[22px] w-[196px] shrink-0 items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 text-xs text-fg-subtle transition-colors focus-within:border-accent-ring focus-within:ring-2 focus-within:ring-accent-ring/25"
+          title={`按当前页请求 ID / 会话 / 模型 / 上游 / 报错快速过滤  ${formatShortcut('F')}`}
+        >
+          <Search size={11.5} className="shrink-0" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={keyword}
+            onChange={(event) => onKeywordChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && keyword) {
+                event.stopPropagation();
+                onKeywordChange('');
+              }
+            }}
+            placeholder="过滤 ID / 模型 / 报错…"
+            aria-label="搜索当前页请求"
+            className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle [&::-webkit-search-cancel-button]:hidden"
+          />
+          {keyword ? (
+            <button
+              type="button"
+              onClick={() => onKeywordChange('')}
+              aria-label="清空搜索关键词"
+              className="shrink-0 rounded-full p-0.5 text-fg-subtle hover:text-fg"
+            >
+              <X size={11} />
+            </button>
+          ) : (
+            <kbd className="shrink-0 font-mono text-[10px] text-fg-subtle">{formatShortcut('F')}</kbd>
+          )}
+        </label>
+      )}
+      {viewMode === 'requests' && (inFlightCount > 0 || inflightOnly) && onToggleInflightOnly && (
+        <button
+          type="button"
+          aria-pressed={inflightOnly}
+          onClick={onToggleInflightOnly}
+          title={inflightOnly ? '取消只看在途请求' : '只看当前正在进行的请求'}
+          className={`inline-flex h-[22px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 text-[11.5px] font-medium transition-colors ${
+            inflightOnly
+              ? 'border-transparent bg-accent-solid text-white'
+              : 'border-info-line bg-info-soft text-info hover:brightness-95'
+          }`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full bg-current ${inFlightCount > 0 ? 'animate-pulse-slow' : ''}`} />
+          <span>在途 {inFlightCount}</span>
+        </button>
+      )}
       {chips.map((chip) => {
         const current = filters[chip.key] ?? '';
         const option = chip.options.find((item) => String(item.value) === String(current));

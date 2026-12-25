@@ -46,29 +46,34 @@ test('时间范围解析：默认 24h，未知值回退到默认项', () => {
 
 test('KPI：今日有请求时给出数值与环比', () => {
   const cards = buildKpiCards(
-    { total_requests: 48291, success_rate: 99.21, avg_duration_ms: 428, failed_requests: 382 },
-    { total_requests: 42966, success_rate: 99.13, avg_duration_ms: 459, failed_requests: 358 }
+    { total_requests: 48291, total_cost_usd: 18.46, success_rate: 99.21, avg_duration_ms: 428, failed_requests: 382 },
+    { total_requests: 42966, total_cost_usd: 15.0, success_rate: 99.13, avg_duration_ms: 459, failed_requests: 358 }
   );
 
-  assert.equal(cards.length, 4);
+  assert.equal(cards.length, 5);
   assert.equal(cards[0].title, '今日请求');
   assert.equal(cards[0].value, '48,291');
   assert.equal(cards[0].comparison.label, '较昨日');
   assert.match(cards[0].comparison.deltaText, /↑ 12\.4%/);
   assert.equal(cards[0].comparison.tone, 'neutral');
 
-  assert.equal(cards[1].value, '99.21%');
-  assert.match(cards[1].comparison.deltaText, /↑ 0\.08pt/);
+  assert.equal(cards[1].title, '今日花费');
+  assert.equal(cards[1].value, '$18.46');
+  assert.match(cards[1].comparison.deltaText, /↑ 23\.1%/);
+  assert.equal(cards[1].comparison.tone, 'neutral');
 
-  assert.equal(cards[2].value, '428ms');
+  assert.equal(cards[2].value, '99.21%');
+  assert.match(cards[2].comparison.deltaText, /↑ 0\.08pt/);
+
+  assert.equal(cards[3].value, '428ms');
   // 延迟下降是好事：tone 走 success
-  assert.match(cards[2].comparison.deltaText, /↓ 31ms/);
-  assert.equal(cards[2].comparison.tone, 'success');
-  assert.equal(cards[2].tone, 'tone-cyan');
+  assert.match(cards[3].comparison.deltaText, /↓ 31ms/);
+  assert.equal(cards[3].comparison.tone, 'success');
+  assert.equal(cards[3].tone, 'tone-cyan');
 
-  assert.equal(cards[3].value, '382');
-  assert.match(cards[3].comparison.deltaText, /↑ 24/);
-  assert.equal(cards[3].comparison.tone, 'danger');
+  assert.equal(cards[4].value, '382');
+  assert.match(cards[4].comparison.deltaText, /↑ 24/);
+  assert.equal(cards[4].comparison.tone, 'danger');
 });
 
 test('KPI：昨日无数据时不编造百分比', () => {
@@ -82,7 +87,7 @@ test('KPI：昨日无数据时不编造百分比', () => {
     assert.equal(card.comparison.deltaText, null);
   });
   // 无有效耗时不显示 0ms
-  assert.equal(cards[2].value, '—');
+  assert.equal(cards[3].value, '—');
 });
 
 test('KPI：昨日查询失败时区分「没有」与「没查到」', () => {
@@ -95,26 +100,27 @@ test('KPI：昨日查询失败时区分「没有」与「没查到」', () => {
   cards.forEach((card) => assert.equal(card.comparison.label, '较昨日数据不可用'));
 });
 
-test('KPI：今日查询失败时四张卡都显示占位符，不画成 0 请求', () => {
+test('KPI：今日查询失败时全部卡片都显示占位符，不画成 0 请求', () => {
   const cards = buildKpiCards({}, { total_requests: 30 }, { todayUnavailable: true });
 
-  assert.equal(cards.length, 4);
+  assert.equal(cards.length, 5);
   cards.forEach((card) => {
     assert.equal(card.value, '—');
     assert.equal(card.comparison.label, '今日数据不可用');
     assert.equal(card.comparison.deltaText, null);
     assert.equal(card.attention, null);
   });
-  assert.equal(cards[3].tone, 'tone-slate');
+  assert.equal(cards[4].tone, 'tone-slate');
 });
 
-test('KPI：今日无请求时成功率与延迟显示占位符', () => {
+test('KPI：今日无请求时花费、成功率与延迟显示占位符', () => {
   const cards = buildKpiCards({ total_requests: 0 }, { total_requests: 0 });
 
   assert.equal(cards[0].value, '0');
   assert.equal(cards[1].value, '—');
   assert.equal(cards[2].value, '—');
-  assert.equal(cards[3].value, '0');
+  assert.equal(cards[3].value, '—');
+  assert.equal(cards[4].value, '0');
 });
 
 test('模型表：未解析模型不作为正常模型行展示', () => {
@@ -435,7 +441,7 @@ test('迷你趋势使用真实桶样本，无请求成功率和无耗时保持�
 });
 
 test('失败提示随实际失败数变化，与较昨日改善分别表达', () => {
-  assert.equal(buildKpiCards({ total_requests: 100, failed_requests: 5 }, { total_requests: 100, failed_requests: 20 })[3].attention, '需要关注');
-  assert.equal(buildKpiCards({ total_requests: 100, failed_requests: 0 })[3].attention, '暂无失败');
-  assert.equal(buildKpiCards({})[3].attention, '暂无请求');
+  assert.equal(buildKpiCards({ total_requests: 100, failed_requests: 5 }, { total_requests: 100, failed_requests: 20 })[4].attention, '需要关注');
+  assert.equal(buildKpiCards({ total_requests: 100, failed_requests: 0 })[4].attention, '暂无失败');
+  assert.equal(buildKpiCards({})[4].attention, '暂无请求');
 });

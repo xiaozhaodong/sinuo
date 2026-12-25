@@ -85,7 +85,11 @@ const useOverviewData = ({ period = '1d' } = {}) => {
       fetchEndpointCostsData(query)
     ]), PERIOD_GROUP_FALLBACKS));
     if (!outcome.current) return false;
-    setPeriodGroup({ period: targetPeriod, ...outcome.value });
+    setPeriodGroup({
+      period: targetPeriod,
+      range: { startDate: query.start_date, endDate: query.end_date },
+      ...outcome.value
+    });
     setPeriodPending(false);
     return isGroupClean(outcome.value);
   }, [getTodayTimeRange]);
@@ -143,6 +147,7 @@ const useOverviewData = ({ period = '1d' } = {}) => {
     retryKpis,
     retryPeriodStats,
     snapshotPeriod: periodGroup?.period ?? null,
+    snapshotRange: periodGroup?.range,
     periodPending
   };
 };

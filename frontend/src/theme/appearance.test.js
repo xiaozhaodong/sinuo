@@ -35,15 +35,18 @@ test('纯白强调色保留图表和焦点环原色，白字和白勾使用可�
   assert.ok(contrastRatio(tokens['accent-solid'], '#ffffff') >= 4.5);
 });
 
-test('11 套皮肤都有完整的明暗色板，实心按钮可读', () => {
-  assert.equal(SKINS.length, 11);
-  assert.equal(new Set(SKINS.map(s => s.id)).size, 11);
+test('15 套皮肤都有完整的明暗色板，实心按钮可读', () => {
+  assert.equal(SKINS.length, 15);
+  assert.equal(new Set(SKINS.map(s => s.id)).size, 15);
   assert.equal(SKINS.find(s => s.id === 'prism').name, '稜镜');
+  for (const id of ['moss', 'coral', 'basalt', 'dusk']) {
+    assert.ok(SKINS.some(s => s.id === id), `应包含新增皮肤 ${id}`);
+  }
   for (const skin of SKINS) {
     for (const mode of ['light', 'dark']) {
       assert.ok(Object.values(skin[mode]).every(isHexColor), skin.name + mode);
       const palette = getPalette({ ...decodeAppearance(null), skin: skin.id }, mode);
-      assert.ok(contrastRatio(palette.body, palette.surface) >= 4.5);
+      assert.ok(contrastRatio(palette.body, palette.surface) >= 4.5, `${skin.id}/${mode} 正文对比度不足`);
       if (!palette.preset) continue;
       const tokens = appearanceTokens(palette);
       assert.equal(tokens.pane, palette.canvas);

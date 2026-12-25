@@ -86,7 +86,7 @@ const timingCellData = (request, running, first) => {
   const items = [
     { label: '总耗时', value: formatTimingBadge(request.duration) },
     ...metrics.map(({ label, value, tone }) => ({ label, value,
-      className: tone === 'tone-amber' ? 'text-amber-700 dark:text-amber-300' : '' }))
+      className: tone === 'tone-amber' ? 'text-warn' : '' }))
   ];
   if (contentDelayMs !== null) {
     items.unshift({ label: '首字', value: formatTimingBadge(contentDelayMs) });
@@ -146,7 +146,7 @@ const RequestTimingCell = ({ request }) => {
   return <div className="inline-flex items-center gap-1.5" {...hoverHandlers}>
     <FirstTimingPill request={request} data={data} timingRunning={timingRunning} />
     <GenerationTimingPill request={request} data={data} timingRunning={timingRunning} firstResponseMs={firstResponseMs} />
-    {data.retryCount > 0 && <span className="inline-flex items-center gap-0.5 font-mono text-[11px] leading-4 font-medium text-amber-700 dark:text-amber-300" title={`重试 ${data.retryCount} 次`}>
+    {data.retryCount > 0 && <span className="inline-flex items-center gap-0.5 font-mono text-[11px] leading-4 font-medium text-warn" title={`重试 ${data.retryCount} 次`}>
       <RotateCw size={11} strokeWidth={2.5} aria-hidden="true" />{data.retryCount}
     </span>}
     {data.stop.warning && <span className={`inline-flex items-center ${data.stop.className}`} title={data.stop.label}>

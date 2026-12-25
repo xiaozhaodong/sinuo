@@ -14,7 +14,7 @@ import { buildModelRows, formatCount, formatCostUSD, isUnresolvedModelName } fro
 
 const FAMILY_PILLS = [
   { key: 'claude', label: 'Claude', dotClass: 'bg-accent' },
-  { key: 'codex', label: 'Codex', dotClass: 'bg-violet-500' }
+  { key: 'codex', label: 'Codex', dotClass: 'bg-info' }
 ];
 
 const SUCCESS_TONE_CLASSES = {

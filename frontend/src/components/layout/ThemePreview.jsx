@@ -47,13 +47,17 @@ function prismArt(night) {
 const scenes = {
   default: ['b9c4ff f8edff 9094ee 646ad8 4146ac','171e52 706bd7 494395 393887 252760'],
   mist: ['98cded f1f8ff 83b1d6 5185bc 264b88','15274e 5485bb 304f89 203866 122342'],
-  pine: ['93cbbe fdf1c9 70b29c 338772 125549','062f33 337a74 235e56 144439 082925'],
+  pine: ['93cbbe fdf1c9 70b29c 338772 125549','0b201b 2a6354 1d4a3f 13352c 0b1f1a'],
+  moss: ['b7d29b f4f7e6 88b068 527f3c 2a4c21','121f11 3e5b2c 2b4320 1e3116 111d0d'],
   clay: ['f5b36e fbe8b0 de975c c26237 894226','3d2334 d97e58 944c43 723935 432124'],
+  coral: ['f5a695 fde8de e57d6e bf4d45 7f2b27','331819 b5544e 7c3433 542223 2e1314'],
   iris: ['c1a9e8 f9d5e3 b889cf 7852b6 513979','251538 a76fbc 693f92 462c64 2b193e'],
   graphite: ['ced3d6 f5f1e9 9b9fa8 686d76 333940','090e16 475363 38424f 222a33 10151d'],
-  sea: ['6ac3ed e4faff 4bb3cd 1688b5 075178','051431 1075a3 13577e 0d436d 092440'],
+  basalt: ['d5d7dc f7ece2 9a9da6 5d616b 2c2f36','14171c 6e3f28 45322b 2a2b31 17191d'],
+  dusk: ['9eb0cf f5e7d0 7488ad 445678 222d44','111624 6e5a3b 3c435a 252c3e 141926'],
+  sea: ['6ac3ed e4faff 4bb3cd 1688b5 075178','09192b 1d6b8f 164e6e 103852 0a2033'],
   sakura: ['ed92ad ffe7dd ef9bb3 c66081 823753','401b3f c36b8c 9e527b 77314e 431b34'],
-  wheat: ['fae887 fffad8 d6be54 a49838 665e25','26251b c99336 917127 5e5520 33321e'],
+  wheat: ['f0de9a fbf5df ceb76a 9c8539 5e4f20','26251b c99336 917127 5e5520 33321e'],
   aurora: ['5361c8 d4e1ff 4c4ca5 313774 18264b','070c2c 39398a 332966 191f4d 080e28']
 };
 
@@ -71,8 +75,14 @@ function picture(id, night) {
     pine: () => disk(91,31,16)+shape(far,'M0 44 32 28 67 47 99 39 144 28V88H0Z')+
     shape(mid,'M0 38Q20 41 53 56T144 37V88H0Z')+shape(near,'M0 53Q24 52 68 71T144 58V88H0Z')+
     pine(17,63,1.65)+pine(40,65,1.03)+pine(122,72,.85)+pine(136,69,1.25),
+    moss: () => disk(42,27,13)+shape(far,'M0 48Q38 26 78 44T144 34V88H0Z')+
+    shape(mid,'M0 58Q44 38 96 56T144 48V88H0Z')+shape(near,'M0 68Q52 55 104 70T144 62V88H0Z')+
+    `<path d="M22 72Q28 52 38 40M28 58L21 55M31 52L38 51M118 74Q112 52 102 38M112 58L119 54M109 51L102 49" fill="none" stroke="${night?'#a9d15e':'#d7e7bf'}" stroke-width="2" stroke-linecap="round" opacity=".82"/>`,
     clay: () => disk(83,33,19)+shape(far,'M0 29Q32 44 73 46T144 33V88H0Z')+
     shape(mid,'M0 73C50 67 54 24 144 53V88H0Z')+shape(near,'M0 44C33 44 42 55 85 64T144 60V88H0Z'),
+    coral: () => disk(104,31,15)+shape(far,'M0 50Q42 36 86 48T144 42V88H0Z')+
+    shape(mid,'M0 60Q32 54 70 61T144 56V88H0Z')+
+    shape(near,'M0 68Q26 50 48 68Q66 56 84 68T144 64V88H0Z M18 68C18 52 36 52 36 68H29C29 59 25 59 25 68Z'),
     iris: () => disk(55,31,17)+shape(far,'M0 57L36 43 48 47 95 24 144 57V88H0Z')+
     shape(mid,'M0 34L28 44 69 63 103 44 144 39V88H0Z')+
     shape(near,'M0 52Q43 77 76 60L144 42V88H0Z')+
@@ -80,6 +90,16 @@ function picture(id, night) {
     graphite: () => disk(100,25,13)+shape(far,'M0 41L25 19 60 51 81 35 126 62 144 47V88H0Z')+
     shape(mid,'M0 30 38 61 66 34 104 64 144 35V88H0Z')+
     shape(near,'M0 63 28 51 60 77 116 40 144 52V88H0Z'),
+    basalt: () => `<circle cx="74" cy="36" r="18" fill="${night?'#f0915a':'#e87d44'}" opacity="${night?.78:.72}"/>`+
+    shape(far,'M0 52L34 30 62 46 84 26 116 48 144 36V88H0Z')+
+    shape(mid,'M0 58L42 40 74 55 108 38 144 54V88H0Z')+
+    shape(near,'M0 68L36 54 78 72 118 56 144 66V88H0Z')+
+    `<path d="M58 46Q74 41 90 48" fill="none" stroke="${night?'#f6b07c':'#f59e67'}" stroke-width="2" stroke-linecap="round" opacity=".85"/>`,
+    dusk: () => `<circle cx="98" cy="27" r="14" fill="${night?'#e8b15c':'#f4cf7a'}"/>`+
+    shape(far,'M0 56L32 28 58 48 92 20 124 46 144 34V88H0Z')+
+    shape(night?'#e8b15c':'#fff4d6','M92 20L103 32 95 30 92 34 86 29Z')+
+    shape(mid,'M0 54L44 38 78 58 114 40 144 56V88H0Z')+
+    shape(near,'M0 68L40 56 84 74 126 58 144 68V88H0Z'),
     sea: () => disk(104,28,13)+shape(far,'M0 45Q37 40 82 46T144 42V88H0Z')+
     shape(mid,'M0 58Q26 48 64 57T144 50V88H0Z')+
     shape('#fff8e4','M67 12V50H41Z M71 24V50H89Z')+shape(near,'M37 53H93L84 60H44Z M0 70Q38 61 78 69T144 64V88H0Z'),

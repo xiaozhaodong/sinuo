@@ -35,12 +35,13 @@ const FILTER_SHORT_LABELS = {
 // 默认值：排序取第一项，其余条件为「全部」
 const defaultValueOf = (config) => (config.key === 'sort' ? config.options?.[0]?.value : 'all');
 
-// 弹出按钮：默认值只显示标签「授权 ▾」，生效时显示取值并高亮「授权 OAuth ▾」，一眼看出哪些条件在生效；
+// 弹出按钮：默认值只显示标签「授权 ▾」，生效时显示取值并高亮「授权 OAuth ×」，一眼看出哪些条件在生效并支持单项清除；
 // 选项走锚定菜单。排序不显示标签，始终显示当前排序方式
 const FilterField = ({ config, value, onChange, onOpenMenu, showLabel = true }) => {
   const options = config.options || [];
+  const defaultValue = defaultValueOf(config);
   const current = options.find((option) => String(option.value) === String(value)) || options[0];
-  const active = String(current?.value ?? '') !== String(defaultValueOf(config));
+  const active = String(current?.value ?? '') !== String(defaultValue);
   const openMenu = (event) => onOpenMenu?.(event.currentTarget, options.map((option) => ({
     label: option.label,
     checked: String(option.value) === String(current?.value),
@@ -48,19 +49,34 @@ const FilterField = ({ config, value, onChange, onOpenMenu, showLabel = true }) 
   })));
 
   return (
-    <button
-      type="button"
-      aria-haspopup="menu"
-      onClick={openMenu}
-      title={`${config.label}：${current?.label || '-'}`}
-      className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-xs shadow-xs transition-colors ${
+    <span
+      className={`inline-flex h-6 shrink-0 items-center rounded-md border text-xs shadow-xs transition-colors ${
         active ? 'border-accent-line bg-accent-soft text-accent-fg' : 'border-line bg-surface text-fg-body hover:bg-surface-sub'
       }`}
+      title={`${config.label}：${current?.label || '-'}`}
     >
-      {showLabel && <span className={active ? 'opacity-70' : ''}>{FILTER_SHORT_LABELS[config.key] || config.label}</span>}
-      {(active || !showLabel) && <span className="max-w-[96px] truncate">{current?.label || '-'}</span>}
-      <ChevronDown size={12} className="shrink-0 opacity-60" />
-    </button>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        onClick={openMenu}
+        className={`inline-flex h-full items-center gap-1 pl-2 ${active && showLabel ? 'pr-0.5' : 'pr-2'}`}
+      >
+        {showLabel && <span className={active ? 'opacity-70' : ''}>{FILTER_SHORT_LABELS[config.key] || config.label}</span>}
+        {(active || !showLabel) && <span className="max-w-[96px] truncate">{current?.label || '-'}</span>}
+        {(!active || !showLabel) && <ChevronDown size={12} className="shrink-0 opacity-60" />}
+      </button>
+      {active && showLabel && (
+        <button
+          type="button"
+          onClick={() => onChange?.(defaultValue)}
+          aria-label={`清除「${config.label}」筛选`}
+          title="移除此条件"
+          className="inline-flex h-full items-center pl-0.5 pr-1.5 opacity-70 hover:opacity-100"
+        >
+          <X size={11} />
+        </button>
+      )}
+    </span>
   );
 };
 

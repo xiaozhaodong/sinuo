@@ -65,12 +65,16 @@ const StatusRow = ({ row, onClick }) => (
     type="button"
     onClick={onClick}
     title={onClick ? `${row.title}（点击前往配置）` : row.title}
-    className="flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs text-fg-body transition-colors hover:bg-sidebar-sel/60 hover:text-fg"
+    className={`flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs transition-colors ${
+      row.alert
+        ? 'bg-danger-soft/70 text-danger hover:bg-danger-soft'
+        : 'text-fg-body hover:bg-sidebar-sel/60 hover:text-fg'
+    }`}
   >
     <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${row.dot}`} />
     <span className="truncate">
       {row.name}
-      {row.detail && <span className="text-fg-muted"> · {row.detail}</span>}
+      {row.detail && <span className={row.alert ? 'font-medium text-danger' : 'text-fg-muted'}> · {row.detail}</span>}
     </span>
     {row.port > 0 && <span className="ml-auto shrink-0 font-mono text-[11.5px] text-fg-muted">:{row.port}</span>}
   </button>
