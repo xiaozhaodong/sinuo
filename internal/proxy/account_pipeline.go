@@ -958,8 +958,8 @@ func (h *Handler) isLocalNoAvailableProviders503Response(resp *http.Response) (b
 }
 
 func (h *Handler) accountLocalNoAvailableProvidersMarker() string {
-	if h != nil && h.config != nil {
-		marker := strings.TrimSpace(h.config.AccountPool.FailurePolicy.LocalNoAvailableProvidersMarker)
+	if cfg := h.currentConfig(); cfg != nil {
+		marker := strings.TrimSpace(cfg.AccountPool.FailurePolicy.LocalNoAvailableProvidersMarker)
 		if marker != "" {
 			return marker
 		}
@@ -968,21 +968,21 @@ func (h *Handler) accountLocalNoAvailableProvidersMarker() string {
 }
 
 func (h *Handler) accountConnectionFailureCooldown() time.Duration {
-	if h != nil && h.config != nil && h.config.AccountPool.FailurePolicy.Cooldowns.ConnectionFailure > 0 {
-		return h.config.AccountPool.FailurePolicy.Cooldowns.ConnectionFailure
+	if cfg := h.currentConfig(); cfg != nil && cfg.AccountPool.FailurePolicy.Cooldowns.ConnectionFailure > 0 {
+		return cfg.AccountPool.FailurePolicy.Cooldowns.ConnectionFailure
 	}
 	return defaultAccountConnectionFailureCooldown
 }
 
 func (h *Handler) accountProcessingFailureCooldown() time.Duration {
-	if h != nil && h.config != nil && h.config.AccountPool.FailurePolicy.Cooldowns.ProcessingFailure > 0 {
-		return h.config.AccountPool.FailurePolicy.Cooldowns.ProcessingFailure
+	if cfg := h.currentConfig(); cfg != nil && cfg.AccountPool.FailurePolicy.Cooldowns.ProcessingFailure > 0 {
+		return cfg.AccountPool.FailurePolicy.Cooldowns.ProcessingFailure
 	}
 	return defaultAccountProcessingFailureCooldown
 }
 
 func (h *Handler) accountRateLimitRetryAfter(resp *http.Response) time.Duration {
-	if h == nil || h.config == nil || h.config.AccountPool.FailurePolicy.RespectRetryAfter == nil || !*h.config.AccountPool.FailurePolicy.RespectRetryAfter {
+	if cfg := h.currentConfig(); cfg == nil || cfg.AccountPool.FailurePolicy.RespectRetryAfter == nil || !*cfg.AccountPool.FailurePolicy.RespectRetryAfter {
 		return 0
 	}
 	return parseAccountRetryAfter(resp)
@@ -1088,13 +1088,17 @@ type bufferedBodyReadCloser struct {
 }
 
 func (h *Handler) getAccountHTTPClient(isSSE bool) (*http.Client, error) {
+	// 与 UpdateConfig 的缓存失效互斥，只锁到取得客户端为止。
+	h.configMu.RLock()
+	defer h.configMu.RUnlock()
 	h.accountHTTPInitOnce.Do(func() {
-		if h.config == nil {
+		cfg := h.config
+		if cfg == nil {
 			h.accountHTTPInitErr = fmt.Errorf("handler config is nil")
 			return
 		}
 
-		httpTransport, err := transport.CreateTransport(h.config)
+		httpTransport, err := transport.CreateTransport(cfg)
 		if err != nil {
 			h.accountHTTPInitErr = fmt.Errorf("failed to create shared account transport: %w", err)
 			return
@@ -1110,13 +1114,13 @@ func (h *Handler) getAccountHTTPClient(isSSE bool) (*http.Client, error) {
 		httpTransport.DisableCompression = true
 		httpTransport.WriteBufferSize = 4096
 		httpTransport.ReadBufferSize = 4096
-		responseHeaderTimeout := h.config.Streaming.ResponseHeaderTimeout
+		responseHeaderTimeout := cfg.Streaming.ResponseHeaderTimeout
 		if responseHeaderTimeout == 0 {
 			responseHeaderTimeout = 60 * time.Second
 		}
 		httpTransport.ResponseHeaderTimeout = responseHeaderTimeout
 
-		timeout := h.config.GlobalTimeout
+		timeout := cfg.GlobalTimeout
 		if timeout <= 0 {
 			timeout = 300 * time.Second
 		}

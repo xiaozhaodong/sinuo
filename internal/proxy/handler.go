@@ -32,6 +32,7 @@ const EndpointContextKey = contextKey("endpoint")
 // Handler handles HTTP proxy requests
 type Handler struct {
 	endpointManager               *endpoint.Manager
+	configMu                      sync.RWMutex
 	config                        *config.Config
 	usageTracker                  *tracking.UsageTracker
 	codexIdentityProvider         CodexIdentityProvider
@@ -100,17 +101,14 @@ func (p *TokenParserProviderImpl) NewTokenParserWithUsageTracker(requestID strin
 
 // NewHandler creates a new proxy handler
 func NewHandler(endpointManager *endpoint.Manager, cfg *config.Config) *Handler {
-	// 创建forwarder
-	forwarder := handlers.NewForwarder(cfg, endpointManager)
-
 	h := &Handler{
 		endpointManager:       endpointManager,
 		config:                cfg,
 		responseProcessor:     response.NewProcessor(),
-		forwarder:             forwarder,
 		refreshTokenManager:   accountauth.NewOpenAIRefreshTokenManager(cfg),
 		endpointDispatchPacer: newEndpointDispatchPacer(temporaryVenlacyMinDispatchInterval),
 	}
+	h.forwarder = handlers.NewForwarderWithConfigSource(h.currentConfig, endpointManager)
 	h.claudeQuota = newClaudeSubscriptionQuota(h.fetchClaudeSubscriptionUsage, defaultClaudeUsagePolicy)
 
 	// 初始化 token analyzer
@@ -241,7 +239,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Claude Code 订阅直通不进端点调度；count_tokens 也直接交给官方，不做本地估算
 	claudeSubscription := endpoint.IsClaudeCodeSubscription(r.Context())
-	countTokensIntercept := r.URL.Path == "/v1/messages/count_tokens" && h.config.TokenCounting.Enabled && !claudeSubscription
+	cfg := h.currentConfig()
+	countTokensIntercept := r.URL.Path == "/v1/messages/count_tokens" && cfg.TokenCounting.Enabled && !claudeSubscription
 	poolMetadata, hasPoolMetadata := subscriptionPoolMetadataFromContext(r.Context())
 	var lifecycleManager *RequestLifecycleManager
 	if !countTokensIntercept {
@@ -276,7 +275,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if hasPoolMetadata && (poolMetadata.BodyMetadata != nil || poolMetadata.BodyError != nil) {
 		normalizedBodyMetadata, bodyErr = poolMetadata.BodyMetadata, poolMetadata.BodyError
 	} else {
-		normalizedBodyMetadata, bodyErr = normalizeRequestBodyWithMetadata(w, r, h.config)
+		normalizedBodyMetadata, bodyErr = normalizeRequestBodyWithMetadata(w, r, cfg)
 	}
 	if r.Context().Err() != nil {
 		return
@@ -309,7 +308,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx = r.Context()
 		}
 
-		countTokensHandler := handlers.NewCountTokensHandler(h.config, h.endpointManager, h.forwarder)
+		countTokensHandler := handlers.NewCountTokensHandler(cfg, h.endpointManager, h.forwarder)
 		countTokensHandler.Handle(ctx, w, r, bodyBytes, connID)
 		return
 	}
@@ -489,7 +488,7 @@ func (h *Handler) handleCodexModelsRequest(ctx context.Context, w http.ResponseW
 }
 
 func (h *Handler) handleCodexModelsAccountPassthrough(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
-	if h == nil || h.config == nil || !h.config.AccountPool.Enabled {
+	if cfg := h.currentConfig(); cfg == nil || !cfg.AccountPool.Enabled {
 		return false
 	}
 	if h.accountPoolService == nil {
@@ -672,9 +671,8 @@ func (h *Handler) tryWriteLocalCodexModels(ctx context.Context, w http.ResponseW
 
 // shouldUseAccountPipeline 判断当前请求是否应走账号池链路
 func (h *Handler) shouldUseAccountPipeline(path string) bool {
-	return h.isAccountPipelinePath(path) &&
-		h.config != nil &&
-		h.config.AccountPool.Enabled &&
+	cfg := h.currentConfig()
+	return h.isAccountPipelinePath(path) && cfg != nil && cfg.AccountPool.Enabled &&
 		h.accountPoolService != nil
 }
 
@@ -687,7 +685,7 @@ func (h *Handler) handleUnavailableAccountPipeline(w http.ResponseWriter, lifecy
 	message := "account pool is disabled for Codex /v1/responses, /v1/responses/compact, and /v1/alpha/search"
 	failureKey := "account_pool_disabled"
 
-	if h.config != nil && h.config.AccountPool.Enabled {
+	if cfg := h.currentConfig(); cfg != nil && cfg.AccountPool.Enabled {
 		errType = "account_pool_unavailable"
 		failureKey = "account_pool_not_ready"
 		message = "account pool service is not initialized for Codex /v1/responses, /v1/responses/compact, and /v1/alpha/search"
@@ -746,9 +744,34 @@ func (h *Handler) detectSSERequest(r *http.Request, bodyBytes []byte) bool {
 	return false
 }
 
-// UpdateConfig updates the handler configuration
+// currentConfig 只在取快照时加锁，网络和流式操作不阻塞配置更新。
+func (h *Handler) currentConfig() *config.Config {
+	if h == nil {
+		return nil
+	}
+	h.configMu.RLock()
+	defer h.configMu.RUnlock()
+	return h.config
+}
+
+// UpdateConfig 发布新配置，读取者可继续使用之前的只读快照。
 func (h *Handler) UpdateConfig(cfg *config.Config) {
+	h.configMu.Lock()
+	previous := h.config
+	var retired *http.Transport
+	if previous == nil || cfg == nil || previous.GlobalTimeout != cfg.GlobalTimeout ||
+		previous.Streaming.ResponseHeaderTimeout != cfg.Streaming.ResponseHeaderTimeout || previous.Proxy != cfg.Proxy {
+		// 旧客户端继续处理在途请求。仅让下一次获取按新配置初始化，消息流仍不设置总超时。
+		retired = h.accountHTTPTransport
+		h.accountHTTPInitOnce = sync.Once{}
+		h.accountHTTPInitErr = nil
+		h.accountHTTPTransport, h.accountHTTPClient, h.accountSSEHTTPClient = nil, nil, nil
+	}
 	h.config = cfg
+	h.configMu.Unlock()
+	if retired != nil {
+		retired.CloseIdleConnections()
+	}
 }
 
 // noOpFlusher 是一个不执行实际flush操作的flusher实现

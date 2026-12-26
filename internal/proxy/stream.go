@@ -100,7 +100,8 @@ func (h *Handler) streamFromEndpoint(ctx context.Context, w http.ResponseWriter,
 	h.forwarder.CopyHeaders(r, req, ep)
 
 	// Create HTTP client optimized for real-time streaming with proxy support
-	httpTransport, err := transport.CreateTransport(h.config)
+	cfg := h.currentConfig()
+	httpTransport, err := transport.CreateTransport(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to create transport: %w", err)
 	}
@@ -114,7 +115,7 @@ func (h *Handler) streamFromEndpoint(ctx context.Context, w http.ResponseWriter,
 	httpTransport.ExpectContinueTimeout = 1 * time.Second
 
 	// 从配置中读取响应头超时时间，默认60秒
-	responseHeaderTimeout := h.config.Streaming.ResponseHeaderTimeout
+	responseHeaderTimeout := cfg.Streaming.ResponseHeaderTimeout
 	if responseHeaderTimeout == 0 {
 		responseHeaderTimeout = 60 * time.Second
 	}
@@ -180,7 +181,7 @@ func (h *Handler) streamResponse(ctx context.Context, w http.ResponseWriter, res
 	scanner.Buffer(buf, 4096)
 
 	// Create a ticker for heartbeat to keep connection alive
-	heartbeatTicker := time.NewTicker(h.config.Streaming.HeartbeatInterval)
+	heartbeatTicker := time.NewTicker(h.currentConfig().Streaming.HeartbeatInterval)
 	defer heartbeatTicker.Stop()
 
 	lastActivity := time.Now()
@@ -195,7 +196,7 @@ func (h *Handler) streamResponse(ctx context.Context, w http.ResponseWriter, res
 			return ctx.Err()
 		case <-heartbeatTicker.C:
 			// Send heartbeat if no activity for configured max idle time
-			if time.Since(lastActivity) >= h.config.Streaming.MaxIdleTime {
+			if time.Since(lastActivity) >= h.currentConfig().Streaming.MaxIdleTime {
 				// Send SSE heartbeat comment (ignored by clients)
 				fmt.Fprintf(w, ": heartbeat %s\n\n", time.Now().Format(time.RFC3339))
 				flusher.Flush()
@@ -310,7 +311,7 @@ func (h *Handler) streamResponseByBytes(ctx context.Context, w http.ResponseWrit
 	flusher.Flush()
 
 	// Create heartbeat ticker
-	heartbeatTicker := time.NewTicker(h.config.Streaming.HeartbeatInterval)
+	heartbeatTicker := time.NewTicker(h.currentConfig().Streaming.HeartbeatInterval)
 	defer heartbeatTicker.Stop()
 
 	lastActivity := time.Now()
@@ -337,7 +338,7 @@ func (h *Handler) streamResponseByBytes(ctx context.Context, w http.ResponseWrit
 
 		case <-heartbeatTicker.C:
 			// Send heartbeat if no activity for configured max idle time
-			if time.Since(lastActivity) >= h.config.Streaming.MaxIdleTime {
+			if time.Since(lastActivity) >= h.currentConfig().Streaming.MaxIdleTime {
 				fmt.Fprintf(w, ": heartbeat %s\n\n", time.Now().Format(time.RFC3339))
 				flusher.Flush()
 			}

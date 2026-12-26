@@ -103,7 +103,7 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 		return
 	}
 
-	maxCandidates := h.config.Failover.MaxCandidateAttempts
+	maxCandidates := h.currentConfig().Failover.MaxCandidateAttempts
 	if maxCandidates <= 0 {
 		maxCandidates = 3
 	}
@@ -281,7 +281,7 @@ func (h *Handler) handleEndpointPipeline(ctx context.Context, w http.ResponseWri
 			applied := h.endpointManager.ApplyEndpointFailureSettlement(ep.Config.Name, target.Revision(), target.FailureEpoch(), func() {
 				count, tripped, _ = h.endpointManager.RecordSoftFailureFenced(ep.Config.Name, endpoint.SoftFailureScopeMessages, endpoint.SoftFailureCategoryRateLimit, target.FailureEpoch())
 				if tripped {
-					cooldown := endpointSoftFailureCooldown(h.config, endpoint.SoftFailureCategoryRateLimit, decision.RetryAfter)
+					cooldown := endpointSoftFailureCooldown(h.currentConfig(), endpoint.SoftFailureCategoryRateLimit, decision.RetryAfter)
 					if h.endpointManager.SetEndpointCooldownFenced(ep.Config.Name, cooldown, endpoint.SoftFailureCooldownReason(endpoint.SoftFailureCategoryRateLimit), target.FailureEpoch()) {
 						slog.Warn(fmt.Sprintf("🧊 [限流冷却] [%s] 端点 %s 达阈值进入冷却 %s", connID, ep.Config.Name, cooldown))
 					}
@@ -444,7 +444,7 @@ func (h *Handler) markEndpointFailure(name string, revision int64, epoch int64, 
 		h.recordEndpointAttemptSoftFailure(name, revision, epoch, decision.Category, decision.RetryAfter, decision.Reason)
 	case EndpointMarkAuthCooldown:
 		h.endpointManager.ApplyEndpointFailureSettlement(name, revision, epoch, func() {
-			cooldown := h.config.Failover.AuthCooldown
+			cooldown := h.currentConfig().Failover.AuthCooldown
 			if cooldown <= 0 {
 				cooldown = 30 * time.Minute
 			}
@@ -468,7 +468,7 @@ func (h *Handler) recordEndpointAttemptSoftFailure(name string, revision int64, 
 		slog.Info(fmt.Sprintf("📊 [软失败] 端点 %s 记录 %s（%s），窗口内计数: %d/%d",
 			name, category, reason, count, h.endpointManager.SoftFailureThreshold(name)))
 		if tripped {
-			cooldown := endpointSoftFailureCooldown(h.config, category, retryAfter)
+			cooldown := endpointSoftFailureCooldown(h.currentConfig(), category, retryAfter)
 			if h.endpointManager.SetEndpointCooldownFenced(name, cooldown, endpoint.SoftFailureCooldownReason(category), epoch) {
 				slog.Warn(fmt.Sprintf("🧊 [软失败冷却] 端点 %s %s 达阈值，冷却 %s", name, category, cooldown))
 			}
@@ -478,7 +478,8 @@ func (h *Handler) recordEndpointAttemptSoftFailure(name string, revision int64, 
 }
 
 func (h *Handler) rateLimitRetryDelay(endpointName string, retryAfter time.Duration) (time.Duration, bool) {
-	if !h.config.Failover.RateLimitRetryEnabled() {
+	cfg := h.currentConfig()
+	if !cfg.Failover.RateLimitRetryEnabled() {
 		return 0, false
 	}
 	// Venlacy 的无 Retry-After 429 不再追加 250-750ms 随机等待；统一回到
@@ -486,7 +487,7 @@ func (h *Handler) rateLimitRetryDelay(endpointName string, retryAfter time.Durat
 	if isTemporaryPacedEndpoint(endpointName) && retryAfter <= 0 {
 		return 0, true
 	}
-	maxWait := h.config.Failover.RateLimitRetry.MaxWait
+	maxWait := cfg.Failover.RateLimitRetry.MaxWait
 	if maxWait <= 0 {
 		maxWait = 2 * time.Second
 	}
@@ -609,7 +610,7 @@ func (h *Handler) processEndpointStreamingResponse(ctx context.Context, w http.R
 			onStreamFailure()
 		}
 
-		if h.config.Streaming.EOFRetryHint {
+		if h.currentConfig().Streaming.EOFRetryHint {
 			interruptModelName := parsedModelName
 			if interruptModelName == "" || interruptModelName == "unknown" {
 				interruptModelName = modelName
@@ -740,8 +741,8 @@ func (h *Handler) endpointRetryAfterSeconds(snapshot *endpoint.EndpointScheduleS
 		}
 		return 1
 	}
-	if h.config != nil && h.config.FailureTracker.TimeWindow > 0 {
-		return int(h.config.FailureTracker.TimeWindow.Seconds())
+	if cfg := h.currentConfig(); cfg != nil && cfg.FailureTracker.TimeWindow > 0 {
+		return int(cfg.FailureTracker.TimeWindow.Seconds())
 	}
 	return 30
 }

@@ -27,10 +27,10 @@ const (
 
 // Forwarder 负责HTTP请求转发和头部处理
 type Forwarder struct {
-	config          *config.Config
+	currentConfig   func() *config.Config
 	endpointManager *endpoint.Manager
-	transportOnce   sync.Once
-	transportErr    error
+	transportMu     sync.Mutex
+	transportProxy  config.ProxyConfig
 	httpTransport   *http.Transport
 	// 🛡️ 出站隐私过滤（可选注入，nil 时不影响原有链路）
 	privacyFilter PrivacyFilter
@@ -43,10 +43,12 @@ func (f *Forwarder) SetPrivacyFilter(filter PrivacyFilter) {
 
 // NewForwarder 创建新的Forwarder实例
 func NewForwarder(cfg *config.Config, endpointManager *endpoint.Manager) *Forwarder {
-	return &Forwarder{
-		config:          cfg,
-		endpointManager: endpointManager,
-	}
+	return NewForwarderWithConfigSource(func() *config.Config { return cfg }, endpointManager)
+}
+
+// NewForwarderWithConfigSource 让转发器和接入它的代理共享当前配置。
+func NewForwarderWithConfigSource(current func() *config.Config, endpointManager *endpoint.Manager) *Forwarder {
+	return &Forwarder{currentConfig: current, endpointManager: endpointManager}
 }
 
 // ForwardRequestToEndpoint 转发请求到指定端点
@@ -252,39 +254,43 @@ func decodeSingleJSON(bodyBytes []byte, target any) bool {
 }
 
 func (f *Forwarder) buildStreamingTransport() (*http.Transport, error) {
-	f.transportOnce.Do(func() {
-		httpTransport, err := transport.CreateTransport(f.config)
-		if err != nil {
-			f.transportErr = err
-			return
-		}
-
-		// 优化传输设置用于流式处理
-		httpTransport.DisableKeepAlives = false
-		httpTransport.MaxIdleConns = 10
-		httpTransport.MaxIdleConnsPerHost = 16
-		httpTransport.MaxConnsPerHost = 32
-		httpTransport.IdleConnTimeout = 0 // 无空闲超时
-		httpTransport.TLSHandshakeTimeout = 10 * time.Second
-		httpTransport.ExpectContinueTimeout = 1 * time.Second
-
-		// 从配置中读取响应头超时时间，默认60秒
-		responseHeaderTimeout := f.config.Streaming.ResponseHeaderTimeout
-		if responseHeaderTimeout == 0 {
-			responseHeaderTimeout = 60 * time.Second
-		}
-		httpTransport.ResponseHeaderTimeout = responseHeaderTimeout
-
-		httpTransport.DisableCompression = true // 禁用压缩以防缓冲延迟
-		httpTransport.WriteBufferSize = 4096    // 较小的写缓冲区
-		httpTransport.ReadBufferSize = 4096     // 较小的读缓冲区
-
-		f.httpTransport = httpTransport
-	})
-
-	if f.transportErr != nil {
-		return nil, f.transportErr
+	f.transportMu.Lock()
+	defer f.transportMu.Unlock()
+	cfg := f.currentConfig()
+	timeout := cfg.Streaming.ResponseHeaderTimeout
+	if timeout == 0 {
+		timeout = 60 * time.Second
 	}
+	if prev := f.httpTransport; prev != nil {
+		if prev.ResponseHeaderTimeout == timeout && f.transportProxy == cfg.Proxy {
+			return prev, nil
+		}
+		// 不修改在途请求使用的 Transport，也不因日志等无关设置重建连接池。
+		prev.CloseIdleConnections()
+		f.httpTransport = nil
+	}
+	httpTransport, err := transport.CreateTransport(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// 优化传输设置用于流式处理
+	httpTransport.DisableKeepAlives = false
+	httpTransport.MaxIdleConns = 10
+	httpTransport.MaxIdleConnsPerHost = 16
+	httpTransport.MaxConnsPerHost = 32
+	httpTransport.IdleConnTimeout = 0 // 无空闲超时
+	httpTransport.TLSHandshakeTimeout = 10 * time.Second
+	httpTransport.ExpectContinueTimeout = 1 * time.Second
+
+	httpTransport.ResponseHeaderTimeout = timeout
+
+	httpTransport.DisableCompression = true // 禁用压缩以防缓冲延迟
+	httpTransport.WriteBufferSize = 4096    // 较小的写缓冲区
+	httpTransport.ReadBufferSize = 4096     // 较小的读缓冲区
+
+	f.transportProxy = cfg.Proxy
+	f.httpTransport = httpTransport
 	return f.httpTransport, nil
 }
 
@@ -452,7 +458,7 @@ func (f *Forwarder) sendUpstream(ctx context.Context, r *http.Request, bodyBytes
 	requestCtx := ctx
 	var release context.CancelFunc
 	if send.detach {
-		requestCtx, release = context.WithCancel(context.Background())
+		requestCtx, release = detachedUpstreamContext(ctx)
 	}
 	requestCtx, traceState := WithUpstreamTrace(requestCtx, send.recorder)
 	traceState.setUpstreamModel(send.upstreamModel)
@@ -486,6 +492,19 @@ func (f *Forwarder) sendUpstream(ctx context.Context, r *http.Request, bodyBytes
 	resp, err := SendPrivacyRequest(client, r, req)
 	if err != nil {
 		return fail(fmt.Errorf("request failed: %w", err))
+	}
+	if release != nil && resp.StatusCode >= http.StatusBadRequest {
+		// 错误响应不会进入流式处理器，窥读分类样本和透传正文也必须能结束。
+		timeout := f.currentConfig().Streaming.ReadTimeout
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		cancel := release
+		timer := time.AfterFunc(timeout, cancel)
+		release = func() {
+			timer.Stop()
+			cancel()
+		}
 	}
 	return resp, release, traceState, nil
 }

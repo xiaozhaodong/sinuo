@@ -5,6 +5,19 @@ import (
 	"time"
 )
 
+func TestFormatAPI_EmptyZeroAndUTCMicroseconds(t *testing.T) {
+	if got := FormatAPI(time.Time{}); got != "" {
+		t.Fatalf("API 零时间应为空字符串，得到 %q", got)
+	}
+	value := time.Date(2026, 8, 4, 0, 50, 10, 123456789, time.FixedZone("UTC+8", 8*60*60))
+	if got := FormatAPI(value); got != "2026-08-03T16:50:10.123456Z" {
+		t.Fatalf("API 时间应使用固定微秒精度的 UTC，得到 %q", got)
+	}
+	if FormatOptionalAPI(nil) != "" || FormatOptionalAPI(&time.Time{}) != "" || FormatOptionalAPI(&value) != FormatAPI(value) {
+		t.Fatal("可选时间必须保留缺失值和固定微秒精度的 UTC 格式")
+	}
+}
+
 func TestPolicyStorageRoundTrip(t *testing.T) {
 	original := time.Date(2026, 8, 4, 6, 50, 10, 123456789, time.FixedZone("test", 9*60*60))
 	encoded := FormatStorage(original)

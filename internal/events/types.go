@@ -2,6 +2,13 @@ package events
 
 import "time"
 
+// 桌面事件名由窗口和托盘共用。它们与事件总线内部的 EventType 分开。
+const (
+	EventEndpointUpdate        = "endpoint:update"
+	EventConfigReloaded        = "config:reloaded"
+	EventPrivacySettingsUpdate = "privacy:settings-update"
+)
+
 // 事件类型枚举
 type EventType string
 

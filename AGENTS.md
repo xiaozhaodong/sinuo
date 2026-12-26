@@ -3,7 +3,11 @@
 项目名为 **Sinuo**，Go module 为 `sinuo`；GitHub 仓库为 `xiaozhaodong/sinuo`，本地目录为 `~/GoProjects/sinuo`（原名 cc-forwarder-desktop）。
 
 ## 项目结构与模块组织
-- **main.go**：初始化 CLI、加载配置并启动转发器。
+- **main.go** 负责进程参数、版本、资源嵌入、数据目录迁移前置检查、Wails 窗口和服务注册。
+- **app.go、bindings_*.go** 保留唯一的 Wails 服务 `main.App`、生命周期钩子和显式转发方法。新增或调整入口时核对 `app_contract_test.go` 与前端生成绑定。
+- **internal/desktop/** 负责应用装配、启动与迁移重试、主代理、配置热重载、事件、日志和关停。`internal/desktop/trayui/` 负责系统托盘和平台桥接。
+- **internal/api/** 按业务组织用量、隐私、OAuth、设置、定价、账号、端点、路由及客户端接入。业务包不反向依赖桌面运行实例或根包。
+- **internal/upstream/** 协调账号、端点和模型路由的共享写锁、删除预览、事务及提交后操作。`internal/updater/` 负责应用更新与重启。
 - **internal/**：核心业务模块，当前主要包含 endpoint（端点调度）、proxy（请求处理）、transport（HTTP 客户端）、logging、monitor、tracking、service、store、accountauth 等子包，新增功能请按现有分层扩展。
 - **internal/appdir/**：数据目录解析的唯一实现，负责旧品牌目录向 Sinuo 的优先级迁移与迁移保护；目标目录已存在则跳过迁移。
 - **internal/accountauth/**：ChatGPT OAuth / refresh token / id_token 解析与账号画像提取。
@@ -11,7 +15,7 @@
 - **internal/service/account_pool*.go**：账号池业务逻辑，包含单账号测试、启动批量连通性检查、分组编排、最近一次调度快照、画像刷新、quota 拉取与状态回写。
 - **internal/store/account_pool.go**：`upstream_accounts` 存储层；账号画像、quota、`group_key`、账号成本倍率、`model_rewrite_rules` 字段变更需同步这里与 schema。
 - **internal/store/endpoint.go**：Claude 端点存储层；`model_rewrite_rules` 与端点 CRUD、schema、Wails 数据映射需保持一致。
-- **app_startup_connectivity.go**：桌面端启动后异步触发端点与账号池批量连通性检查。
+- **internal/desktop/startup_connectivity.go** 在桌面端启动后异步触发端点与账号池批量连通性检查。
 - **config/**：示例与运行配置，`config/example.yaml` 为基础模板，生产部署请复制为 `config/config.yaml`。
 - **data/** 与 `docs/`：分别存储运行时数据库、设计文档；保证数据目录可写。
 - **frontend/src/pages/account-pool/**：Codex 账号池前端工作台，包含账号 inventory、筛选搜索、批量移动、调度编排卡片/抽屉、最近一次调度快照，以及 `api_key` 账号成本倍率和模型兼容配置/展示、标准 Responses 兼容开关。
@@ -30,7 +34,7 @@
 - `wails3 dev -config ./build/config.yml -port 9245`：桌面端联调主入口。
 - `cd frontend && npm run build`：验证前端与 Wails 绑定改动是否可打包。
 - `./scripts/build.sh vX.Y.Z`：多平台交叉编译并打包 dist，生成校验和。
-- `./scripts/run_tests.sh` 或 `--unit` / `--integration`：执行测试矩阵并输出 `test_reports`。
+- `go test ./...` 运行全部 Go 测试。只跑独立测试目录时使用 `go test ./tests/unit/...` 或 `go test ./tests/integration/...`，包内测试仍需按包运行。
 - `docker-compose up -d`：启动示例依赖，便于联调 Web 界面与数据库。
 
 ## 编码风格与命名规范
@@ -41,11 +45,12 @@
 
 ## 测试指南
 - 单元测试位于 `tests/unit`，命名遵循 `Test{模块}_{功能}_{场景}`；集成测试集中在 `tests/integration/request_suspend`。
-- 推荐使用 `./scripts/run_tests.sh --coverage` 生成覆盖率报告，并提交关键变更的覆盖率摘要。
+- 推荐使用 `go test -cover ./...` 查看覆盖率，并提交关键变更的覆盖率摘要。
 - 并发或边界场景请附加 `go test -race ./...` 执行记录，避免引入数据竞争。
 - 新增测试数据统一放置于 `tests/testdata`，避免污染生产配置。
 - 如果修改账号池 / OAuth / quota / 调度编排，至少补跑：
   - `go test .`
+  - `go test ./internal/desktop/... ./internal/api/... ./internal/upstream ./internal/updater`
   - `go test ./internal/store`
   - `go test ./internal/accountauth`
   - `go test ./internal/service`
@@ -57,7 +62,7 @@
 ## 提交与合并请求规范
 - Git 历史沿用 Conventional Commits，使用 `feat|fix|docs|chore` 等前缀，中文描述具体变化，可在末尾附版本标签例如 `v3.2.1`。
 - 每个 PR 需列出变更摘要、测试结论、相关 Issue/需求链接；Web 或 CLI 交互变更请附截图或录屏。
-- 在评审前确保 `go build` 与 `./scripts/run_tests.sh --unit` 全部通过，并更新 `CHANGELOG.md` 或文档（若影响用户）。
+- 在评审前确保 `go build` 与 `go test ./...` 全部通过，并更新 `CHANGELOG.md` 或文档（若影响用户）。
 - 大型重构建议拆分多次提交，并在描述中标注潜在风险与回滚策略。
 
 ## 配置与安全提示

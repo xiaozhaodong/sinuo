@@ -115,5 +115,5 @@ func (a *subscriptionPoolAdapter) config() *config.Config {
 	if a.proxy == nil {
 		return nil
 	}
-	return a.proxy.config
+	return a.proxy.currentConfig()
 }

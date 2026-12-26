@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +10,6 @@ import (
 
 	"sinuo/config"
 	"sinuo/internal/appdir"
-	"sinuo/internal/tracking"
 	"sinuo/internal/utils"
 )
 
@@ -127,48 +125,5 @@ func TestAppDataPathsShareResolver(t *testing.T) {
 	want := filepath.Join(appdir.GetAppDataDir(), "data", "usage.db")
 	if cfg.UsageTracking.DatabasePath != want || utils.GetDataDir() != filepath.Dir(want) {
 		t.Fatalf("路径未统一: config=%q, utils=%q, want=%q", cfg.UsageTracking.DatabasePath, utils.GetDataDir(), want)
-	}
-}
-
-func TestShutdown_ClosesAllUsageDatabasePools(t *testing.T) {
-	for _, hotPool := range []bool{false, true} {
-		t.Run(fmt.Sprintf("hotPool=%v", hotPool), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "usage.db")
-			core, err := tracking.OpenCoreDatabase(tracking.DatabaseConfig{Type: "sqlite", DatabasePath: path})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = core.Close() })
-			tracker, err := tracking.NewUsageTracker(&tracking.Config{
-				Enabled: true, DatabasePath: path, HotPool: &tracking.HotPoolSettings{Enabled: hotPool},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = tracker.Close() })
-			coreDB, usageDB := core.DB(), tracker.GetDB()
-			if coreDB == usageDB || usageDB != tracker.GetReadDB() || usageDB != tracker.GetWriteDB() {
-				t.Fatal("应有两个独立连接池；tracker 的读、写引用共用一个池")
-			}
-			if _, err := coreDB.Exec("CREATE TABLE shutdown_marker(v TEXT); INSERT INTO shutdown_marker VALUES ('kept')"); err != nil {
-				t.Fatal(err)
-			}
-			for _, suffix := range []string{"-wal", "-shm"} {
-				if _, err := os.Stat(path + suffix); err != nil {
-					t.Fatalf("关闭前侧车必须存在 %s: %v", suffix, err)
-				}
-			}
-			app := NewApp()
-			app.coreDatabase, app.usageTracker = core, tracker
-			app.shutdown(context.Background())
-			if coreDB.Ping() == nil || usageDB.Ping() == nil || coreDB.Stats().OpenConnections != 0 || usageDB.Stats().OpenConnections != 0 {
-				t.Fatal("shutdown 必须关闭两个连接池的全部连接")
-			}
-			for _, suffix := range []string{"-wal", "-shm"} {
-				if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
-					t.Fatalf("shutdown 后侧车必须消失 %s: %v", suffix, err)
-				}
-			}
-		})
 	}
 }

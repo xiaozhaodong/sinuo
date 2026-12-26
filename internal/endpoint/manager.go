@@ -188,23 +188,23 @@ func (m *Manager) Stop() {
 // UpdateConfig updates the manager configuration (hot-reload)
 // v5.0 Desktop: 只更新配置参数，不重建端点（端点完全由数据库管理）
 func (m *Manager) UpdateConfig(cfg *config.Config) {
+	// 网络请求只在取客户端快照时持读锁，配置和健康检查客户端一起发布。
+	next, err := transport.CreateTransport(cfg)
 	m.configMu.Lock()
 	m.config = cfg
+	if err == nil {
+		m.client = &http.Client{Transport: next, Timeout: cfg.Health.Timeout}
+	}
 	m.configMu.Unlock()
+	if err != nil {
+		slog.Warn("健康检查客户端配置更新失败，继续使用原客户端，请检查代理类型和地址")
+	}
 
 	slog.Debug("🔄 [热更新] 更新配置参数完成，端点保持不变")
 
 	// 🔧 [热更新] 同步更新软失败追踪器配置
 	if m.softFailures != nil {
 		m.UpdateFailureTrackerConfig(cfg.FailureTracker.Enabled, cfg.FailureTracker.TimeWindow, cfg.FailureTracker.Threshold)
-	}
-
-	// Recreate transport with new proxy configuration
-	if transport, err := transport.CreateTransport(cfg); err == nil {
-		m.client = &http.Client{
-			Transport: transport,
-			Timeout:   cfg.Health.Timeout,
-		}
 	}
 }
 

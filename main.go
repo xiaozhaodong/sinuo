@@ -4,21 +4,14 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log/slog"
 	"os"
 	"runtime"
-	"strconv"
-	"strings"
-	"time"
 
-	"sinuo/config"
 	"sinuo/internal/appdir"
-	"sinuo/internal/logging"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -31,6 +24,13 @@ var (
 	Commit    = "unknown"
 	BuildTime = "unknown"
 )
+
+// 正式发布签名公钥；私钥只保存在 GitHub Secret SINUO_UPDATE_SIGNING_KEY 与维护者的离线备份中。
+// 更换密钥会使已安装版本无法校验之后的更新，须先发布一个携带新公钥、仍由旧私钥签名的过渡版本。
+var appUpdatePublicKey = "UdJdmnIbI/PpATa4oMtF9e7goPX0C3E93MwhbfNPoL4="
+
+// 仅供隔离真机验收通过 ldflags 覆盖；空值使用 api.github.com。
+var appUpdateAPIBase = ""
 
 // 命令行参数
 var (
@@ -52,12 +52,6 @@ var icon []byte
 //
 //go:embed config/config.yaml
 var defaultConfigContent []byte
-
-// 运行时变量
-var (
-	startTime         = time.Now()
-	currentLogHandler *SimpleHandler
-)
 
 func main() {
 	// 助手进程是 App 自身重新执行，必须在 flag、数据迁移和任何业务初始化前退出。
@@ -118,13 +112,6 @@ func showAppDataMigrationError(migrationErr error) {
 func runDesktop() error {
 	// 创建应用实例
 	app := NewApp()
-	app.configPath = *configPath
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "config" {
-			app.configPathExplicit = true
-		}
-	})
-
 	// 创建 v3 应用实例。ServiceStartup 只登记上下文并异步初始化业务组件，
 	// 这样迁移恢复页可以在后台启动期间正常显示。
 	wailsApp := application.New(application.Options{
@@ -132,14 +119,8 @@ func runDesktop() error {
 		Description:  fmt.Sprintf("AI 编程工具的本地网关\n版本 %s", Version),
 		Icon:         icon,
 		MarshalError: marshalWailsError,
-		ShouldQuit:   app.shouldQuit,
-		ErrorHandler: func(err error) {
-			if app.logger != nil {
-				app.logger.Error("Wails 运行时错误", "error", err)
-				return
-			}
-			slog.Default().Error("Wails 运行时错误", "error", err)
-		},
+		ShouldQuit:   app.runtime.ShouldQuit,
+		ErrorHandler: app.runtime.ReportError,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
@@ -149,7 +130,7 @@ func runDesktop() error {
 		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true},
 	})
-	app.wailsApp = wailsApp
+	app.runtime.Attach(wailsApp)
 	if runtime.GOOS == "darwin" {
 		menu := wailsApp.NewMenu()
 		menu.AddRole(application.AppMenu)
@@ -180,9 +161,9 @@ func runDesktop() error {
 		URL: "/",
 	})
 	window.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
-		app.domReady()
+		app.runtime.DomReady()
 	})
-	app.setupTray(window)
+	app.runtime.SetupTray(window)
 	wailsApp.RegisterService(application.NewService(app))
 
 	return wailsApp.Run()
@@ -208,144 +189,4 @@ func marshalWailsError(err error) []byte {
 		return nil
 	}
 	return payload
-}
-
-// ============================================================
-// 日志相关函数 (从原 main.go 保留)
-// ============================================================
-
-// setupLogger 配置结构化日志
-func setupLogger(cfg config.LoggingConfig) (*slog.Logger, *logging.BroadcastHandler) {
-	var level slog.Level
-	switch cfg.Level {
-	case "debug":
-		level = slog.LevelDebug
-	case "info":
-		level = slog.LevelInfo
-	case "warn":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
-	default:
-		level = slog.LevelInfo
-	}
-
-	var fileRotator *logging.FileRotator
-	// 设置文件日志
-	if cfg.FileEnabled {
-		maxSize, err := logging.ParseSize(cfg.MaxFileSize)
-		if err != nil {
-			fmt.Printf("警告：无法解析日志文件大小配置 '%s'，使用默认值 100MB: %v\n", cfg.MaxFileSize, err)
-			maxSize = 100 * 1024 * 1024
-		}
-
-		fileRotator, err = logging.NewFileRotator(cfg.FilePath, maxSize, cfg.MaxFiles, cfg.CompressRotated)
-		if err != nil {
-			fmt.Printf("警告：无法创建日志文件轮转器: %v\n", err)
-			fileRotator = nil
-		}
-	}
-
-	// 创建 SimpleHandler（文件和控制台输出）
-	simpleHandler := &SimpleHandler{
-		level:                    level,
-		fileRotator:              fileRotator,
-		disableFileResponseLimit: cfg.FileEnabled && cfg.DisableResponseLimit,
-	}
-	currentLogHandler = simpleHandler
-
-	// 用 BroadcastHandler 包装（添加日志查看功能）
-	broadcastHandler := logging.NewBroadcastHandler(simpleHandler, 1000)
-
-	if cfg.FileEnabled {
-		fmt.Printf("🔧 文件日志已启用: 路径=%s\n", cfg.FilePath)
-	}
-
-	return slog.New(broadcastHandler), broadcastHandler
-}
-
-// SimpleHandler 简化的日志处理器
-type SimpleHandler struct {
-	level                    slog.Level
-	fileRotator              *logging.FileRotator
-	disableFileResponseLimit bool
-}
-
-func (h *SimpleHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= h.level
-}
-
-func (h *SimpleHandler) Handle(_ context.Context, r slog.Record) error {
-	message := r.Message
-
-	var attrs []string
-	r.Attrs(func(a slog.Attr) bool {
-		attrs = append(attrs, fmt.Sprintf("%s=%v", a.Key, a.Value))
-		return true
-	})
-
-	if len(attrs) > 0 {
-		message = message + " " + strings.Join(attrs, " ")
-	}
-
-	timestamp := time.Now().Format("2006-01-02 15:04:05.000")
-	pid := os.Getpid()
-	gid := getGoroutineID()
-	level := "INFO"
-	switch r.Level {
-	case slog.LevelDebug:
-		level = "DEBUG"
-	case slog.LevelWarn:
-		level = "WARN"
-	case slog.LevelError:
-		level = "ERROR"
-	}
-
-	// 文件输出
-	if h.fileRotator != nil {
-		fileMessage := message
-		if !h.disableFileResponseLimit && len(message) > 500 {
-			fileMessage = message[:500] + "... (文件日志截断)"
-		}
-		formattedMessage := fmt.Sprintf("[%s] [PID:%d] [GID:%d] [%s] %s\n", timestamp, pid, gid, level, fileMessage)
-		h.fileRotator.Write([]byte(formattedMessage))
-	}
-
-	// 控制台输出
-	displayMessage := message
-	if len(displayMessage) > 500 {
-		displayMessage = displayMessage[:500] + "... (显示截断)"
-	}
-
-	consoleMessage := fmt.Sprintf("[%s] [PID:%d] [GID:%d] [%s] %s", timestamp, pid, gid, level, displayMessage)
-	fmt.Println(consoleMessage)
-
-	return nil
-}
-
-func (h *SimpleHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return h
-}
-
-func (h *SimpleHandler) WithGroup(name string) slog.Handler {
-	return h
-}
-
-func (h *SimpleHandler) Close() error {
-	if h.fileRotator != nil {
-		h.fileRotator.Sync()
-		return h.fileRotator.Close()
-	}
-	return nil
-}
-
-func getGoroutineID() int {
-	buf := make([]byte, 64)
-	buf = buf[:runtime.Stack(buf, false)]
-	idField := strings.Fields(string(buf))[1]
-	id, err := strconv.Atoi(idField)
-	if err != nil {
-		return 0
-	}
-	return id
 }

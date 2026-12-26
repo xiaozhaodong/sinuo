@@ -99,6 +99,22 @@ func FormatStorage(value time.Time) string {
 	return value.UTC().Format(StorageLayout)
 }
 
+// FormatAPI 将接口中的零时间表示为空字符串，其他时间沿用固定微秒精度的 UTC 格式。
+func FormatAPI(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return FormatStorage(value)
+}
+
+// FormatOptionalAPI 将缺失的可选时间和零时间都表示为空字符串。
+func FormatOptionalAPI(value *time.Time) string {
+	if value == nil {
+		return ""
+	}
+	return FormatAPI(*value)
+}
+
 func ParseStorage(raw string) (time.Time, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {

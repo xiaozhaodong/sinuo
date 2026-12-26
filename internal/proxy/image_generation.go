@@ -237,11 +237,12 @@ func (h *Handler) getImageGenerationHTTPClient(config ImageGenerationConfig) (*h
 		return client, directTransport.CloseIdleConnections, nil
 	}
 	h.imageHTTPInitOnce.Do(func() {
-		if h.config == nil {
+		cfg := h.currentConfig()
+		if cfg == nil {
 			h.imageHTTPInitErr = fmt.Errorf("handler config is nil")
 			return
 		}
-		h.imageHTTPTransport, h.imageHTTPInitErr = transport.CreateTransport(h.config)
+		h.imageHTTPTransport, h.imageHTTPInitErr = transport.CreateTransport(cfg)
 		if h.imageHTTPInitErr != nil {
 			return
 		}

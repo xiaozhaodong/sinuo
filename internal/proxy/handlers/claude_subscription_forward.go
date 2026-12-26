@@ -70,7 +70,7 @@ func (f *Forwarder) ForwardClaudeSubscription(ctx context.Context, r *http.Reque
 	}
 	requestTimeout := time.Duration(0)
 	if !isSSE {
-		requestTimeout = f.config.GlobalTimeout
+		requestTimeout = f.currentConfig().GlobalTimeout
 	}
 	return f.sendUpstream(ctx, r, bodyBytes, upstreamSend{
 		baseURL:     baseURL,

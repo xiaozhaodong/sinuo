@@ -284,7 +284,7 @@ export const mergeSnapshots = ({ accessStatus, completed = [] } = {}) => {
 };
 
 // 推导客户端接入首页 Hero 拓扑卡片的标题、目标端点文本与视觉色系。
-// 与后端 app_client_access_signals.go 的 accessGenerationRoute 口径保持一致：
+// 接入路径与 internal/api/codexaccess/signals.go 中的 accessGenerationRoute 保持一致。
 // openai + 独立入口运行于 pool 模式时，流量实际经由独立入口进入账号池，而非订阅直通。
 export const describeClientAccessHero = ({ accessStatus, status, config } = {}) => {
   const currentProvider = accessStatus?.currentProvider || '';

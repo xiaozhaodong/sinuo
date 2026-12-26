@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -458,6 +460,45 @@ func TestForwarder_ForwardForPipeline_NonSSETimeoutCoversResponseBody(t *testing
 	}
 }
 
+func TestForwarder_DetachedStreamBoundsOnlyErrorBody(t *testing.T) {
+	const readTimeout = 80 * time.Millisecond
+	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * readTimeout):
+					_, _ = io.WriteString(w, "tail")
+				}
+			}))
+			defer server.Close()
+			cfg := &config.Config{Streaming: config.StreamingConfig{ReadTimeout: readTimeout}}
+			f := NewForwarder(cfg, nil)
+			ctx, disconnect := context.WithCancel(t.Context())
+			defer disconnect()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+			resp, release, _, err := f.ForwardClaudeSubscription(ctx, req, []byte("{}"), server.URL, true, true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			defer resp.Body.Close()
+			if status == http.StatusOK {
+				disconnect() // 正常流允许下游离开后继续读取终态及用量。
+			}
+			body, err := io.ReadAll(resp.Body)
+			if status == http.StatusBadRequest && err == nil {
+				t.Fatal("等待错误正文超过流式读取时限后仍未中断")
+			}
+			if status == http.StatusOK && (err != nil || string(body) != "tail") {
+				t.Fatalf("正常流未读到尾部，body=%q err=%v", body, err)
+			}
+		})
+	}
+}
+
 func TestForwarder_ForwardForPipeline_SSEIgnoresEndpointTotalTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -541,6 +582,50 @@ func TestForwarder_BuildStreamingTransport_ReusesTransport(t *testing.T) {
 	}
 	if first.MaxConnsPerHost != 32 {
 		t.Fatalf("expected MaxConnsPerHost=32, got %d", first.MaxConnsPerHost)
+	}
+}
+
+func TestForwarder_HeaderTimeoutChangePreservesActiveStream(t *testing.T) {
+	finish := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/active" {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-finish
+			_, _ = io.WriteString(w, "tail")
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(500 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	resume := sync.OnceFunc(func() { close(finish) })
+	defer resume()
+	cfg := &config.Config{Streaming: config.StreamingConfig{ResponseHeaderTimeout: 2 * time.Second}}
+	f := NewForwarderWithConfigSource(func() *config.Config { return cfg }, nil)
+	stream := func(path string) (*http.Response, error) {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		resp, _, _, err := f.ForwardClaudeSubscription(t.Context(), req, []byte("{}"), server.URL, true, false, nil)
+		return resp, err
+	}
+	active, err := stream("/active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Body.Close()
+	cfg = &config.Config{Streaming: config.StreamingConfig{ResponseHeaderTimeout: 80 * time.Millisecond}}
+	if resp, err := stream("/slow"); err == nil {
+		resp.Body.Close()
+		t.Error("新请求仍使用变更前的响应头超时")
+	} else if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	resume()
+	if body, err := io.ReadAll(active.Body); err != nil || string(body) != "tail" {
+		t.Fatalf("更新配置中断了在途请求，body=%q err=%v", body, err)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"sinuo/internal/endpoint"
+	"sinuo/internal/proxy/handlers"
 )
 
 // claudeCodeEntryPaths 入口只放行 Claude Messages 两条路径；其余（含 HEAD /api/hello 预热探测）一律 404
@@ -91,12 +92,18 @@ type ClaudeCodeEntryStatus struct {
 	Error      string `json:"error"`
 }
 
+// 端口切换时新旧入口短暂共存，每个入口只负责取消自身的上游请求。
+type claudeCodeEntryServer struct {
+	*http.Server
+	cancelUpstreams context.CancelFunc
+}
+
 // ClaudeCodeEntryRuntime 管理入口 listener 的启停；地址固定，不做端口漂移
 type ClaudeCodeEntryRuntime struct {
 	mu      sync.Mutex
 	next    http.Handler
 	logger  *slog.Logger
-	server  *http.Server
+	server  *claudeCodeEntryServer
 	addr    string
 	lastErr string
 	policy  atomic.Pointer[ClaudeCodeEntryPolicy]
@@ -182,12 +189,15 @@ func (rt *ClaudeCodeEntryRuntime) Status() ClaudeCodeEntryStatus {
 
 func (rt *ClaudeCodeEntryRuntime) startLocked(listener net.Listener, listenAddr string) {
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	server := &http.Server{
+	lifetime, cancel := context.WithCancel(context.Background())
+	base := handlers.WithUpstreamLifetime(lifetime, lifetime)
+	server := &claudeCodeEntryServer{Server: &http.Server{
+		BaseContext:       func(net.Listener) context.Context { return base },
 		Handler:           &claudeCodeEntryHandler{next: rt.next, port: port, policy: rt.Policy},
 		ReadHeaderTimeout: 30 * time.Second,
 		WriteTimeout:      0, // 流式响应不设写超时，与主端口一致
 		IdleTimeout:       120 * time.Second,
-	}
+	}, cancelUpstreams: cancel}
 	rt.server = server
 	rt.addr = listenAddr
 	rt.lastErr = ""
@@ -199,11 +209,13 @@ func (rt *ClaudeCodeEntryRuntime) startLocked(listener net.Listener, listenAddr 
 	rt.logger.Info("✅ Claude Code 入口已启动", "listen", listenAddr)
 }
 
-func (rt *ClaudeCodeEntryRuntime) drain(ctx context.Context, server *http.Server) {
+func (rt *ClaudeCodeEntryRuntime) drain(ctx context.Context, server *claudeCodeEntryServer) {
 	if server == nil {
 		return
 	}
-	if err := server.Shutdown(ctx); err != nil {
+	err := server.Shutdown(ctx)
+	server.cancelUpstreams()
+	if err != nil {
 		// 在途长流超过截止时间：强制关闭，释放端口
 		_ = server.Close()
 		rt.logger.Warn("⚠️ Claude Code 入口在途请求未在截止前结束，已强制关闭", "error", err)
@@ -212,12 +224,13 @@ func (rt *ClaudeCodeEntryRuntime) drain(ctx context.Context, server *http.Server
 }
 
 // failIfCurrent listener 意外退出时记录错误；若已被新的 server 替换则忽略
-func (rt *ClaudeCodeEntryRuntime) failIfCurrent(server *http.Server, err error) {
+func (rt *ClaudeCodeEntryRuntime) failIfCurrent(server *claudeCodeEntryServer, err error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.server != server {
 		return
 	}
+	server.cancelUpstreams()
 	rt.server = nil
 	rt.addr = ""
 	rt.lastErr = fmt.Sprintf("监听意外退出: %v", err)

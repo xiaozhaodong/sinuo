@@ -2,11 +2,56 @@ package tracking
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	timezonepolicy "sinuo/internal/timezone"
 )
+
+func TestRequestLogTotalsAndDailyStats_UseSameHalfOpenBusinessDay(t *testing.T) {
+	db := openIDTestCore(t, ":memory:").DB()
+	policy, err := timezonepolicy.New("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 夏令时结束日共 25 小时，最后一个小时仍属于 11 月 1 日。
+	start := time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC)
+	end := start.Add(25 * time.Hour)
+	for _, row := range []struct {
+		id, status string
+		at         time.Time
+	}{
+		{"previous", "failed", start.Add(-time.Microsecond)},
+		{"first", "failed", start},
+		{"cancelled", "cancelled", start.Add(time.Hour)},
+		{"last", "error", end.Add(-time.Microsecond)},
+		{"next", "failed", end},
+	} {
+		if _, err := db.Exec(`INSERT INTO request_logs
+			(request_id, status, start_time, input_tokens, output_tokens, total_cost_usd)
+			VALUES (?, ?, ?, 2, 1, 0.25)`, row.id, row.status, timezonepolicy.FormatStorage(row.at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cost, tokens, count, err := QueryRequestLogTotals(t.Context(), db, start, end)
+	if err != nil || cost != 0.75 || tokens != 9 || count != 3 {
+		t.Fatalf("业务日汇总错误：费用 %v、令牌 %d、请求 %d、错误 %v", cost, tokens, count, err)
+	}
+	requests, failed, dayCost, err := QueryDailyRequestStats(t.Context(), db, policy, end.Add(-time.Minute))
+	if err != nil || requests != count || failed != 1 || dayCost != cost {
+		t.Fatalf("托盘应只计 failed：请求 %d、失败 %d、费用 %v、错误 %v", requests, failed, dayCost, err)
+	}
+	cost, tokens, count, err = QueryRequestLogTotals(t.Context(), db, time.Time{}, time.Time{})
+	if err != nil || cost != 1.25 || tokens != 15 || count != 5 {
+		t.Fatalf("历史汇总错误：费用 %v、令牌 %d、请求 %d、错误 %v", cost, tokens, count, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := QueryDailyRequestStats(ctx, db, policy, start); !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消查询应返回 context.Canceled，得到 %v", err)
+	}
+}
 
 func TestAggregateUsageSummaryAcrossTimezonesPreservesExplicitZeroAndUnknown(t *testing.T) {
 	tracker, err := NewUsageTracker(&Config{

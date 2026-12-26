@@ -7,7 +7,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { isWailsEnvironment, initWails, subscribeToEvent } from '@utils/wailsApi.js';
 
-// Wails 事件名称（与后端 app_events.go 对应）
+// Wails 事件名称与 internal/desktop/events.go 和 internal/events/types.go 保持一致。
 const WAILS_EVENTS = {
   SYSTEM_STATUS: 'system:status',
   ENDPOINT_UPDATE: 'endpoint:update',

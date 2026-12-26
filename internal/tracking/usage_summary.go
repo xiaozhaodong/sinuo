@@ -9,7 +9,35 @@ import (
 	"time"
 
 	timezonepolicy "sinuo/internal/timezone"
+	"sinuo/internal/tokenusage"
 )
+
+// QueryRequestLogTotals 统计所有来源的入库记录。起点为空时统计全部历史，否则按左闭右开区间查询。
+func QueryRequestLogTotals(ctx context.Context, db *sql.DB, start, end time.Time) (cost float64, tokens, requests int64, err error) {
+	query := `SELECT COALESCE(SUM(total_cost_usd), 0), COALESCE(SUM(` + tokenusage.TotalTokensSQL + `), 0), COUNT(*)
+		FROM request_logs`
+	var args []any
+	if !start.IsZero() {
+		query += " WHERE start_time >= ? AND start_time < ?"
+		args = []any{timezonepolicy.FormatStorage(start), timezonepolicy.FormatStorage(end)}
+	}
+	err = db.QueryRowContext(ctx, query, args...).Scan(&cost, &tokens, &requests)
+	return
+}
+
+// QueryDailyRequestStats 只扫描当前业务日。托盘的失败数与请求页的 failed 筛选一致。
+func QueryDailyRequestStats(ctx context.Context, db *sql.DB, policy *timezonepolicy.Policy, now time.Time) (requests, failed int64, cost float64, err error) {
+	start, end, err := policy.DayRange(policy.BusinessDate(now))
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(total_cost_usd), 0), COUNT(CASE WHEN status = 'failed' THEN 1 END)
+		FROM request_logs WHERE start_time >= ? AND start_time < ?`,
+		timezonepolicy.FormatStorage(start), timezonepolicy.FormatStorage(end)).Scan(&requests, &cost, &failed)
+	return
+}
 
 type usageSummaryKey struct {
 	date          string

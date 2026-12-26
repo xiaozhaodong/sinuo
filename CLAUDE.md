@@ -117,18 +117,20 @@
 
 - `main.go`：程序入口与版本号；`ErrorFormatter` 让后端 error 统一以 `{message}` 回传前端（Wails 默认只回传字符串，前端 `err.message` 会是 undefined）；数据目录迁移失败时只启动弹框用的最小 Wails 流程
 - `internal/appdir/`：数据目录解析的唯一实现与旧品牌目录迁移（优先 `AI-Switchboard` → `Sinuo`，旧目录不存在时再从 `CC-Forwarder` → `Sinuo`；目标目录已存在则跳过迁移）；迁移保护只认 `data/usage.db-wal` / `data/usage.db-shm` 两个确切文件名，阻断时不建目录、不开库、不监听端口
-- `app.go`：Wails App 初始化与服务装配
-- `app_update.go` / `app_update_setup.go`：更新检查、状态与定时、Wails Updater 初始化；内部状态持久化在未登记的 `app_update_state` 分类
-- `app_update_signing.go` / `scripts/release-sign/`：签名发布源与签名工具；下载前 fail-closed，公钥为正式发布公钥（私钥仅在 GitHub Secret `SINUO_UPDATE_SIGNING_KEY` 与维护者离线备份中）；仅公钥及 API BaseURL 可由 ldflags 覆盖，无校验绕过开关
-- `app_update_install*.go` / `app_update_restart.go`：安装资格、可取消下载、进度节流、请求确认与等待、重启和 pending 回执
-- `app_shutdown.go` / `app_update_cleanup.go`：更新关停总时限与过期 updater 临时文件精确白名单清理
+- `app.go` 和 `bindings_*.go` 保留唯一的 Wails 服务 `main.App`、生命周期钩子和业务方法转发。
+- `internal/desktop/` 负责启动、迁移、服务装配、配置热重载、事件和关停。`internal/desktop/trayui/` 负责托盘、窗口和原生桥接。
+- `internal/api/` 按业务组织桌面接口。`internal/upstream/` 协调路由写锁、删除影响检查、事务和提交后操作。
+- `internal/updater/update.go` 和 `internal/updater/setup.go` 管理更新检查、状态、定时和 Wails Updater 初始化。内部状态持久化在未登记的 `app_update_state` 分类。
+- `internal/updater/signing.go` 与 `scripts/release-sign/` 负责发布源验签和签名，验证失败时拒绝下载。正式公钥及检查地址由 `main.go` 注入，可由 ldflags 覆盖。私钥仅在 GitHub Secret `SINUO_UPDATE_SIGNING_KEY` 与维护者离线备份中，无校验绕过开关。
+- `internal/updater/install*.go` 和 `internal/updater/restart.go` 处理安装资格、可取消下载、进度节流、请求确认与等待、重启和 pending 回执。
+- `internal/desktop/shutdown.go` 控制更新关停总时限，`internal/updater/cleanup.go` 按精确白名单清理过期临时文件。
 - `frontend/src/components/app-update/`：更新状态 hook、纯展示规则与软件更新面板
 - `scripts/release-notes.sh`：按版本截取 CHANGELOG，供发布流水线组装 Release 正文
-- `app_startup_connectivity.go`：启动完成后的端点/账号池异步批量连通性检查
-- `app_api_account_pool.go`：账号池 Wails API
-- `app_api_openai_oauth.go`：ChatGPT OAuth API
-- `app_api_privacy.go`：隐私保护 Wails API
-- `app_image_generation.go`：图像生成设置校验与代理配置提供器
+- `internal/desktop/startup_connectivity.go` 在启动后异步检查端点和账号池的连通性。
+- `internal/api/account/` 提供账号池 API。
+- `internal/api/oauth/` 提供 ChatGPT OAuth API。
+- `internal/api/privacy/` 提供隐私保护 API。
+- `internal/api/settings/image_generation.go` 校验图像生成设置并提供代理配置。
 - `internal/privacy/`：隐私规则纯引擎（编译、JSON walker、span 替换、预设）；`scan.go` 单段扫描与重叠解析、`segment_cache.go` 跨请求段缓存、`literal_set.go` 字面量自动机、`prefilter.go` 必含字面量推导与单行判定、`segment_text.go` 段内共享的惰性上下文
 - `internal/proxy/subscription_privacy_replay.go`：订阅链路脱敏后的工具回放复验（按字节定位 input 条目，只解码有变化的条目）
 - `internal/service/privacy_service.go`：隐私规则编译先行、原子快照热替换、运行统计
@@ -153,7 +155,7 @@
 - `internal/tracking/response_diagnostics.go`：终态随 success / final_failure / settlement 原子落库的 `ResponseDiagnostics` 与共用 SQL 片段
 - `internal/modelrouting/`：Claude 模型到端点集合的精确匹配编译与校验引擎
 - `internal/endpoint/route_scope.go`：全局、模型端点集合与未分配请求的统一路由作用域契约
-- `internal/service/model_routing_service.go` / `app_api_model_routing.go`：模型路由配置、运行态和 Wails API
+- `internal/service/model_routing_service.go` / `internal/api/routing/model.go`：模型路由配置、运行态和 Wails API
 - `internal/service/model_routing_bindings.go`：「模型 → 端点集合」的事务聚合读写（专属组建/改/回收、历史共享组分裂）
 - `internal/store/endpoint.go` / `internal/service/endpoint.go`：Claude 端点 `model_rewrite_rules` 的持久化、校验与运行时配置同步
 - `internal/proxy/account_pipeline.go`：账号池转发链路
@@ -164,10 +166,10 @@
 - `internal/proxy/claude_subscription.go` / `internal/proxy/handlers/claude_subscription_forward.go`：Claude Code 订阅直通分支（透明透传、追踪、复用端点管线的响应处理）与出站请求头策略
 - `internal/proxy/claude_subscription_ratelimit.go` / `claude_subscription_usage.go`：订阅额度响应头解析、`/api/oauth/usage` 查询与解析
 - `internal/proxy/claude_subscription_quota.go`：订阅额度内存状态、开关（入口启用且订阅直通）、请求结束后静默补查、节流 / 退避与查询凭据过期
-- `app_claude_subscription_rate_limit.go`：订阅额度 Wails API（读取 / 手动刷新）与事件
+- `internal/api/claudeentry/rate_limit.go`：订阅额度 Wails API（读取 / 手动刷新）与事件
 - `internal/endpoint/claude_code_entry.go`：入口接入模式常量（含旧值归一）与入口上下文标记
 - `internal/proxy/claude_code_entry.go`：Claude Code 入口 handler（Host / Origin / 路径校验）、运行态与可热更新的入口策略
-- `internal/service/claude_code_entry_settings.go` / `app_claude_code_entry.go`：入口配置（受保护分类）与 Wails API；`applyClaudeCodeEntryLocked` 是应用入口配置的唯一入口，同时切换订阅额度开关
+- `internal/service/claude_code_entry_settings.go` / `internal/api/claudeentry/entry.go`：入口配置（受保护分类）与 Wails API；`applyClaudeCodeEntryLocked` 是应用入口配置的唯一入口，同时切换订阅额度开关
 - `internal/proxy/stream_processor.go`：流式 terminal / cancellation / tail drain 核心
 - `internal/tracking/tracker.go`：统一成本计算、倍率缓存、热池详情口径
 - `internal/tracking/archive_manager.go`：归档时成本计算口径
@@ -288,7 +290,7 @@ cd frontend && npm run build
 
 ```bash
 # App / Wails API / 启动连通性
-go test .
+go test . ./internal/desktop/... ./internal/api/... ./internal/upstream ./internal/updater
 
 # 账号池 / OAuth / quota
 go test ./internal/store
@@ -308,7 +310,7 @@ cd frontend && npm run build
 如果修改了以下内容，建议至少补跑对应测试：
 
 - `internal/service/account_pool*.go`：`go test ./internal/service`
-- `app.go` / `app_startup_connectivity.go` / `app_api_account_pool.go`：`go test .`
+- 修改 `app.go`、`internal/desktop/startup_connectivity.go` 或 `internal/api/account/` 时运行 `go test . ./internal/desktop ./internal/api/account`。
 - `internal/proxy/account_pipeline.go`：`go test ./internal/proxy`
 - `internal/proxy/handlers/streaming.go` / `forwarder.go`：`go test ./internal/proxy ./internal/proxy/handlers`
 - `internal/accountauth/*`：`go test ./internal/accountauth`
@@ -317,13 +319,13 @@ cd frontend && npm run build
 - `internal/privacy/*` / `internal/service/privacy_service.go` / `internal/store/privacy_rules.go`：`go test ./internal/privacy ./internal/service ./internal/store`
 - `internal/proxy/handlers/privacy.go` / 隐私链路接入点：`go test ./internal/proxy ./internal/proxy/handlers`
 - `frontend/src/pages/privacy-protection/*`：`node --test frontend/src/pages/privacy-protection/utils/privacyRules.test.js`
-- `internal/service/model_routing_bindings.go` / `internal/store/model_routing.go` / `app_api_model_routing.go`：`go test ./internal/service ./internal/store .`
+- `internal/service/model_routing_bindings.go` / `internal/store/model_routing.go` / `internal/api/routing/model.go`：`go test ./internal/service ./internal/store ./internal/api/routing ./internal/desktop .`
 - `frontend/src/pages/endpoints/components/model-routing/*`：`node --test frontend/src/pages/endpoints/utils/modelRouting.test.js`
 - `internal/reasoning/*` / 模型一致性链路（`lifecycle_manager_diagnostics.go` / `pipeline_response_diagnostics.go` / `token_parser_reasoning.go` / `tracking/response_diagnostics.go`）：`go test ./internal/reasoning ./internal/proxy ./internal/proxy/handlers ./internal/tracking ./internal/migration .`
 - `frontend/src/pages/requests/utils/modelConsistency.js` / `ModelTag.jsx` / `RequestDetailModal.jsx`：`node --test frontend/src/pages/requests/utils/*.test.js`
 - `internal/service/codex_model_capabilities.go` / `frontend/src/pages/account-pool/utils/codexModelCatalog.js`（Codex 模型能力校验，前后端规则须同步，共用用例 `internal/service/testdata/codex_capabilities_cases.json`）：`go test ./internal/service -run Codex` + `node --test frontend/src/pages/account-pool/utils/codexModelCatalog.test.js`
 - `main.go` 的 `formatWailsError` / `frontend/src/utils/errors.js`：`go test . -run TestFormatWailsError` + `node --test frontend/src/utils/errors.test.js`
-- Claude Code 订阅直通（`internal/endpoint/claude_code_entry.go` / `internal/proxy/claude_code_entry.go` / `internal/proxy/claude_subscription.go` / `handlers/claude_subscription_forward.go` / `forwarder.go` / `app_claude_code_entry.go` / `claude_subscription_{ratelimit,usage,quota}.go` / `app_claude_subscription_rate_limit.go`）：`go test ./internal/endpoint ./internal/proxy ./internal/proxy/handlers ./internal/service .` + `node --test frontend/src/components/claude-code-entry/*.test.js frontend/src/pages/claude/*.test.js frontend/src/pages/requests/utils/claudeRouteLabel.test.js frontend/src/pages/requests/utils/requestSource.test.js`
+- Claude Code 订阅直通（`internal/endpoint/claude_code_entry.go` / `internal/proxy/claude_code_entry.go` / `internal/proxy/claude_subscription.go` / `handlers/claude_subscription_forward.go` / `forwarder.go` / `internal/api/claudeentry/entry.go` / `claude_subscription_{ratelimit,usage,quota}.go` / `internal/api/claudeentry/rate_limit.go`）：`go test ./internal/endpoint ./internal/proxy ./internal/proxy/handlers ./internal/service ./internal/api/claudeentry ./internal/desktop .` + `node --test frontend/src/components/claude-code-entry/*.test.js frontend/src/pages/claude/*.test.js frontend/src/pages/requests/utils/claudeRouteLabel.test.js frontend/src/pages/requests/utils/requestSource.test.js`
 
 ## 调试提示
 

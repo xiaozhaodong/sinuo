@@ -451,7 +451,7 @@ func (p *subscriptionPassthrough) config() *config.Config {
 	if p.proxy == nil {
 		return nil
 	}
-	return p.proxy.config
+	return p.proxy.currentConfig()
 }
 
 // subscriptionFlushingWriter 每写一块就 flush，保证 SSE 与长响应及时下行。

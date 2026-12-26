@@ -208,8 +208,28 @@ func (s *SettingsService) Get(ctx context.Context, category, key string) (*store
 	return s.store.Get(ctx, category, key)
 }
 
+// 快照按服务实例隔离，生命周期仅限本次配置应用，不在两次保存间缓存。
+type settingsSnapshotKey struct{ service *SettingsService }
+
+// WithValueSnapshot 让本轮 GetValue 及其类型化读取共享一次查询的结果。
+// 快照中没有的键也不再回查数据库，避免读入后一批刚提交的设置。
+func (s *SettingsService) WithValueSnapshot(ctx context.Context) (context.Context, error) {
+	records, err := s.store.GetAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("读取运行设置快照失败: %w", err)
+	}
+	values := make(map[[2]string]string, len(records))
+	for _, r := range records {
+		values[[2]string{r.Category, r.Key}] = r.Value
+	}
+	return context.WithValue(ctx, settingsSnapshotKey{s}, values), nil
+}
+
 // GetValue 获取设置值（仅返回值字符串）
 func (s *SettingsService) GetValue(ctx context.Context, category, key string) (string, error) {
+	if values, ok := ctx.Value(settingsSnapshotKey{s}).(map[[2]string]string); ok {
+		return values[[2]string{category, key}], nil
+	}
 	record, err := s.store.Get(ctx, category, key)
 	if err != nil {
 		return "", err

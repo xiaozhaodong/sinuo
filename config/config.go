@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -605,16 +606,18 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// ConfigWatcher handles automatic configuration reloading
+// ConfigWatcher 串行应用配置变更，所有回调成功后才发布新配置。
 type ConfigWatcher struct {
-	configPath    string
-	config        *Config
-	mutex         sync.RWMutex
-	watcher       *fsnotify.Watcher
-	logger        *slog.Logger
-	callbacks     []func(*Config) error
-	lastModTime   time.Time
-	debounceTimer *time.Timer
+	configPath string
+	config     *Config
+	mutex      sync.RWMutex
+	watcher    *fsnotify.Watcher
+	logger     atomic.Pointer[slog.Logger]
+	callbacks  []func(*Config) error
+	stop       chan struct{}
+	done       chan struct{}
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // NewConfigWatcher creates a new configuration watcher
@@ -638,13 +641,13 @@ func NewConfigWatcher(configPath string, logger *slog.Logger) (*ConfigWatcher, e
 	}
 
 	cw := &ConfigWatcher{
-		configPath:  configPath,
-		config:      config,
-		watcher:     watcher,
-		logger:      logger,
-		callbacks:   make([]func(*Config) error, 0),
-		lastModTime: fileInfo.ModTime(),
+		configPath: configPath,
+		config:     config,
+		watcher:    watcher,
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
 	}
+	cw.logger.Store(logger)
 
 	// Add config file to watcher
 	if err := watcher.Add(configPath); err != nil {
@@ -653,7 +656,7 @@ func NewConfigWatcher(configPath string, logger *slog.Logger) (*ConfigWatcher, e
 	}
 
 	// Start watching in background
-	go cw.watchLoop()
+	go cw.watchLoop(fileInfo.ModTime())
 
 	return cw, nil
 }
@@ -667,9 +670,7 @@ func (cw *ConfigWatcher) GetConfig() *Config {
 
 // UpdateLogger updates the logger used by the config watcher
 func (cw *ConfigWatcher) UpdateLogger(logger *slog.Logger) {
-	cw.mutex.Lock()
-	defer cw.mutex.Unlock()
-	cw.logger = logger
+	cw.logger.Store(logger)
 }
 
 // AddReloadCallback adds a callback function that will be called when config is reloaded
@@ -679,10 +680,34 @@ func (cw *ConfigWatcher) AddReloadCallback(callback func(*Config) error) {
 	cw.callbacks = append(cw.callbacks, callback)
 }
 
-// watchLoop monitors the config file for changes
-func (cw *ConfigWatcher) watchLoop() {
+// watchLoop 独占去抖计时器。同一轮重载完成前不会并发应用下一份配置。
+func (cw *ConfigWatcher) watchLoop(lastModTime time.Time) {
+	defer func() {
+		cw.closeErr = cw.watcher.Close()
+		close(cw.done)
+	}()
+	const debounce = 500 * time.Millisecond
+	timer := time.NewTimer(debounce)
+	timer.Stop()
+	defer timer.Stop()
+	var changedPath string
 	for {
 		select {
+		case <-cw.stop:
+			return
+		case <-timer.C:
+			// 关闭和计时器同时就绪时，丢弃还未开始的重载。
+			select {
+			case <-cw.stop:
+				return
+			default:
+			}
+			cw.logger.Load().Info(fmt.Sprintf("🔄 检测到配置文件变更，正在重新加载... - 文件: %s", changedPath))
+			if err := cw.reloadConfig(); err != nil {
+				cw.logger.Load().Error(fmt.Sprintf("❌ 配置文件重新加载失败: %v", err))
+			} else {
+				cw.logger.Load().Info("✅ 配置文件重新加载成功")
+			}
 		case event, ok := <-cw.watcher.Events:
 			if !ok {
 				return
@@ -693,40 +718,34 @@ func (cw *ConfigWatcher) watchLoop() {
 				// Check if file was actually modified by comparing modification time
 				fileInfo, err := os.Stat(cw.configPath)
 				if err != nil {
-					cw.logger.Warn(fmt.Sprintf("⚠️ 无法获取配置文件信息: %v", err))
+					cw.logger.Load().Warn(fmt.Sprintf("⚠️ 无法获取配置文件信息: %v", err))
 					continue
 				}
 
 				// Skip if modification time hasn't changed
-				if !fileInfo.ModTime().After(cw.lastModTime) {
+				if !fileInfo.ModTime().After(lastModTime) {
 					continue
 				}
 
-				cw.lastModTime = fileInfo.ModTime()
-
-				// Cancel any existing debounce timer
-				if cw.debounceTimer != nil {
-					cw.debounceTimer.Stop()
-				}
-
-				// Set up debounce timer to avoid multiple rapid reloads
-				cw.debounceTimer = time.AfterFunc(500*time.Millisecond, func() {
-					cw.logger.Info(fmt.Sprintf("🔄 检测到配置文件变更，正在重新加载... - 文件: %s", event.Name))
-					if err := cw.reloadConfig(); err != nil {
-						cw.logger.Error(fmt.Sprintf("❌ 配置文件重新加载失败: %v", err))
-					} else {
-						cw.logger.Info("✅ 配置文件重新加载成功")
-					}
-				})
+				lastModTime = fileInfo.ModTime()
+				changedPath = event.Name
+				timer.Reset(debounce)
 			}
 
 			// Handle file rename/remove events (some editors rename files during save)
 			if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
 				// Re-add the file to watcher in case it was recreated
-				time.Sleep(100 * time.Millisecond) // Give time for the file to be recreated
+				select {
+				case <-cw.stop:
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
 				if _, err := os.Stat(cw.configPath); err == nil {
-					cw.watcher.Add(cw.configPath)
-					cw.logger.Info(fmt.Sprintf("🔄 重新监听配置文件: %s", cw.configPath))
+					if err := cw.watcher.Add(cw.configPath); err != nil {
+						cw.logger.Load().Error(fmt.Sprintf("⚠️ 配置文件监听错误: %v", err))
+						continue
+					}
+					cw.logger.Load().Info(fmt.Sprintf("🔄 重新监听配置文件: %s", cw.configPath))
 				}
 			}
 
@@ -734,7 +753,7 @@ func (cw *ConfigWatcher) watchLoop() {
 			if !ok {
 				return
 			}
-			cw.logger.Error(fmt.Sprintf("⚠️ 配置文件监听错误: %v", err))
+			cw.logger.Load().Error(fmt.Sprintf("⚠️ 配置文件监听错误: %v", err))
 		}
 	}
 }
@@ -770,44 +789,44 @@ func (cw *ConfigWatcher) reloadConfig() error {
 
 // logConfigChanges logs the key differences between old and new configurations
 func (cw *ConfigWatcher) logConfigChanges(oldConfig, newConfig *Config) {
+	logger := cw.logger.Load()
 	if oldConfig.Server.Port != newConfig.Server.Port {
-		cw.logger.Info("🌐 服务器端口变更",
+		logger.Info("🌐 服务器端口变更",
 			"old_port", oldConfig.Server.Port,
 			"new_port", newConfig.Server.Port)
 	}
 
 	if oldConfig.Auth.Enabled != newConfig.Auth.Enabled {
-		cw.logger.Info("🔐 鉴权状态变更",
+		logger.Info("🔐 鉴权状态变更",
 			"old_enabled", oldConfig.Auth.Enabled,
 			"new_enabled", newConfig.Auth.Enabled)
 	}
 
 	if oldConfig.UsageTracking.Enabled != newConfig.UsageTracking.Enabled {
-		cw.logger.Info("📊 使用跟踪状态变更",
+		logger.Info("📊 使用跟踪状态变更",
 			"old_enabled", oldConfig.UsageTracking.Enabled,
 			"new_enabled", newConfig.UsageTracking.Enabled)
 	}
 
 	if oldConfig.UsageTracking.RetentionDays != newConfig.UsageTracking.RetentionDays {
-		cw.logger.Info("📊 使用跟踪数据保留天数变更",
+		logger.Info("📊 使用跟踪数据保留天数变更",
 			"old_retention", oldConfig.UsageTracking.RetentionDays,
 			"new_retention", newConfig.UsageTracking.RetentionDays)
 	}
 
 	if oldConfig.Timezone != newConfig.Timezone {
-		cw.logger.Info("🌍 全局时区配置变更",
+		logger.Info("🌍 全局时区配置变更",
 			"old_timezone", oldConfig.Timezone,
 			"new_timezone", newConfig.Timezone)
 	}
 }
 
-// Close stops the configuration watcher
+// Close 取消待执行的重载，并等待正在执行的回调和文件监听退出。
+// 调用方不能持有回调所需的锁，也不能从回调自身同步调用 Close。
 func (cw *ConfigWatcher) Close() error {
-	// Cancel any pending debounce timer
-	if cw.debounceTimer != nil {
-		cw.debounceTimer.Stop()
-	}
-	return cw.watcher.Close()
+	cw.closeOnce.Do(func() { close(cw.stop) })
+	<-cw.done
+	return cw.closeErr
 }
 
 // SaveConfig saves configuration to file

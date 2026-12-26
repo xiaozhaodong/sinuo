@@ -71,7 +71,10 @@ func (m *Manager) checkEndpointHealth(endpoint *Endpoint) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	resp, err := m.client.Do(req)
+	m.configMu.RLock()
+	client := m.client
+	m.configMu.RUnlock()
+	resp, err := client.Do(req)
 	responseTime := time.Since(start)
 
 	if err != nil {
