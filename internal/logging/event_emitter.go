@@ -64,8 +64,7 @@ func (e *EventEmitter) Pause() func() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.stopLocked()
-	batch, emit := e.takeBatchLocked()
-	return func() { emitBatch(emit, batch) }
+	return e.takeBatchLocked()
 }
 
 func (e *EventEmitter) stopLocked() {
@@ -95,23 +94,24 @@ func (e *EventEmitter) Close() {
 
 // Emit 发射一条日志事件
 func (e *EventEmitter) Emit(entry LogEntry) {
+	if flush := e.enqueue(entry); flush != nil {
+		flush()
+	}
+}
+
+// enqueue 在当前订阅下接收日志。满批时，调用方必须在释放外层锁后同步投递一次。
+func (e *EventEmitter) enqueue(entry LogEntry) func() {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if !e.enabled {
-		e.mu.Unlock()
-		return
+		return nil
 	}
 
-	// 添加到缓冲区
 	e.buffer = append(e.buffer, entry)
-
-	// 如果缓冲区满了，立即发送
-	var batch []LogEntry
-	var emit func(name string, data any)
-	if len(e.buffer) >= e.batchSize {
-		batch, emit = e.takeBatchLocked()
+	if len(e.buffer) < e.batchSize {
+		return nil
 	}
-	e.mu.Unlock()
-	emitBatch(emit, batch)
+	return e.takeBatchLocked()
 }
 
 // batchSendLoop 批量发送循环
@@ -124,33 +124,30 @@ func (e *EventEmitter) batchSendLoop(ticker *time.Ticker, stopChan chan struct{}
 				e.mu.Unlock()
 				return
 			}
-			batch, emit := e.takeBatchLocked()
+			flush := e.takeBatchLocked()
 			e.mu.Unlock()
-			emitBatch(emit, batch)
+			flush()
 		case <-stopChan:
 			return
 		}
 	}
 }
 
-// takeBatchLocked 复制并清空当前批次（需要持有锁）。
-func (e *EventEmitter) takeBatchLocked() ([]LogEntry, func(name string, data any)) {
-	if len(e.buffer) == 0 {
-		return nil, nil
+// takeBatchLocked 在锁内登记批次，返回可在锁外调用一次的投递函数。
+func (e *EventEmitter) takeBatchLocked() func() {
+	emit := e.emit
+	if len(e.buffer) == 0 || emit == nil {
+		e.buffer = e.buffer[:0]
+		return func() {}
 	}
 
 	// 复制切片，避免回调返回后复用底层数组造成数据竞争。
 	batch := append([]LogEntry(nil), e.buffer...)
 	e.buffer = e.buffer[:0]
-	emit := e.emit
-	if emit == nil {
-		return batch, emit
-	}
-	// 在锁内登记，Close 停止受理后不会再有新投递。
 	e.delivering.Add(1)
-	return batch, func(name string, data any) {
+	return func() {
 		defer e.delivering.Done()
-		emit(name, data)
+		emitBatch(emit, batch)
 	}
 }
 

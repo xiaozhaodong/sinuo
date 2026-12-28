@@ -118,13 +118,16 @@ func (a *Runtime) shutdown(ctx context.Context) {
 			a.logger.Load().Error("配置监听关闭失败", "error", err)
 		}
 	}
+	// 账号固定时的设置回调不持有应用锁。closing 已阻止新回调，
+	// 这里等配置发布结束，确保后续读库任务已在 background.Wait 前登记。
+	a.configMu.Lock()
+	a.configMu.Unlock()
 	if a.endpointManager != nil {
 		a.endpointManager.Stop()
 	}
 	a.background.Wait()
 
 	a.mu.Lock()
-	defer a.mu.Unlock()
 
 	// 2. 关闭账号池服务后台任务
 	if a.accountPoolService != nil {
@@ -158,6 +161,9 @@ func (a *Runtime) shutdown(ctx context.Context) {
 	}
 
 	a.isRunning = false
+	a.mu.Unlock()
+
+	// 已开始的窗口投递可能读取运行状态，不能持有应用写锁等它返回。
 	a.logger.Load().Info("✅ Sinuo 已关闭")
 	a.closeLogs()
 }

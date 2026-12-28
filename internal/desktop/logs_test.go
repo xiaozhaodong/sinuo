@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"sinuo/config"
@@ -90,6 +91,74 @@ func TestRuntimeLogs_ReloadCanLogFromFinalDelivery(t *testing.T) {
 	if got := events.snapshot(); !slices.Equal(got, []string{"before-reload", "during-delivery"}) {
 		t.Fatalf("日志切换时回调写入不完整 %v", got)
 	}
+}
+
+func TestRuntimeLogs_FullBatchCanStopStream(t *testing.T) {
+	// 固定时钟，确保第十条日志同步触发满批投递，定时器不会提前取走日志。
+	synctest.Test(t, func(t *testing.T) {
+		a, events := newLogRuntime(t)
+		logger := a.replaceLogger(config.LoggingConfig{})
+		a.logHandler.Load().Emitter.SetEmitFunc(func(name string, data any) {
+			events.Emit(name, data)
+			if !a.logMu.TryLock() {
+				t.Error("满批投递时仍持有日志锁，回调无法停止订阅")
+				return
+			}
+			a.logMu.Unlock()
+			a.StopLogStream()
+			logger.Info("after-stop")
+		})
+		a.StartLogStream()
+		var want []string
+		for i := range 10 {
+			want = append(want, strconv.Itoa(i))
+			logger.Info(want[i])
+		}
+		if got := events.snapshot(); !slices.Equal(got, want) || a.GetLogStreamStatus() {
+			t.Fatalf("满批回调未同步完成，收到 %v，订阅状态 %v", got, a.GetLogStreamStatus())
+		}
+		if recent := a.GetRecentLogs(1); len(recent) != 1 || recent[0].Message != "after-stop" {
+			t.Fatalf("回调中的日志未写入历史记录 %v", recent)
+		}
+	})
+}
+
+func TestRuntimeLogs_ShutdownWaitsForFullBatchOutsideRuntimeLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := newLogRuntime(t)
+		logger := a.replaceLogger(config.LoggingConfig{})
+		entered, resume := make(chan struct{}), make(chan struct{})
+		a.logHandler.Load().Emitter.SetEmitFunc(func(string, any) {
+			close(entered)
+			<-resume
+			if !a.mu.TryRLock() {
+				t.Error("关停持有应用写锁等待日志回调，回调无法读取运行状态")
+				return
+			}
+			a.mu.RUnlock()
+			_ = a.IsProxyRunning()
+		})
+		a.StartLogStream()
+		go func() {
+			for range 10 {
+				logger.Info("full")
+			}
+		}()
+		<-entered
+		done := make(chan struct{})
+		go func() {
+			a.shutdown(context.Background())
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("已取出的满批尚未投递完，关停就返回了")
+		default:
+		}
+		close(resume)
+		<-done
+	})
 }
 
 func TestRuntimeLogs_ActiveStreamSurvivesTwoReloads(t *testing.T) {

@@ -22,8 +22,10 @@ import (
 	"sinuo/internal/proxy"
 	"sinuo/internal/service"
 	"sinuo/internal/store"
+	"sinuo/internal/updater"
 
 	"github.com/stretchr/testify/require"
+	wailsupdater "github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 func TestRuntime_AccountClientUsesPublishedTimeoutAfterWarmup(t *testing.T) {
@@ -78,15 +80,16 @@ func TestRuntime_AccountClientUsesPublishedTimeoutAfterWarmup(t *testing.T) {
 	}
 }
 
-// 只暂停第一次单项校验，批量保存仍可按正常路径提交和发布配置。
-type pausedLANStore struct {
+// 只暂停指定设置的第一次读取，其他读写仍走真实 SQLite。
+type pausedSettingStore struct {
 	store.SettingsStore
+	category, key   string
 	paused          atomic.Bool
 	started, resume chan struct{}
 }
 
-func (s *pausedLANStore) Get(ctx context.Context, category, key string) (*store.SettingRecord, error) {
-	if category == service.CategoryServer && key == "lan_access" && s.paused.CompareAndSwap(false, true) {
+func (s *pausedSettingStore) Get(ctx context.Context, category, key string) (*store.SettingRecord, error) {
+	if category == s.category && key == s.key && s.paused.CompareAndSwap(false, true) {
 		close(s.started)
 		select {
 		case <-s.resume:
@@ -102,7 +105,10 @@ func TestRuntime_SingleLANSaveUsesLatestPublishedToken(t *testing.T) {
 	app.logger.Store(slog.Default())
 	app.lanAccessGate = middleware.NewLANAccessGate(app.logger.Load())
 	app.config.Store(&config.Config{})
-	db := &pausedLANStore{SettingsStore: app.settingsStore, started: make(chan struct{}), resume: make(chan struct{})}
+	db := &pausedSettingStore{
+		SettingsStore: app.settingsStore, category: service.CategoryServer, key: "lan_access",
+		started: make(chan struct{}), resume: make(chan struct{}),
+	}
 	app.settingsService = service.NewSettingsService(db)
 	app.settingsService.SetOnChangeCallback(app.applySettingsToConfig)
 	api := app.Settings()
@@ -169,6 +175,94 @@ func TestRuntime_ConcurrentSettingsPublishOneCommittedBatch(t *testing.T) {
 		require.Equal(t, want, cfg.Health.Timeout)
 		require.Equal(t, want, cfg.GlobalTimeout)
 	}
+}
+
+func TestRuntime_ShutdownWaitsForSettingsSnapshot(t *testing.T) {
+	app, _ := newUpstreamRuntime(t)
+	before := app.config.Load()
+	// 占用唯一连接，让不持应用读锁的设置回调在通过 closing 检查后等待读库。
+	wait, release := holdUpstreamDeleteTestConnection(t, app.coreDB())
+	defer release()
+	applied := make(chan struct{})
+	go func() {
+		app.applySettingsToConfig()
+		close(applied)
+	}()
+	wait()
+	requireShutdownWaitsForSettings(t, app, release)
+	select {
+	case <-applied:
+		require.NotSame(t, before, app.config.Load(), "关库前应完成已受理的配置发布")
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放数据库连接后设置回调未完成")
+	}
+}
+
+func TestRuntime_ShutdownWaitsForPinnedAccountUpdateCheck(t *testing.T) {
+	app, _ := newUpstreamRuntime(t)
+	account, err := app.accountPoolService.CreateAccount(t.Context(), &store.UpstreamAccountRecord{
+		ProviderType: "api_key", AccountName: "local", CredentialRaw: t.Name(), Enabled: true, Priority: 1,
+	})
+	require.NoError(t, err)
+	db := &pausedSettingStore{
+		SettingsStore: app.settingsStore, category: service.CategoryAppUpdate, key: "auto_check",
+		started: make(chan struct{}), resume: make(chan struct{}),
+	}
+	// 初始化时正常读取，随后暂停固定账号触发的更新器读库。
+	db.paused.Store(true)
+	app.appUpdate = updater.Setup(t.Context(), updater.Host{
+		Settings: service.NewSettingsService(db), Store: app.settingsStore, Config: app.config.Load(),
+		Closing: &app.closing, Restarting: &app.updateRestarting,
+		Init: func(wailsupdater.Config) error { return nil },
+	})
+	t.Cleanup(app.appUpdate.Stop)
+	require.NoError(t, app.settingsStore.Set(t.Context(), db.category, db.key, "false"))
+	db.paused.Store(false)
+	release := sync.OnceFunc(func() { close(db.resume) })
+	defer release()
+	pinned := make(chan error, 1)
+	go func() {
+		_, err := app.Accounts().PinUpstreamAccountSelection(account.ID)
+		pinned <- err
+	}()
+	select {
+	case <-db.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("固定账号未触发更新器设置读取")
+	}
+	require.True(t, app.configMu.TryLock(), "更新器读库时应已释放配置锁")
+	app.configMu.Unlock()
+	requireShutdownWaitsForSettings(t, app, release)
+	select {
+	case err := <-pinned:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("固定账号未完成")
+	}
+	require.False(t, app.Updates().GetAppUpdateStatus().AutoCheck, "更新器未在关库前读到新设置")
+}
+
+func requireShutdownWaitsForSettings(t *testing.T, app *Runtime, release func()) {
+	t.Helper()
+	core, usage := app.coreDB(), app.usageTracker.GetDB()
+	done := make(chan error, 1)
+	go func() { done <- app.ServiceShutdown() }()
+	require.Eventually(t, app.closing.Load, time.Second, time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("设置回调仍在读库时关停已经结束")
+	case <-time.After(25 * time.Millisecond):
+	}
+	require.NoError(t, usage.Ping())
+	release()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("设置回调结束后关停未完成")
+	}
+	require.Error(t, core.Ping())
+	require.Error(t, usage.Ping())
 }
 
 func TestRuntime_SettingsReadFailureKeepsPublishedConfig(t *testing.T) {

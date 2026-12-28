@@ -34,14 +34,23 @@ func (h *desktopHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *desktopHandler) Handle(ctx context.Context, r slog.Record) error {
+	flush, err := h.record(ctx, r)
+	// 窗口回调可能停止订阅或再次写日志，不能持有日志读锁。
+	if flush != nil {
+		flush()
+	}
+	return err
+}
+
+func (h *desktopHandler) record(ctx context.Context, r slog.Record) (func(), error) {
 	h.read.Lock()
 	defer h.read.Unlock()
 	// Enabled 与 Handle 之间可能发生重载，按最新级别复核。
 	current := h.current.Load()
 	if current == nil || !current.Enabled(ctx, r.Level) {
-		return nil
+		return nil, nil
 	}
-	return current.Handle(ctx, r)
+	return current.record(ctx, r)
 }
 
 // 原 SimpleHandler 仅格式化单条记录的属性，不累积上下文属性和组名。

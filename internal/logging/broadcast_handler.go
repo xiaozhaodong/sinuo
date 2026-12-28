@@ -46,14 +46,23 @@ func (h *BroadcastHandler) SetEventEmitter(emitter *EventEmitter) {
 
 // Handle 实现 slog.Handler 接口
 func (h *BroadcastHandler) Handle(ctx context.Context, r slog.Record) error {
+	flush, err := h.record(ctx, r)
+	if flush != nil {
+		flush()
+	}
+	return err
+}
+
+// record 在同一处理器上完成文件写入、历史记录和订阅入队，窗口投递留给调用方。
+func (h *BroadcastHandler) record(ctx context.Context, r slog.Record) (func(), error) {
 	// 1. 先写入文件（保持原有逻辑）
 	if err := h.fileHandler.Handle(ctx, r); err != nil {
-		return err
+		return nil, err
 	}
 
 	// 2. 检查日志级别过滤
 	if r.Level < h.minLevel {
-		return nil
+		return nil, nil
 	}
 
 	// 3. 构建 LogEntry
@@ -62,16 +71,15 @@ func (h *BroadcastHandler) Handle(ctx context.Context, r slog.Record) error {
 	// 4. 写入环形缓冲区
 	h.buffer.Add(entry)
 
-	// 5. 广播给订阅者（Wails Events）
+	// 5. 交给当前订阅，满批时返回投递函数
 	h.mu.RLock()
 	emitter := h.Emitter
 	h.mu.RUnlock()
 
-	if emitter != nil {
-		emitter.Emit(entry)
+	if emitter == nil {
+		return nil, nil
 	}
-
-	return nil
+	return emitter.enqueue(entry), nil
 }
 
 // Enabled 实现 slog.Handler 接口

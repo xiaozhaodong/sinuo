@@ -164,9 +164,6 @@ func (a *Runtime) setupSettingsStore() {
 	// 设置配置变更回调 - 热更新
 	a.settingsService.SetOnChangeCallback(func() {
 		a.applySettingsToConfig()
-		if a.appUpdate != nil {
-			a.appUpdate.OnSettingsChanged()
-		}
 		a.tray.Notify(events.EventConfigReloaded)
 	})
 
@@ -220,10 +217,25 @@ func (a *Runtime) coreDB() *sql.DB {
 // 账号池持有路由锁时也可能同步调用此函数，不能反向获取运行时写锁。
 func (a *Runtime) applySettingsToConfig() {
 	a.configMu.Lock()
-	defer a.configMu.Unlock()
 	if a.settingsService == nil || a.closing.Load() {
+		a.configMu.Unlock()
 		return
 	}
+	a.applySettingsSnapshotLocked()
+
+	// 更新器还要读库并可能推送窗口事件。在释放配置锁前登记，锁外执行回调。
+	update := a.appUpdate
+	if update == nil || a.closing.Load() {
+		a.configMu.Unlock()
+		return
+	}
+	a.background.Add(1)
+	a.configMu.Unlock()
+	defer a.background.Done()
+	update.OnSettingsChanged()
+}
+
+func (a *Runtime) applySettingsSnapshotLocked() {
 	deps := a.settingsDependencies()
 	next := *deps.Config
 	deps.Config = &next
