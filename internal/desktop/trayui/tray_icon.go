@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"sinuo/internal/tray"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 const (
@@ -19,20 +21,74 @@ const (
 )
 
 // trayIcon 管理菜单栏图标：静态三态与请求进行中的流光，由 iconLoop 串行驱动。
-// animator、active、settleAt 与 healthAt 只由 iconLoop（stepIcon）读写；mu 只保护与菜单重建共享的状态。
+// animator、active、settleAt 与 healthAt 只由 iconLoop（stepIcon）读写；mu 保护与菜单及主题回调共享的状态。
 type trayIcon struct {
-	setter   tray.IconSetter
-	mac      bool
-	motion   func() tray.Motion // 为空时用 Controller.motion；测试可替换
-	wake     chan struct{}
-	animator tray.Animator
-	active   bool      // 上一步是否有请求在跑
-	settleAt time.Time // 待补算的时刻；零值表示没有
-	healthAt time.Time
-	running  atomic.Bool // 最近一次快照中代理是否运行，用于识别启动 / 停止
-	mu       sync.Mutex
-	status   tray.IconStatus
-	applied  string // 上次下发的「状态/帧」，避免重复设置同一张图
+	setter     tray.IconSetter
+	mac        bool
+	motion     func() tray.Motion // 为空时用 Controller.motion；测试可替换
+	wake       chan struct{}
+	animator   tray.Animator
+	active     bool      // 上一步是否有请求在跑
+	settleAt   time.Time // 待补算的时刻；零值表示没有
+	healthAt   time.Time
+	running    atomic.Bool // 最近一次快照中代理是否运行，用于识别启动 / 停止
+	mu         sync.Mutex
+	status     tray.IconStatus
+	lightColor []byte // 仅浅色模式下的彩色托盘使用，深色沿用 tray.IconFrame。
+	applied    string // 上次下发的「状态/帧」，避免重复设置同一张图
+}
+
+// ThemeIcons 是桌面入口嵌入的两套程序图标。深色托盘图仍由 tray 包提供。
+type ThemeIcons struct {
+	Dark, Light, LightTray []byte
+}
+
+// BindThemeIcons 只消费主窗口已解析的明暗模式，不单独读取系统外观或保存偏好。
+func (t *Controller) BindThemeIcons(icons ThemeIcons) {
+	setIcon := t.newApplicationIconSetter()
+	// Wails 的事件监听器在不同协程执行，版本检查和原生图标更新统一在主线程串行处理。
+	var lastRevision float64
+	current := "dark" // 启动时应用和托盘均已使用深色资源。
+	unsubscribe := t.host.Wails.Event.On("desktop:theme-changed", func(event *application.CustomEvent) {
+		if t.closed.Load() || event.Sender != t.window.Name() {
+			return
+		}
+		data, _ := event.Data.(map[string]any)
+		theme, _ := data["theme"].(string)
+		revision, _ := data["revision"].(float64)
+		if (theme != "light" && theme != "dark") || revision <= 0 {
+			t.trayLogger().Warn("忽略无效的桌面主题事件")
+			return
+		}
+		application.InvokeAsync(func() {
+			if t.closed.Load() || t.host.Wails.Context().Err() != nil || revision <= lastRevision {
+				return
+			}
+			lastRevision = revision
+			if current == theme {
+				return
+			}
+			png := icons.Dark
+			var lightColor []byte
+			if theme == "light" {
+				png, lightColor = icons.Light, icons.LightTray
+			}
+			// 窗口图标设置失败时，彩色托盘仍能独立跟随主题。
+			if !t.icon.mac {
+				t.icon.mu.Lock()
+				t.icon.lightColor = lightColor
+				t.icon.mu.Unlock()
+				t.signal(t.icon.wake)
+			}
+			if err := setIcon(png); err != nil {
+				current = ""
+				t.trayLogger().Error("切换应用图标失败", "theme", theme, "error", err)
+				return
+			}
+			current = theme
+		})
+	})
+	t.host.Wails.OnShutdown(unsubscribe)
 }
 
 func newTrayIcon(setter tray.IconSetter) trayIcon {
@@ -117,10 +173,13 @@ func (t *Controller) motion() tray.Motion {
 func (t *Controller) applyIcon(state tray.IconState, frame int) {
 	png, template := tray.IconFrame(state, frame, t.icon.mac)
 	key := fmt.Sprintf("%d/%d", state, frame)
-	if !template {
-		key = "color" // 非 macOS 只有一张彩色图标
-	}
 	t.icon.mu.Lock()
+	if !template {
+		key = "color/dark"
+		if t.icon.lightColor != nil {
+			png, key = t.icon.lightColor, "color/light"
+		}
+	}
 	same := t.icon.applied == key
 	t.icon.applied = key
 	t.icon.mu.Unlock()

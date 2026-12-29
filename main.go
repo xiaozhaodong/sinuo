@@ -12,6 +12,7 @@ import (
 	"runtime"
 
 	"sinuo/internal/appdir"
+	"sinuo/internal/desktop/trayui"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -47,6 +48,14 @@ var assets embed.FS
 //
 //go:embed build/appicon.png
 var icon []byte
+
+//go:embed build/appicon-light.png
+var lightIcon []byte
+
+// 网页和非 macOS 彩色托盘共用 48 像素浅色图标。
+//
+//go:embed frontend/public/favicon-light.png
+var lightTrayIcon []byte
 
 // 嵌入默认配置文件
 //
@@ -163,7 +172,7 @@ func runDesktop() error {
 	window.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
 		app.runtime.DomReady()
 	})
-	app.runtime.SetupTray(window)
+	app.runtime.SetupTray(window, trayui.ThemeIcons{Dark: icon, Light: lightIcon, LightTray: lightTrayIcon})
 	wailsApp.RegisterService(application.NewService(app))
 
 	return wailsApp.Run()

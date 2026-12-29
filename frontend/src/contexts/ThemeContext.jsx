@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { readStorage, writeStorage } from '@components/desktop/storage.js';
+import { isWailsEnvironment } from '@utils/wailsApi.js';
 import { APPEARANCE_KEY, applyAppearance, decodeAppearance, getPalette } from '../theme/appearance.js';
 
 const STORAGE_KEY = 'sinuo-theme';
@@ -7,6 +8,23 @@ const DARK_QUERY = '(prefers-color-scheme: dark)';
 const PREFERENCES = ['system', 'light', 'dark'];
 
 const ThemeContext = createContext(null);
+let iconRevision = 0;
+
+// 图标只跟随生效的明暗模式。Wails 异步分发事件，连切时让桌面端能识别迟到的旧事件。
+const syncThemeIcon = (theme) => {
+  const favicon = document.querySelector('link[rel="icon"]');
+  if (favicon) {
+    favicon.type = theme === 'light' ? 'image/png' : 'image/x-icon';
+    favicon.href = theme === 'light' ? '/favicon-light.png' : '/favicon.ico';
+  }
+  if (!isWailsEnvironment()) return;
+
+  const revision = Math.max(Date.now(), iconRevision + 1);
+  iconRevision = revision;
+  import('@wailsio/runtime').then(({ Events }) => {
+    if (revision === iconRevision) return Events.Emit('desktop:theme-changed', { theme, revision });
+  }).catch(error => console.error('同步应用图标失败', error));
+};
 
 const readStoredPreference = () => {
   const stored = readStorage(STORAGE_KEY);
@@ -51,6 +69,10 @@ export const ThemeProvider = ({ children }) => {
   );
   const effectiveSkin = effectiveAppearance.skin;
   const palette = useMemo(() => getPalette(effectiveAppearance, resolved), [effectiveAppearance, resolved]);
+
+  useLayoutEffect(() => {
+    syncThemeIcon(resolved);
+  }, [resolved]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

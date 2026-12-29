@@ -8,7 +8,7 @@ import (
 )
 
 // SetupTray 在注册托盘与窗口回调前装配各业务入口。读取运行状态时才申请应用锁。
-func (a *Runtime) SetupTray(window *application.WebviewWindow) {
+func (a *Runtime) SetupTray(window *application.WebviewWindow, icons trayui.ThemeIcons) {
 	a.tray = trayui.New(trayui.Host{
 		Wails: a.wailsApp, Settings: a.Settings(), Accounts: a.Accounts(), Endpoints: a.Endpoints(), Routing: a.Routing(),
 		Privacy: a.Privacy(), Claude: a.ClaudeEntry(), Codex: a.CodexAccess(),
@@ -27,6 +27,7 @@ func (a *Runtime) SetupTray(window *application.WebviewWindow) {
 		Logger:       a.logger.Load, Emit: a.emit, Notify: a.emitNotification, Restarting: a.updateRestarting.Load,
 	})
 	a.tray.Setup(window)
+	a.tray.BindThemeIcons(icons)
 }
 
 func (a *Runtime) ShouldQuit() bool {

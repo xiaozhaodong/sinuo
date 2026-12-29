@@ -106,6 +106,39 @@ async function exerciseWorkspace() {
   };
 
   await until(() => $('button[title*="demo"]'), '成本排行未加载');
+  const expectIcon = async (theme, count) => {
+    const href = theme === 'light' ? '/favicon-light.png' : '/favicon.ico';
+    await until(() => $('link[rel="icon"]')?.getAttribute('href') === href &&
+      window.iconChanges.at(-1)?.theme === theme, '图标没有跟随应用主题 ' + theme);
+    check(document.documentElement.classList.contains('dark') === (theme === 'dark'), '页面与图标主题不一致');
+    check(window.iconChanges.length === count, '相同明暗模式重复下发图标');
+  };
+  await expectIcon('light', 1); // 系统深色，应用恢复上次选定的浅色
+  await click('button[aria-label^="主题："]');
+  const selectMode = label => click('[aria-label="明暗模式"] [role=radio]', label);
+  await selectMode('深色');
+  await expectIcon('dark', 2);
+  window.changeSystemDark(false);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await expectIcon('dark', 2);
+  await selectMode('跟随系统');
+  await expectIcon('light', 3);
+  window.changeSystemDark(true);
+  await expectIcon('dark', 4);
+  await selectMode('浅色');
+  await expectIcon('light', 5);
+  // 同一轮交互内连续改动，只要求最终状态准确，允许跳过尚未发送的中间态。
+  const modes = '[aria-label="明暗模式"] [role=radio]';
+  for (const label of ['深色', '浅色', '深色']) find(modes, label).click();
+  await until(() => window.iconChanges.at(-1)?.theme === 'dark' &&
+    $('link[rel="icon"]')?.getAttribute('href') === '/favicon.ico', '连续切换后没有采用最终主题');
+  const count = window.iconChanges.length;
+  await selectMode('跟随系统');
+  await until(() => $('[role=dialog][aria-label="外观"]')?.textContent.includes('当前深色'), '没有切回跟随系统');
+  await expectIcon('dark', count);
+  check(window.iconChanges.every(({ revision }, i, all) => revision > (all[i - 1]?.revision ?? 0)), '图标事件顺序无效');
+  await click('button[aria-label="关闭外观设置"]');
+  await until(() => !$('[role=dialog][aria-label="外观"]'), '外观菜单未关闭');
   check(!$('button[title*="未知上游"]'), '合成上游不能下钻到整类请求');
   await click('button[title*="demo"]');
   const query = await until(() => window.requestQuery, '模型统计失败不应阻断上游下钻');
@@ -227,13 +260,28 @@ test('最小窗口下的工作区跳转、筛选、接入和面板交互', { ski
       },
       load(id) {
         if (id === '\0test-app') return bindings;
-        if (id === '\0test-runtime') return 'export const Events = { On: () => () => {} };';
+        if (id === '\0test-runtime') return `
+          export const Events = {
+            On: () => () => {},
+            Emit: async (name, data) => {
+              if (name === 'desktop:theme-changed') window.iconChanges.push(data);
+            }
+          };`;
       }
     }]
   });
   const files = new Map(output.map(file => ['/' + file.fileName, file.source ?? file.code]));
   const probe = `<script>
     window._wails = { environment: { OS: 'darwin' } };
+    window.iconChanges = [];
+    const media = Object.assign(new EventTarget(), { matches: true });
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = query => query === '(prefers-color-scheme: dark)' ? media : matchMedia(query);
+    window.changeSystemDark = dark => {
+      media.matches = dark;
+      media.dispatchEvent(new Event('change'));
+    };
+    localStorage.setItem('sinuo-theme', 'light');
     localStorage.setItem('shell.inspectorOpen', 'false');
     const report = message => { document.getElementById('result').textContent ||= message; };
     addEventListener('error', event => report(event.message));
