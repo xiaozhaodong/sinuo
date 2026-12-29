@@ -1,7 +1,11 @@
 # Sinuo
 
 <p align="center">
-  <img src="build/appicon.png" width="128" height="128" alt="Sinuo">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="build/appicon.png">
+    <source media="(prefers-color-scheme: light)" srcset="build/appicon-light.png">
+    <img src="build/appicon.png" width="128" height="128" alt="Sinuo">
+  </picture>
 </p>
 
 <p align="center">
