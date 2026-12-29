@@ -373,6 +373,10 @@
     --gt-fg: #4338ca; --gt-text: linear-gradient(90deg, #4338ca, #2563eb);
     --gt-bg: linear-gradient(120deg, #eef2ff, #eff6ff); --gt-line: linear-gradient(120deg, #c7d2fe, #bfdbfe);
   }
+  .model-tone-codex-auto-review {
+    --gt-fg: #047857; --gt-text: linear-gradient(90deg, #047857, #0369a1, #1d4ed8);
+    --gt-bg: linear-gradient(120deg, #ecfdf5, #eff6ff); --gt-line: linear-gradient(120deg, #a7f3d0, #bfdbfe);
+  }
   .model-tone-neon {
     --gt-fg: #0891b2; --gt-text: linear-gradient(90deg, #0891b2, #c026d3);
     --gt-bg: linear-gradient(120deg, #ecfeff, #fdf4ff); --gt-line: linear-gradient(120deg, #a5f3fc, #f5d0fe);
@@ -437,6 +441,10 @@
   .dark .model-tone-gpt {
     --gt-fg: #a5b4fc; --gt-text: linear-gradient(90deg, #a5b4fc, #93c5fd);
     --gt-bg: linear-gradient(120deg, rgb(165 180 252 / .14), rgb(147 197 253 / .10)); --gt-line: linear-gradient(120deg, rgb(165 180 252 / .38), rgb(147 197 253 / .38));
+  }
+  .dark .model-tone-codex-auto-review {
+    --gt-fg: #6ee7b7; --gt-text: linear-gradient(90deg, #6ee7b7, #7dd3fc, #93c5fd);
+    --gt-bg: linear-gradient(120deg, rgb(110 231 183 / .14), rgb(147 197 253 / .10)); --gt-line: linear-gradient(120deg, rgb(110 231 183 / .38), rgb(147 197 253 / .38));
   }
   .dark .model-tone-neon {
     --gt-fg: #67e8f9; --gt-text: linear-gradient(90deg, #67e8f9, #f0abfc);

@@ -36,6 +36,11 @@ type channelModelKey struct {
 	model   string
 }
 
+// 订阅入口也能路由到 API Key，按实际出站的 ChatGPT 直通渠道或 OAuth 账号判断。
+func isChatGPTSubscription(c store.BillingChannel) bool {
+	return c.SubscriptionAccount || (c.Type == "subscription" && c.Name == "chatgpt-subscription")
+}
+
 func speedValue(reasoning string) string {
 	for _, part := range strings.Fields(reasoning) {
 		if v, ok := strings.CutPrefix(part, "speed:"); ok {
@@ -45,7 +50,6 @@ func speedValue(reasoning string) string {
 	return ""
 }
 func (d *BillingDecision) resolveSpeed(path string) {
-	sub := d.Channel.SubscriptionAccount || (d.Channel.Type == "subscription" && d.Channel.Name == "chatgpt-subscription")
 	switch d.ResponseSpeed {
 	case "fast", "priority":
 		d.Speed = "fast"
@@ -55,7 +59,7 @@ func (d *BillingDecision) resolveSpeed(path string) {
 		return
 	case "default":
 		// 上游可能按 Fast 收费却回 default；请求为 Fast 时不采信 default，改按请求档位估算。
-		if !sub && d.RequestedSpeed != "fast" && d.RequestedSpeed != "priority" {
+		if !isChatGPTSubscription(d.Channel) && d.RequestedSpeed != "fast" && d.RequestedSpeed != "priority" {
 			d.Speed = "standard"
 			return
 		}
@@ -214,7 +218,11 @@ func (u TokenUsage) hasCompleteResponsesWriteUsage() bool {
 		*long == u.CacheCreationTokens-*short
 }
 
-func settleChannelUsage(base store.BaseRateVersion, found bool, u *TokenUsage, path, request, response string, b savedBillingBasis, rule store.ChannelRuleVersion) baseSettlement {
+func (v *baseRateCatalog) settleUsage(model string, base store.BaseRateVersion, found bool, u *TokenUsage, path, request, response string, b savedBillingBasis) baseSettlement {
+	if !found {
+		base, found = v.estimateRate(b.DefaultRateID)
+	}
+	rule := v.channelRule(b.Channel, model, b.RuleWatermark)
 	d := BillingDecision{Channel: b.Channel, RequestedSpeed: speedValue(request), ResponseSpeed: speedValue(response), RuleID: rule.ID, Factor: 1}
 	if b.Written {
 		d.SentAtNS = b.AtNS
@@ -255,7 +263,7 @@ func settleChannelUsage(base store.BaseRateVersion, found bool, u *TokenUsage, p
 		return result
 	}
 	officialWrites := u.IncludesCacheInInput(path) && base.Sheet.HasResponsesWritePrices()
-	d.SeparateCacheWrites = officialWrites && !b.Channel.SubscriptionAccount && !(b.Channel.Type == "subscription" && b.Channel.Name == "chatgpt-subscription")
+	d.SeparateCacheWrites = officialWrites && !isChatGPTSubscription(b.Channel)
 	var limits []int64
 	timeKnown := true
 	if sheet := base.Sheet; sheet != nil {
@@ -293,6 +301,11 @@ func settleChannelUsage(base store.BaseRateVersion, found bool, u *TokenUsage, p
 	}
 	if ruleProblem != "" {
 		d.Missing = ruleProblem
+		return result
+	}
+	// ChatGPT 自动审批免费。保留原始用量和独立的官方参考价，不按速度或上下文档位收费。
+	if b.FreeAutoReview && model == "codex-auto-review" {
+		d.Factor, result.known = 0, true
 		return result
 	}
 	d.ChannelTier = tier(rule.Rule.Limits(limits))

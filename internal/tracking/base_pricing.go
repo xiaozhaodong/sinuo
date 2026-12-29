@@ -129,14 +129,6 @@ func (v *baseRateCatalog) estimateRate(id int64) (store.BaseRateVersion, bool) {
 	return r, true
 }
 
-func (v *baseRateCatalog) settleUsage(model string, r store.BaseRateVersion, found bool, usage *TokenUsage, path, request, response string, b savedBillingBasis) baseSettlement {
-	if !found {
-		r, found = v.estimateRate(b.DefaultRateID)
-	}
-	rule := v.channelRule(b.Channel, model, b.RuleWatermark)
-	return settleChannelUsage(r, found, usage, path, request, response, b, rule)
-}
-
 func (s billingSnapshot) multiplier(req *ActiveRequest) EndpointMultiplier {
 	c := s.channelFor(req)
 	switch c.Type {
@@ -213,14 +205,15 @@ func (req *ActiveRequest) settleBaseCost() {
 }
 
 type savedBillingBasis struct {
-	DefaultRateID int64                `json:"default_rate_id,omitempty"`
-	Written       bool                 `json:"written,omitempty"`
-	RuleWatermark int64                `json:"rule_watermark,omitempty"`
-	Decision      *BillingDecision     `json:"decision,omitempty"`
-	Channel       store.BillingChannel `json:"channel"`
-	RateAtNS      int64                `json:"rate_at_ns"`
-	AtNS          int64                `json:"at_ns"`
-	Multiplier    EndpointMultiplier   `json:"multiplier"`
+	DefaultRateID  int64                `json:"default_rate_id,omitempty"`
+	FreeAutoReview bool                 `json:"free_auto_review,omitempty"`
+	Written        bool                 `json:"written,omitempty"`
+	RuleWatermark  int64                `json:"rule_watermark,omitempty"`
+	Decision       *BillingDecision     `json:"decision,omitempty"`
+	Channel        store.BillingChannel `json:"channel"`
+	RateAtNS       int64                `json:"rate_at_ns"`
+	AtNS           int64                `json:"at_ns"`
+	Multiplier     EndpointMultiplier   `json:"multiplier"`
 }
 
 func (req *ActiveRequest) persistedBillingBasis(settled *baseSettlement) (any, error) {
@@ -241,6 +234,8 @@ func (req *ActiveRequest) persistedBillingBasis(settled *baseSettlement) (any, e
 func (s billingSnapshot) billingBasis(req *ActiveRequest) savedBillingBasis {
 	at := s.at.UnixNano()
 	b := savedBillingBasis{Written: s.channel.Type != "", RuleWatermark: s.versions.watermark, Channel: s.channelFor(req), AtNS: at, RateAtNS: min(at, s.versions.lastChangeNS), Multiplier: s.multiplier(req)}
+	// 出站时计费模型可能尚未确定。保存当时的订阅权益，避免旧请求补报 Token 时被改成免费。
+	b.FreeAutoReview = isChatGPTSubscription(b.Channel)
 	if s.versions.defaultModel != "" {
 		b.DefaultRateID = builtinDefaultRateV1
 		if rate, found := s.rateFor(s.versions.defaultModel); found {

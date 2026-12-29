@@ -5,6 +5,10 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 项目遵循 [语义化版本控制](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+- ChatGPT 订阅直通和账号池中的 ChatGPT OAuth 账号使用 `codex-auto-review` 自动审批时，费用按零计算，照常统计 Token。API Key 计费和历史账单保持不变。
+
 ## [6.6.2] - 2026-12-25
 
 ### 命令面板与外观

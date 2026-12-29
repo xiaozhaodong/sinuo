@@ -50,6 +50,10 @@ const MODEL_COLOR_RULES = [
     classes: modelTone('opus')
   },
   {
+    matches: (modelName) => modelName === 'codex-auto-review',
+    classes: modelTone('codex-auto-review')
+  },
+  {
     matches: (modelName) => modelName === 'gpt-5.6' || gptTierOf(modelName) === 'sol',
     classes: modelTone('sol')
   },

@@ -80,10 +80,15 @@ test('getModelColorClasses supports Gemini Neon and Carbon tiers regardless of v
   assert.equal(getModelColorClasses('gemini-4-neonx'), 'tone-slate');
 });
 
+test('Codex 自动审批使用独立渐变，只匹配完整模型名', () => {
+  assert.equal(getModelColorClasses('codex-auto-review'), tone('codex-auto-review'));
+  assert.equal(getModelColorClasses(' Codex-Auto-Review '), tone('codex-auto-review'));
+  assert.equal(getModelColorClasses('codex-auto-review-other'), 'tone-slate');
+});
+
 test('getModelColorClasses uses neutral color for missing or unknown models', () => {
   assert.equal(getModelColorClasses('unknown'), 'tone-slate');
   assert.equal(getModelColorClasses('-'), 'tone-slate');
   assert.equal(getModelColorClasses(''), 'tone-slate');
   assert.equal(getModelColorClasses(null), 'tone-slate');
-  assert.equal(getModelColorClasses('codex-auto-review'), 'tone-slate');
 });
